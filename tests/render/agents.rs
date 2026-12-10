@@ -1013,8 +1013,10 @@ fn check_agent_messages(shell: &str) {
     run_for(&mut app, Duration::from_millis(400));
     app.tick();
     pump_until(&mut app, &format!("{shell}: the message was submitted"), |a| a.panes[&b].prompted);
-    if !cfg!(windows) {
-        // The terminal echoes what the fake agent reads (cmd.exe's `pause` does not echo).
+    let label = app.shell.label().to_lowercase();
+    if !matches!(label.as_str(), "cmd" | "pwsh" | "powershell") {
+        // The terminal echoes what the `head` of the fake agent reads. cmd.exe's `pause` echoes nothing, and
+        // PowerShell's `Read-Host` takes no bracketed paste (it echoes the markers and loses characters).
         let screen = app.panes[&b].parser().screen().contents();
         assert!(screen.contains(&format!("NOBLE message from pane {a} (codex)")), "{shell}: {screen}");
     }

@@ -200,7 +200,8 @@ fn check_split_after_cd(shell: &str) {
     let line = if cfg!(windows) {
         format!("cd /d \"{}\" & ping -n 30 127.0.0.1 >nul", target.display())
     } else {
-        format!("cd \"{}\"; sleep 30", target.display())
+        // An external program: PowerShell's `sleep` is its own `Start-Sleep` and starts no process.
+        format!("cd \"{}\"; /bin/sleep 30", target.display())
     };
     for c in line.chars() {
         app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
@@ -216,9 +217,12 @@ fn check_split_after_cd(shell: &str) {
         assert!(std::time::Instant::now() < deadline, "{shell}: the running command's folder was never seen");
         std::thread::sleep(Duration::from_millis(100));
     }
-    // The last prompt's report is still the start folder: the folder came from the running command.
-    let reported = app.panes[&id].parser().callbacks().cwd.clone().map(PathBuf::from);
-    assert_ne!(reported.and_then(|r| std::fs::canonicalize(r).ok()), Some(want.clone()), "{shell}");
+    // bash, zsh, PowerShell and cmd.exe report the new folder only at the next prompt, so there it came from the
+    // running command; fish reports it as soon as `cd` changes it (its PWD hook).
+    if !shell.ends_with("fish") {
+        let reported = app.panes[&id].parser().callbacks().cwd.clone().map(PathBuf::from);
+        assert_ne!(reported.and_then(|r| std::fs::canonicalize(r).ok()), Some(want.clone()), "{shell}");
+    }
     app.run(Action::SplitRight);
     let new = app.tabs[0].focus;
     assert_ne!(new, id);
