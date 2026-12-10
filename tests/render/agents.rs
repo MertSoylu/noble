@@ -1000,10 +1000,14 @@ fn check_agent_messages(shell: &str) {
     for id in [a, b] {
         app.panes[&id].parser().process(b"\x1b[?2004h");
     }
-    // "Introduce agents" pastes the introduction into both (not submitted) and names the other one.
-    app.toasts.clear();
-    app.run(Action::IntroduceAgents);
-    assert!(toast_texts(&app).iter().any(|t| t.contains("introduced 2 agents")), "{shell}: {:?}", toast_texts(&app));
+    // "Introduce agents" pastes the introduction into both (not submitted) and names the other one. cmd.exe's fake
+    // agent (`pause`) ends at the first key, so the pasted introduction would end it before the message below.
+    if !app.shell.label().eq_ignore_ascii_case("cmd") {
+        app.toasts.clear();
+        app.run(Action::IntroduceAgents);
+        let toasts = toast_texts(&app);
+        assert!(toasts.iter().any(|t| t.contains("introduced 2 agents")), "{shell}: {toasts:?}");
+    }
     send(a, b, "please review the parser").unwrap();
     app.toasts.clear();
     app.poll_mail();
