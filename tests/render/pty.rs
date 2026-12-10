@@ -156,13 +156,14 @@ fn check_cwd_tracking(shell: &str) {
 
 /// A split made while a command still runs opens where that command runs, not where the last prompt was: the
 /// shell reports its folder only at a prompt, so after `cd <dir> && <long command>` on one line the report still
-/// names the folder before the `cd` (`Pane::spawn_cwd`). Unix asks the foreground program's folder (every installed
-/// shell); Windows reads cmd.exe's own folder (PowerShell's `Set-Location` does not move its process folder, so it
-/// has no such fallback and is not checked here).
+/// names the folder before the `cd` (`Pane::spawn_cwd`). Unix asks the foreground program's folder, PowerShell the
+/// folder of the program it started (every platform), Windows cmd.exe its own folder.
 #[test]
 fn split_follows_a_cd_on_the_command_line() {
     let mut checked = Vec::new();
     if cfg!(windows) {
+        check_split_after_cd("");
+        checked.push("default");
         check_split_after_cd("cmd.exe");
         checked.push("cmd.exe");
     } else {
@@ -197,7 +198,11 @@ fn check_split_after_cd(shell: &str) {
         std::thread::sleep(Duration::from_millis(100));
     }
     wait_idle(&mut app, id);
-    let line = if cfg!(windows) {
+    let pwsh = matches!(app.shell.label().to_lowercase().as_str(), "pwsh" | "powershell");
+    let line = if cfg!(windows) && pwsh {
+        // ping.exe is a program of its own; PowerShell starts it in its location.
+        format!("cd \"{}\"; ping -n 30 127.0.0.1 > $null", target.display())
+    } else if cfg!(windows) {
         format!("cd /d \"{}\" & ping -n 30 127.0.0.1 >nul", target.display())
     } else {
         // An external program: PowerShell's `sleep` is its own `Start-Sleep` and starts no process.

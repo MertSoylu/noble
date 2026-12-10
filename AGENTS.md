@@ -146,7 +146,8 @@ keys and the config schema, and `CONTRIBUTING.md` for the contributor guide.
   (`PtyInput`), so `Pane::write` never blocks on a program that does not read; `Pane::cwd` checks a reported folder
   on a background thread (`AppEvent::PaneCwd`), and a network path is shown (`shown_cwd`) but never checked or used;
   `Pane::spawn_cwd`, the folder a split or new tab starts in, may wait a bounded time: the Unix foreground program's
-  folder, then the reported one, then the shell process's own folder (not PowerShell or WSL)),
+  folder, PowerShell's newest child's folder while a command runs (it has no job control), then the reported one, then
+  the shell process's own folder (not PowerShell or WSL)),
   `term/osc.rs` the vt100 `Callbacks` (OSC parsing, hyperlinks), `term/input.rs` xterm key/mouse encoding and AltGr
   handling. A pane's environment has `TERM_PROGRAM=NOBLE` and no outer terminal's identity variables
   (`pane::is_outer_terminal_var`: kitty, WezTerm, Ghostty, Konsole, Windows Terminal, iTerm2, VTE, tmux, TERMINFO);

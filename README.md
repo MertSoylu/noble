@@ -660,9 +660,8 @@ OSC 133;D and when a typed command starts from OSC 133;C, with no setup:
 
 This is what lets splits open in the current directory and sessions restore where you left off. A split or new tab made
 while a command still runs (`cd app && claude` on one line, which reports no folder until it ends) opens where that
-command runs: on Linux and macOS NOBLE asks for the folder of the program in the pane's foreground, on Windows for the
-folder of the cmd.exe, bash, zsh or fish process itself (PowerShell's `Set-Location` does not move its process folder,
-so a PowerShell pane uses the folder of its last prompt). A shell without the integration (cmd.exe with a `PROMPT` of
+command runs: on Linux and macOS NOBLE asks for the folder of the program in the pane's foreground, in PowerShell for
+the folder of the program it started, on Windows for the folder of the cmd.exe, bash, zsh or fish process itself. A shell without the integration (cmd.exe with a `PROMPT` of
 your own, a shell that emits no OSC 7) is followed the same way. Each prompt (OSC 7, OSC 9;9 or OSC 133) also tells NOBLE
 that the previous command finished: it refreshes that repository's git status and, for background tabs,
 reports long-running commands. A background tab gets a marker in the top bar, after its title, for the most

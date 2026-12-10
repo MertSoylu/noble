@@ -732,6 +732,9 @@ pub struct Pane {
     /// The shell's own process directory follows its `cd` (every shell but PowerShell, whose `Set-Location` leaves
     /// the process directory alone, and WSL, whose Linux directory is not the launcher's): `spawn_cwd` may read it.
     process_cwd_follows: bool,
+    /// PowerShell: its `Set-Location` moves no process folder, but a program it starts runs in its location, and it
+    /// keeps such a program in its own process group (no job control): `spawn_cwd` reads the newest child's folder.
+    child_cwd_when_running: bool,
     pub shell_label: String,
     pub command: Option<String>,
     /// The quick-launch command (as configured, e.g. `claude`) this pane was opened with;
@@ -831,6 +834,16 @@ fn usable_process_cwd(pid: u32) -> Option<PathBuf> {
         return None;
     }
     util::usable_dirs(std::slice::from_ref(&dir), CWD_PROBE_TIMEOUT, |p| p.is_dir()).contains(&dir).then_some(dir)
+}
+
+/// The folder of the newest child process of `pid` (`usable_process_cwd`), if it has one.
+fn newest_child_cwd(pid: u32) -> Option<PathBuf> {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+    let mut sys = System::new().ok()?;
+    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+    let parent = Pid::from_u32(pid);
+    let child = sys.processes().values().filter(|p| p.parent() == Some(parent)).max_by_key(|p| p.start_time())?;
+    usable_process_cwd(child.pid().as_u32())
 }
 
 /// How long a newly reported working directory may take to answer before it counts as unusable.
@@ -1102,6 +1115,7 @@ impl Pane {
             start_cwd: cwd,
             cwd_check: Mutex::new(CwdCheck::default()),
             process_cwd_follows: !matches!(spec.shell.kind(), ShellKind::PowerShell | ShellKind::Wsl),
+            child_cwd_when_running: matches!(spec.shell.kind(), ShellKind::PowerShell),
             shell_label: spec.shell.label(),
             command: spec.command.map(str::to_string),
             launcher: None,
@@ -1318,9 +1332,12 @@ impl Pane {
     /// for it once. In order:
     /// - Unix, a program runs in the foreground (`cd app && claude`, a subshell): that program's folder. The shell
     ///   reports its folder only at a prompt, so the last report is the folder before the `cd`.
+    /// - PowerShell running a program (`cd app; claude`): the folder of its newest child process, on every platform.
+    /// - Windows, every shell but PowerShell and WSL, a command running: the shell process's own folder (there is no
+    ///   foreground group to ask).
     /// - The folder the shell reported, checked now when its background check has not answered yet.
     /// - Every shell but PowerShell and WSL: the shell process's own folder (a shell without integration, cmd.exe
-    ///   with its own `PROMPT`, a command still running on Windows, where there is no foreground group to ask).
+    ///   with its own `PROMPT`).
     /// - The start folder.
     ///
     /// A network path is never checked or used, as in `cwd`.
@@ -1328,9 +1345,16 @@ impl Pane {
         if let Some(dir) = self.foreground_cwd() {
             return dir;
         }
+        let running = if self.prompted { self.command_started.is_some() } else { self.command.is_some() };
+        if running
+            && self.child_cwd_when_running
+            && !self.has_exited()
+            && let Some(dir) = self.pid.and_then(newest_child_cwd)
+        {
+            return dir;
+        }
         // Windows has no foreground group: a command still running may have changed the shell's own folder
         // (`cd /d x && claude` in cmd.exe) after the last report.
-        let running = if self.prompted { self.command_started.is_some() } else { self.command.is_some() };
         if cfg!(windows)
             && running
             && let Some(dir) = self.process_cwd()
