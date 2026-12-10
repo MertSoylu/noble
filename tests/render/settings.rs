@@ -522,6 +522,33 @@ fn resume_agents_row_sits_under_restore_and_toggles() {
     assert!(app.cfg.terminal.resume_agents && app.setting_on(SettingKey::ResumeAgents));
 }
 
+/// "Agents can message each other" sits right after "Resume agent conversations", is on by default and flips
+/// `pane_messages` both ways; with it off the palette no longer offers "Introduce Agents to Each Other".
+#[test]
+fn pane_messages_row_toggles_the_feature() {
+    use noble::app::{SettingItem, SettingKey};
+    let mut app = demo_app(110, 30);
+    app.new_tab(std::env::temp_dir(), None, Some("t".into()));
+    let intro = |app: &noble::app::App| app.palette_items().iter().any(|i| i.title == "Introduce Agents to Each Other");
+    assert!(intro(&app), "offered in a terminal tab");
+    app.open_settings();
+    let items = app.settings_items();
+    let resume = items.iter().position(|i| *i == SettingItem::Setting(SettingKey::ResumeAgents)).unwrap();
+    let row = items.iter().position(|i| *i == SettingItem::Setting(SettingKey::PaneMessages)).expect("the row");
+    assert_eq!(row, resume + 1, "listed right after resume agents");
+    assert!(app.setting_on(SettingKey::PaneMessages), "on by default");
+    app.settings_sel = row;
+    app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(!app.cfg.terminal.pane_messages && !app.setting_on(SettingKey::PaneMessages));
+    app.go_tab(1);
+    assert!(!intro(&app), "not offered while off");
+    app.open_settings();
+    app.settings_sel = row;
+    app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(app.cfg.terminal.pane_messages && app.setting_on(SettingKey::PaneMessages));
+    app.run(Action::CloseTab);
+}
+
 /// The "⏎ choose" hint is drawn on the selected row only. A selector row that is not selected shows its value
 /// alone: the theme chip keeps its colors, the popup row (quick launch, key bindings) its value.
 #[test]

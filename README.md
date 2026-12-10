@@ -478,7 +478,7 @@ Enter, which submits.
   which side of it each one sits, and the two commands) into every agent of the tab, without submitting it, so you add the task and press ⏎. A message reaches
   only another pane of the sender's tab, only one where an agent runs and only while that agent takes pasted input
   (bracketed paste); anything else is refused, never typed into a shell. Delivery takes up to a second and shows a
-  toast. `pane_messages = false` turns it off. The dev build's commands are `noble-dev panes` and `noble-dev send`.
+  toast. Turn it off in **Settings → Terminal → Agents can message each other** (`pane_messages`). The dev build's commands are `noble-dev panes` and `noble-dev send`.
 - **Agent duel:** the same task for two agents, side by side, then compare. **Start Agent Duel…** (palette, or ⋯ →
   Start agent duel… on a git project) asks for two agents (the same one twice is fine) and the task. NOBLE then
   creates two git worktrees from the project's current HEAD, on the branches `noble/duel-<id>-a` and `-b`, in its own

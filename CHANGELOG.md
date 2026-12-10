@@ -10,6 +10,7 @@ All notable changes to NOBLE are documented here. The format is based on
 - `noble send left "<message>"`: an agent can address the pane next to it by side (`left`, `right`, `up`, `down`, as
   the focus keys move) as well as by number, so "message the agent on your left" works. `noble panes` and the
   introduction say on which side of the agent each other pane sits.
+- **Settings → Terminal → Agents can message each other** turns agent-to-agent messages on and off (`pane_messages`).
 - Agents in the panes of one tab can message each other: `noble panes` lists the panes of the tab and their agents,
   `noble send <pane> "<message>"` hands a message to the agent in another pane, where NOBLE pastes it as a new prompt
   and submits it. **Introduce Agents to Each Other** (palette) tells every agent of the tab about the others and the
