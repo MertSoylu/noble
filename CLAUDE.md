@@ -350,7 +350,9 @@ keys and the config schema, and `CONTRIBUTING.md` for the contributor guide.
   agent in the target, `Pane::bracketed_paste`), pasted with `Pane::paste` and submitted `ENTER_DELAY` later
   (`mail_enter`, `send_due_enters`, woken by `redraw_after`). `Action::IntroduceAgents` pastes `mail::intro_text`
   without Enter. Shutdown removes the window's list and folder (`mail::clear`), startup those of dead windows
-  (`mail::prune`). `[terminal] pane_messages` turns it all off.
+  (`mail::prune`). `[terminal] pane_messages` turns it all off. Each `Peer` carries its `Neighbors` (`layout::neighbor`
+  on the tab's tiled layout, as the focus keys move), so `send` takes a side (`left`, `right`, `up`, `down`) as well as
+  a number, and `panes` and the introduction name each pane's side.
 - **Agent duel:** `duel.rs` holds everything that is not UI: ids, branch names (`noble/duel-<id>-a|b`) and folders
   (`<data>/duels/<project>-<id>/a|b`, never inside the repository), `prompt_form` (the agents with a verified way to
   start with a first prompt: claude and codex positional, copilot `-i`, opencode `--prompt`; an agent is added only
