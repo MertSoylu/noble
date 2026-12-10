@@ -822,7 +822,7 @@ pub struct SpawnSpec<'a> {
 }
 
 /// The current folder of process `pid` (sysinfo: `/proc` on Linux, `proc_pidinfo` on macOS, the process block on
-/// Windows), when it is a local folder that answers within `CWD_PROBE_TIMEOUT`. A network path is never checked.
+/// Windows), when it is a local folder that answers within `SPAWN_PROBE_TIMEOUT`. A network path is never checked.
 fn usable_process_cwd(pid: u32) -> Option<PathBuf> {
     use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
     let pid = Pid::from_u32(pid);
@@ -833,7 +833,7 @@ fn usable_process_cwd(pid: u32) -> Option<PathBuf> {
     if dir.as_os_str().is_empty() || is_network_path(&dir.to_string_lossy()) {
         return None;
     }
-    util::usable_dirs(std::slice::from_ref(&dir), CWD_PROBE_TIMEOUT, |p| p.is_dir()).contains(&dir).then_some(dir)
+    util::usable_dirs(std::slice::from_ref(&dir), SPAWN_PROBE_TIMEOUT, |p| p.is_dir()).contains(&dir).then_some(dir)
 }
 
 /// The folder of the newest child process of `pid` (`usable_process_cwd`), if it has one.
@@ -848,6 +848,12 @@ fn newest_child_cwd(pid: u32) -> Option<PathBuf> {
 
 /// How long a newly reported working directory may take to answer before it counts as unusable.
 const CWD_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// How long `Pane::spawn_cwd` waits for a folder to answer. It runs once for a user action (a split, a new tab), so it
+/// waits longer than the background check: a busy machine (many shells starting at once) can take more than
+/// `CWD_PROBE_TIMEOUT` to start the probe thread, and the split would then open in the wrong folder. A share that
+/// stopped answering costs this once per split.
+const SPAWN_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -1328,7 +1334,7 @@ impl Pane {
     }
 
     /// The folder a new pane opened from this one starts in (a split, a new tab): the folder the user is in now.
-    /// Unlike `cwd` it may wait, at most `CWD_PROBE_TIMEOUT` for each folder it checks, because a user action asks
+    /// Unlike `cwd` it may wait, at most `SPAWN_PROBE_TIMEOUT` for each folder it checks, because a user action asks
     /// for it once. In order:
     /// - Unix, a program runs in the foreground (`cd app && claude`, a subshell): that program's folder. The shell
     ///   reports its folder only at a prompt, so the last report is the folder before the `cd`.
@@ -1383,9 +1389,16 @@ impl Pane {
         if !pending {
             return None;
         }
-        let usable = util::usable_dirs(std::slice::from_ref(&dir), CWD_PROBE_TIMEOUT, |p| p.is_dir()).contains(&dir);
-        self.set_cwd_usable(&reported, usable);
-        usable.then_some(dir)
+        // Only an answer is stored: a folder that did not answer in time is checked again by the next caller, instead
+        // of counting as unusable for good.
+        let answer = util::dir_answers(std::slice::from_ref(&dir), SPAWN_PROBE_TIMEOUT, |p| p.is_dir())
+            .get(&dir)
+            .copied()
+            .flatten();
+        if let Some(usable) = answer {
+            self.set_cwd_usable(&reported, usable);
+        }
+        (answer == Some(true)).then_some(dir)
     }
 
     /// The folder of the shell process itself, when it follows the shell's `cd` (`process_cwd_follows`).
