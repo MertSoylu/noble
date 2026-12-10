@@ -976,6 +976,10 @@ fn check_agent_messages(shell: &str) {
     let tab: Vec<_> = list.tab_of(a).into_iter().map(|p| (p.pane, p.agent.clone())).collect();
     assert_eq!(tab.len(), 3, "{shell}: {tab:?}");
     assert!(tab.contains(&(b, Some("claude".into()))) && tab.contains(&(plain, None)), "{shell}: {tab:?}");
+    // Sides as the focus keys move: codex (a) is left of claude (b), the plain shell below it.
+    let sides = list.get(b).unwrap().neighbors;
+    assert_eq!((sides.left, sides.down, sides.right), (Some(a), Some(plain), None), "{shell}: {sides:?}");
+    assert_eq!(list.get(a).unwrap().neighbors.right, Some(b), "{shell}");
     let folder = app.paths.data.clone();
     let send = |from: u64, to: u64, text: &str| {
         let argv = vec!["send".to_string(), to.to_string(), text.to_string()];

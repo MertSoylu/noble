@@ -2,19 +2,29 @@
 //! "Introduce agents" action. The file formats and the commands are in `crate::mail`.
 
 use super::*;
-use crate::mail::{self, Message, Peer, PeerList};
+use crate::mail::{self, IntroPeer, Message, Neighbors, Peer, PeerList};
+use crate::term::layout::{Direction, neighbor};
 
 /// How long after a message is pasted its Enter is sent. Pasted text and the key that submits it are kept apart, so
 /// an agent's input box takes the paste as a whole before Enter (some debounce a paste that arrives with its Enter).
 pub const ENTER_DELAY: Duration = Duration::from_millis(250);
 
 impl App {
-    /// The panes of every tab as `noble panes` lists them.
+    /// The panes of every tab as `noble panes` lists them, each with its neighbors in the tab's tiled layout.
     pub fn peer_list(&self) -> PeerList {
+        let body = self.body();
         let mut panes = Vec::new();
         for (i, tab) in self.tabs.iter().enumerate() {
             let title = self.tab_title(i);
+            let (rects, _) = tab.root.layout(body);
             for id in tab.panes() {
+                let side = |d| neighbor(&rects, id, d);
+                let neighbors = Neighbors {
+                    left: side(Direction::Left),
+                    right: side(Direction::Right),
+                    up: side(Direction::Up),
+                    down: side(Direction::Down),
+                };
                 let Some(p) = self.panes.get(&id) else { continue };
                 let agent = self.agent_state(id);
                 panes.push(Peer {
@@ -25,6 +35,7 @@ impl App {
                     state: agent.map(|(_, state)| state.label().to_string()),
                     label: p.label(),
                     folder: crate::util::tilde(&p.shown_cwd()),
+                    neighbors,
                 });
             }
         }
@@ -119,13 +130,19 @@ impl App {
             return self.no_op("agent messages are off (`pane_messages` in the config)");
         }
         let Some(tab) = self.current_tab() else { return self.no_op("open a terminal tab first") };
-        let agents: Vec<(PaneId, Option<String>, String)> = tab
+        let (rects, _) = tab.root.layout(self.body());
+        let agents: Vec<IntroPeer> = tab
             .panes()
             .into_iter()
             .filter_map(|id| {
                 let (kind, _) = self.agent_state(id)?;
                 let p = self.panes.get(&id)?;
-                Some((id, Some(kind.to_string()), crate::util::tilde(&p.shown_cwd())))
+                Some(IntroPeer {
+                    pane: id,
+                    agent: Some(kind.to_string()),
+                    folder: crate::util::tilde(&p.shown_cwd()),
+                    side: None,
+                })
             })
             .collect();
         if agents.len() < 2 {
@@ -135,10 +152,25 @@ impl App {
         self.share_peers();
         let cli = mail::cli_name();
         let mut told = 0;
-        for (id, _, _) in &agents {
-            let others: Vec<_> = agents.iter().filter(|(o, _, _)| o != id).cloned().collect();
-            let text = mail::intro_text(*id, &others, &cli);
-            if let Some(p) = self.panes.get_mut(id)
+        for me in &agents {
+            let id = me.pane;
+            // Where each other agent sits seen from this one: the side the focus keys would move to.
+            let sides: Vec<(&'static str, PaneId)> = [
+                ("left", Direction::Left),
+                ("right", Direction::Right),
+                ("above", Direction::Up),
+                ("below", Direction::Down),
+            ]
+            .into_iter()
+            .filter_map(|(word, d)| neighbor(&rects, id, d).map(|n| (word, n)))
+            .collect();
+            let others: Vec<IntroPeer> = agents
+                .iter()
+                .filter(|o| o.pane != id)
+                .map(|o| IntroPeer { side: sides.iter().find(|(_, n)| *n == o.pane).map(|(w, _)| *w), ..o.clone() })
+                .collect();
+            let text = mail::intro_text(id, &others, &cli);
+            if let Some(p) = self.panes.get_mut(&id)
                 && p.bracketed_paste()
                 && p.paste(&text)
             {

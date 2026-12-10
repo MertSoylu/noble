@@ -22,6 +22,7 @@ pub enum SettingKey {
     Shell,
     Restore,
     ResumeAgents,
+    PaneMessages,
     CopySelect,
     Osc52Write,
     TabFollowsCwd,
@@ -95,6 +96,7 @@ impl SettingKey {
             SettingKey::Shell => "Shell",
             SettingKey::Restore => "Restore tabs on launch",
             SettingKey::ResumeAgents => "Resume agent conversations",
+            SettingKey::PaneMessages => "Agents can message each other",
             SettingKey::CopySelect => "Copy text on select",
             SettingKey::Osc52Write => "Clipboard from programs",
             SettingKey::TabFollowsCwd => "Tab name follows the folder",
@@ -136,6 +138,9 @@ impl SettingKey {
             SettingKey::Restore => "Reopen the tabs of the last session on launch",
             SettingKey::ResumeAgents => {
                 "Restored Claude, Codex, Copilot, OpenCode and Antigravity panes resume their conversation"
+            }
+            SettingKey::PaneMessages => {
+                "Agents in one tab talk with `noble send <pane|left|right|up|down>`; palette: Introduce Agents"
             }
             SettingKey::CopySelect => "Copy a mouse selection as soon as you release it",
             SettingKey::Osc52Write => "Let programs in a pane set the clipboard (OSC 52, e.g. over SSH)",
@@ -268,6 +273,7 @@ impl App {
             TermColors,
             Restore,
             ResumeAgents,
+            PaneMessages,
             CopySelect,
             Osc52Write,
             TabFollowsCwd,
@@ -349,6 +355,7 @@ impl App {
             SettingKey::Updates => c.general.check_updates,
             SettingKey::Restore => c.terminal.restore_session,
             SettingKey::ResumeAgents => c.terminal.resume_agents,
+            SettingKey::PaneMessages => c.terminal.pane_messages,
             SettingKey::CopySelect => c.terminal.copy_on_select,
             SettingKey::Osc52Write => c.terminal.osc52_write,
             SettingKey::TabFollowsCwd => c.terminal.tab_follows_cwd,
@@ -550,6 +557,10 @@ impl App {
                     SettingKey::ResumeAgents => {
                         c.terminal.resume_agents ^= true;
                         ("terminal", "resume_agents", c.terminal.resume_agents.to_string())
+                    }
+                    SettingKey::PaneMessages => {
+                        c.terminal.pane_messages ^= true;
+                        ("terminal", "pane_messages", c.terminal.pane_messages.to_string())
                     }
                     SettingKey::CopySelect => {
                         c.terminal.copy_on_select ^= true;

@@ -471,13 +471,14 @@ Enter, which submits.
 - **Agents talk to each other:** agents in the panes of one tab can message each other. Inside a pane,
   `noble panes` lists the other panes of the tab with their agents and states (`--json` for a program), and
   `noble send <pane> "<message>"` (or the message on standard input with `-`) hands a message to the agent in another
-  pane: NOBLE pastes it there as a new prompt, led by `[NOBLE message from pane 3 (claude)]` and a hint on how to
+  pane. `<pane>` is its number or a side, `left`, `right`, `up` or `down` (the pane the focus keys would move to), so an
+  agent told "message the agent on your left" runs `noble send left "…"`: NOBLE pastes it there as a new prompt, led by `[NOBLE message from pane 3 (claude)]` and a hint on how to
   answer, and presses Enter. An agent runs these with its own shell tool, so you only have to tell it they exist:
-  **Introduce Agents to Each Other** (palette) pastes a short introduction (its pane number, the other agents and the
-  two commands) into every agent of the tab, without submitting it, so you add the task and press ⏎. A message reaches
+  **Introduce Agents to Each Other** (palette) pastes a short introduction (its pane number, the other agents and on
+  which side of it each one sits, and the two commands) into every agent of the tab, without submitting it, so you add the task and press ⏎. A message reaches
   only another pane of the sender's tab, only one where an agent runs and only while that agent takes pasted input
   (bracketed paste); anything else is refused, never typed into a shell. Delivery takes up to a second and shows a
-  toast. `pane_messages = false` turns it off. The dev build's commands are `noble-dev panes` and `noble-dev send`.
+  toast. Turn it off in **Settings → Terminal → Agents can message each other** (`pane_messages`). The dev build's commands are `noble-dev panes` and `noble-dev send`.
 - **Agent duel:** the same task for two agents, side by side, then compare. **Start Agent Duel…** (palette, or ⋯ →
   Start agent duel… on a git project) asks for two agents (the same one twice is fine) and the task. NOBLE then
   creates two git worktrees from the project's current HEAD, on the branches `noble/duel-<id>-a` and `-b`, in its own

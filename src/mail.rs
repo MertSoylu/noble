@@ -1,7 +1,8 @@
 //! Agent-to-agent messages between the panes of one tab.
 //!
 //! An agent in a pane runs `noble panes` to see the other panes of its tab and `noble send <pane> <message>` to write
-//! to one of them. Both run as plain commands inside a pane (an agent's shell tool), without the terminal: the
+//! to one of them; `<pane>` is a pane number or a side (`left`, `right`, `up`, `down`: the neighbor the focus keys
+//! would move to, `layout::neighbor`). Both run as plain commands inside a pane (an agent's shell tool), without the terminal: the
 //! running NOBLE writes the list of its panes to `<data>/panes/<instance>.json` (`App::sync_peers`, only when it
 //! changed), and `send` drops the message into `<data>/mail/<instance>/` as a file of its own. `App::poll_mail`
 //! (`app/mail.rs`) takes the files from its own folder at most once a second, checks the message again against its
@@ -43,6 +44,44 @@ pub struct Peer {
     /// The program's title or the shell's name.
     pub label: String,
     pub folder: String,
+    /// The pane next to this one on each side, as the focus keys move (`layout::neighbor`).
+    #[serde(default)]
+    pub neighbors: Neighbors,
+}
+
+/// The panes next to a pane, one per side.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Neighbors {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left: Option<PaneId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right: Option<PaneId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub up: Option<PaneId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub down: Option<PaneId>,
+}
+
+impl Neighbors {
+    /// The sides in a fixed order with the pane there, for the texts: `("left", 2)`.
+    pub fn sides(&self) -> Vec<(&'static str, PaneId)> {
+        [("left", self.left), ("right", self.right), ("above", self.up), ("below", self.down)]
+            .into_iter()
+            .filter_map(|(side, pane)| pane.map(|p| (side, p)))
+            .collect()
+    }
+
+    /// The neighbor a side word names: `left`, `right`, `up`/`above`/`top`, `down`/`below`/`bottom` (any case).
+    /// `None` when the word is not a side; `Some(None)` when no pane is on that side.
+    pub fn by_word(&self, word: &str) -> Option<Option<PaneId>> {
+        Some(match word.to_ascii_lowercase().as_str() {
+            "left" => self.left,
+            "right" => self.right,
+            "up" | "above" | "top" => self.up,
+            "down" | "below" | "bottom" => self.down,
+            _ => return None,
+        })
+    }
 }
 
 /// The panes of one NOBLE window: what `noble panes` reads.
@@ -193,17 +232,46 @@ pub fn delivery_text(from: PaneId, from_agent: Option<&str>, text: &str, cli: &s
     )
 }
 
-/// The introduction pasted into an agent (`Action::IntroduceAgents`): the other agents of its tab and the two
-/// commands. Not submitted: the user adds the task and presses Enter.
-pub fn intro_text(me: PaneId, others: &[(PaneId, Option<String>, String)], cli: &str) -> String {
-    let list: Vec<String> =
-        others.iter().map(|(p, agent, folder)| format!("{} in {folder}", pane_name(*p, agent.as_deref()))).collect();
+/// One of the other agents an introduction names: its pane, agent, folder and the side it is on, if it is a neighbor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IntroPeer {
+    pub pane: PaneId,
+    pub agent: Option<String>,
+    pub folder: String,
+    pub side: Option<&'static str>,
+}
+
+/// The introduction pasted into an agent (`Action::IntroduceAgents`): the other agents of its tab, where each sits
+/// (`left of you`), and the two commands. Not submitted: the user adds the task and presses Enter.
+pub fn intro_text(me: PaneId, others: &[IntroPeer], cli: &str) -> String {
+    let list: Vec<String> = others
+        .iter()
+        .map(|o| {
+            let place = match o.side {
+                Some(side @ ("left" | "right")) => format!(", {side} of you"),
+                Some(side) => format!(", {side} you"),
+                None => String::new(),
+            };
+            format!("{} in {}{place}", pane_name(o.pane, o.agent.as_deref()), o.folder)
+        })
+        .collect();
+    let example = others.iter().find_map(|o| o.side).map(side_word).unwrap_or("<pane>");
     format!(
         "[NOBLE] You are pane {me}. Other agents in this terminal tab: {}. You can talk to them: `{cli} panes` lists \
-         them, `{cli} send <pane> \"<message>\"` types a message into one (it arrives as a new prompt there, from you). \
-         Their replies arrive here the same way. ",
+         them, `{cli} send <pane> \"<message>\"` types a message into one (it arrives as a new prompt there, from you); \
+         <pane> is a pane number or a side: left, right, up or down (e.g. `{cli} send {example} \"...\"`). Their replies \
+         arrive here the same way. ",
         list.join("; ")
     )
+}
+
+/// The word `noble send` takes for a side the texts name: `above` is `up`, `below` is `down`.
+fn side_word(side: &'static str) -> &'static str {
+    match side {
+        "above" => "up",
+        "below" => "down",
+        other => other,
+    }
 }
 
 /// `noble panes [--json]` and `noble send <pane> <message…>` (`-` or no message: read from standard input). They run
@@ -263,12 +331,18 @@ pub fn cli(
             Ok(panes_text(&tab, me, &name))
         }
         "send" => {
-            let target = argv.get(1).ok_or_else(|| format!("usage: {name} send <pane> <message…>"))?;
-            let to: PaneId = target
-                .trim_start_matches("pane")
-                .trim()
-                .parse()
-                .map_err(|_| format!("'{target}' is not a pane number; `{name} panes` lists them"))?;
+            let target =
+                argv.get(1).ok_or_else(|| format!("usage: {name} send <pane|left|right|up|down> <message…>"))?;
+            let mine = peers.get(me).map(|p| p.neighbors).unwrap_or_default();
+            let to: PaneId = match mine.by_word(target) {
+                Some(Some(pane)) => pane,
+                Some(None) => return Err(format!("no pane is {target} of this one; `{name} panes` lists the panes")),
+                None => target.trim_start_matches("pane").trim().parse().map_err(|_| {
+                    format!(
+                        "'{target}' is not a pane number or a side (left, right, up, down); `{name} panes` lists them"
+                    )
+                })?,
+            };
             if to == me {
                 return Err("that is this pane".into());
             }
@@ -295,17 +369,32 @@ pub fn cli(
 /// `noble panes` as text: one line per pane of the tab, the caller marked.
 fn panes_text(tab: &[&Peer], me: PaneId, cli: &str) -> String {
     let mut out = format!("Panes in this tab (you are pane {me}):\n");
+    let sides = tab.iter().find(|p| p.pane == me).map(|p| p.neighbors.sides()).unwrap_or_default();
     for p in tab {
         let what = match (&p.agent, &p.state) {
             (Some(a), Some(s)) => format!("{a} ({s})"),
             (Some(a), None) => a.clone(),
             (None, _) => format!("{} (no agent)", p.label),
         };
-        let you = if p.pane == me { "  <- you" } else { "" };
+        let place: Vec<String> = sides
+            .iter()
+            .filter(|(_, pane)| *pane == p.pane)
+            .map(|(side, _)| match *side {
+                "left" | "right" => format!("{side} of you"),
+                other => format!("{other} you"),
+            })
+            .collect();
+        let you = if p.pane == me {
+            "  <- you".to_string()
+        } else if !place.is_empty() {
+            format!("  ({})", place.join(", "))
+        } else {
+            String::new()
+        };
         out.push_str(&format!("  pane {:<3} {what}  {}{you}\n", p.pane, p.folder));
     }
     if tab.iter().any(|p| p.pane != me && p.agent.is_some()) {
-        out.push_str(&format!("Send with: {cli} send <pane> \"<message>\""));
+        out.push_str(&format!("Send with: {cli} send <pane|left|right|up|down> \"<message>\""));
     } else {
         out.push_str("No other agent in this tab to send to.");
     }
@@ -325,6 +414,7 @@ mod tests {
             state: agent.map(|_| "idle".into()),
             label: "bash".into(),
             folder: "~/proj".into(),
+            neighbors: Neighbors::default(),
         }
     }
 
@@ -398,7 +488,7 @@ mod tests {
         let text = run(&data, "1", &["panes"], "").unwrap();
         assert!(text.contains("you are pane 1") && text.contains("pane 2   codex (idle)"), "{text}");
         assert!(!text.contains("pane 4"), "{text}");
-        assert!(text.contains("send <pane>"), "{text}");
+        assert!(text.contains("send <pane|left|right|up|down>"), "{text}");
         let json = run(&data, "1", &["panes", "--json"], "").unwrap();
         let parsed: Vec<Peer> = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed.len(), 2);
@@ -435,7 +525,34 @@ mod tests {
         let d = delivery_text(3, Some("claude"), "done, see PR", "noble");
         assert!(d.starts_with("[NOBLE message from pane 3 (claude)] done, see PR"), "{d}");
         assert!(d.contains("noble send 3"), "{d}");
-        let i = intro_text(1, &[(2, Some("codex".into()), "~/p".into())], "noble-dev");
-        assert!(i.contains("You are pane 1") && i.contains("pane 2 (codex) in ~/p") && i.contains("noble-dev send"));
+        let codex = IntroPeer { pane: 2, agent: Some("codex".into()), folder: "~/p".into(), side: Some("left") };
+        let i = intro_text(1, std::slice::from_ref(&codex), "noble-dev");
+        assert!(i.contains("You are pane 1") && i.contains("pane 2 (codex) in ~/p, left of you"), "{i}");
+        assert!(i.contains("noble-dev send left \"...\""), "{i}");
+        let below = IntroPeer { side: Some("below"), ..codex.clone() };
+        let i = intro_text(1, &[below], "noble");
+        assert!(i.contains("below you") && i.contains("noble send down"), "{i}");
+        let far = IntroPeer { side: None, ..codex };
+        assert!(intro_text(1, &[far], "noble").contains("noble send <pane>"));
+    }
+
+    /// `send left` (and the other sides) goes to the neighbor on that side; `panes` names each neighbor's side.
+    #[test]
+    fn send_takes_a_side() {
+        let data = data_dir("sides");
+        let mut me = peer(1, 7, Some("claude"));
+        me.neighbors = Neighbors { left: Some(2), down: Some(3), ..Default::default() };
+        let list = PeerList { panes: vec![me, peer(2, 7, Some("codex")), peer(3, 7, Some("claude"))] };
+        write_peers(&data, 42, &list);
+        assert!(run(&data, "1", &["send", "LEFT", "hi"], "").unwrap().contains("pane 2 (codex)"));
+        assert!(run(&data, "1", &["send", "below", "hi"], "").unwrap().contains("pane 3 (claude)"));
+        assert!(run(&data, "1", &["send", "right", "hi"], "").unwrap_err().contains("no pane is right of this one"));
+        assert!(run(&data, "1", &["send", "sideways", "hi"], "").unwrap_err().contains("or a side"));
+        let got = take(&data, 42, 1_000);
+        assert_eq!(got.iter().map(|m| m.to).collect::<Vec<_>>(), [2, 3]);
+        let text = run(&data, "1", &["panes"], "").unwrap();
+        assert!(text.contains("codex (idle)  ~/proj  (left of you)"), "{text}");
+        assert!(text.contains("(below you)"), "{text}");
+        let _ = std::fs::remove_dir_all(&data);
     }
 }
