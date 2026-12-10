@@ -836,14 +836,38 @@ fn usable_process_cwd(pid: u32) -> Option<PathBuf> {
     util::usable_dirs(std::slice::from_ref(&dir), SPAWN_PROBE_TIMEOUT, |p| p.is_dir()).contains(&dir).then_some(dir)
 }
 
-/// The folder of the newest child process of `pid` (`usable_process_cwd`), if it has one.
+/// The folder of the program a PowerShell (`pid`) runs: one of its child processes (`usable_process_cwd`). PowerShell
+/// starts a program in its location, while its own process folder stays where it started, and so do the helpers it
+/// starts for itself (short-lived, at any moment). So a child whose folder differs from PowerShell's own is preferred,
+/// the newest of them; without one, the newest child.
 fn newest_child_cwd(pid: u32) -> Option<PathBuf> {
-    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
     let mut sys = System::new().ok()?;
     sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
     let parent = Pid::from_u32(pid);
-    let child = sys.processes().values().filter(|p| p.parent() == Some(parent)).max_by_key(|p| p.start_time())?;
-    usable_process_cwd(child.pid().as_u32())
+    let mut children: Vec<(u64, Pid)> = sys
+        .processes()
+        .values()
+        .filter(|p| p.parent() == Some(parent))
+        .map(|p| (p.start_time(), p.pid()))
+        .collect();
+    if children.is_empty() {
+        return None;
+    }
+    // Newest first; the folders are read for the shell and its children only.
+    children.sort_by(|a, b| b.cmp(a));
+    let mut wanted: Vec<Pid> = children.iter().map(|(_, p)| *p).collect();
+    wanted.push(parent);
+    let refresh = ProcessRefreshKind::nothing().with_cwd(UpdateKind::Always);
+    sys.refresh_processes_specifics(ProcessesToUpdate::Some(&wanted), true, refresh);
+    let own = sys.process(parent).and_then(|p| p.cwd()).map(Path::to_path_buf);
+    let cwd_of = |p: &Pid| sys.process(*p).and_then(|p| p.cwd()).map(Path::to_path_buf);
+    let pick = children
+        .iter()
+        .find(|(_, p)| cwd_of(p).is_some_and(|c| Some(&c) != own.as_ref()))
+        .or_else(|| children.first())
+        .map(|(_, p)| p.as_u32())?;
+    usable_process_cwd(pick)
 }
 
 /// How long a newly reported working directory may take to answer before it counts as unusable.
