@@ -839,7 +839,7 @@ fn cursor_position_answer_reaches_the_program() {
     // Raw mode, ask for the cursor position, read the 6-byte answer (`ESC [ 1 ; 1 R`) and print its hex.
     cfg.terminal.shell_args = vec![
         "-c".into(),
-        r"stty raw -echo; printf '\033[6n'; dd bs=1 count=6 2>/dev/null | od -An -tx1 | tr -d ' \n'; sleep 3".into(),
+        r"stty raw -echo; printf '\033[6n'; dd bs=1 count=6 2>/dev/null | od -An -tx1 | tr -d ' \n'; sleep 60".into(),
     ];
     app.apply_config(cfg);
     app.new_tab(std::env::temp_dir(), None, Some("dsr".into()));
@@ -858,7 +858,9 @@ fn cursor_position_answer_reaches_the_program() {
     assert!(app.tabs.is_empty());
 }
 
-/// Identity and mode queries are answered and the answers reach the program: XTVERSION (`CSI > q`) names NOBLE and
+/// Identity and mode queries are answered and the answers reach the program (each answer-reading program here sleeps
+/// long after its last read and is ended by closing its tab: on a loaded runner the answers can take longer than a few
+/// seconds to show, and a program that exited first would close the pane under the waiting loop): XTVERSION (`CSI > q`) names NOBLE and
 /// its version, and DECRQM (`CSI ? Ps $ p`) reports a mode the program set (1) and a mode NOBLE does not know (0).
 /// The program reads each answer back by its byte count, with POSIX `sh`, `stty`, `dd` and `od`, so it runs on Unix.
 /// Windows panes get the same answers through the same reader thread, but ConPTY hands a Windows program the answer
@@ -889,7 +891,7 @@ fn identity_and_mode_answers_reach_the_program() {
     let mut app = demo_app(110, 30);
     let mut cfg = app.cfg.clone();
     cfg.terminal.shell = "sh".into();
-    cfg.terminal.shell_args = vec!["-c".into(), format!("{script}sleep 3")];
+    cfg.terminal.shell_args = vec!["-c".into(), format!("{script}sleep 60")];
     app.apply_config(cfg);
     app.new_tab(std::env::temp_dir(), None, Some("identity".into()));
     let id = app.tabs[0].focus;
@@ -951,12 +953,12 @@ fn kitty_keyboard_flags_reach_the_program() {
     }
     let hex = |s: &str| s.bytes().map(|b| format!("{b:02x}")).collect::<String>();
     // Each program prints READY once its raw mode and its flags are set, then reads the key's bytes back.
-    let pushed = "stty raw -echo; printf '\\033[>1u'; printf READY; dd bs=1 count=7 2>/dev/null | od -An -tx1 | tr -d ' \n'; sleep 3";
+    let pushed = "stty raw -echo; printf '\\033[>1u'; printf READY; dd bs=1 count=7 2>/dev/null | od -An -tx1 | tr -d ' \n'; sleep 60";
     key_program(pushed, true, &format!("READY{}", hex("\x1b[13;2u")));
-    let plain = "stty raw -echo; printf READY; dd bs=1 count=1 2>/dev/null | od -An -tx1 | tr -d ' \n'; sleep 3";
+    let plain = "stty raw -echo; printf READY; dd bs=1 count=1 2>/dev/null | od -An -tx1 | tr -d ' \n'; sleep 60";
     key_program(plain, true, &format!("READY{}", hex("\r")));
     // The query is answered with the flags in effect: none pushed, so 0.
-    let asks = "stty raw -echo; printf '\\033[?u'; dd bs=1 count=5 2>/dev/null | od -An -tx1 | tr -d ' \n'; sleep 3";
+    let asks = "stty raw -echo; printf '\\033[?u'; dd bs=1 count=5 2>/dev/null | od -An -tx1 | tr -d ' \n'; sleep 60";
     key_program(asks, false, &hex("\x1b[?0u"));
 }
 
@@ -1377,7 +1379,7 @@ fn color_queries_reach_the_program() {
     }
     let mut cfg = app.cfg.clone();
     cfg.terminal.shell = "sh".into();
-    cfg.terminal.shell_args = vec!["-c".into(), format!("{script}sleep 3")];
+    cfg.terminal.shell_args = vec!["-c".into(), format!("{script}sleep 60")];
     app.apply_config(cfg);
     app.new_tab(std::env::temp_dir(), None, Some("colors".into()));
     let id = app.tabs[0].focus;
