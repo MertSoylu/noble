@@ -193,6 +193,7 @@ impl App {
                 | Action::CopyLastOutput
                 | Action::SendLastOutput
                 | Action::Passthrough => in_term,
+                Action::IntroduceAgents => in_term && self.cfg.terminal.pane_messages,
                 Action::Update | Action::DismissUpdate => self.update_notice().is_some(),
                 Action::ReopenTab => !self.closed_tabs.is_empty(),
                 Action::StartDuel => self.duel_project().is_some_and(|p| p.repo),

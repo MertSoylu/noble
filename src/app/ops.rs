@@ -152,6 +152,7 @@ impl App {
             Action::NextCommand => self.step_command(true),
             Action::CopyLastOutput => self.copy_last_output(),
             Action::SendLastOutput => self.send_last_output(),
+            Action::IntroduceAgents => self.introduce_agents(),
             Action::SendPrefix => {
                 let prefix = crossterm::event::KeyEvent::new(self.keymap.prefix.code, self.keymap.prefix.mods);
                 if let Some(id) = self.focused_pane()
@@ -252,8 +253,9 @@ impl App {
         self.current_tab().map(|t| t.focus)
     }
 
+    /// The folder a new tab opened from the focused pane starts in (`Pane::spawn_cwd`).
     fn current_cwd(&self) -> Option<PathBuf> {
-        self.focused_pane().and_then(|id| self.panes.get(&id)).map(|p| p.cwd())
+        self.focused_pane().and_then(|id| self.panes.get(&id)).map(|p| p.spawn_cwd())
     }
 
     pub fn tab_title(&self, i: usize) -> String {
@@ -517,7 +519,8 @@ impl App {
         let tile = after.layout(body).0.into_iter().find(|(id, _)| *id == PaneId::MAX).map(|(_, r)| r);
         let inner = crate::ui::pane_outline(tile.unwrap_or(rect), body, self.focus_mode_active()).inner();
         let (rows, cols) = (inner.height, inner.width);
-        let cwd = cwd.unwrap_or_else(|| self.panes.get(&focus).map(|p| p.cwd()).unwrap_or_else(home));
+        // The folder the user is in now, also while a program they started there still runs (`Pane::spawn_cwd`).
+        let cwd = cwd.unwrap_or_else(|| self.panes.get(&focus).map(|p| p.spawn_cwd()).unwrap_or_else(home));
         let new = self.spawn_pane(&cwd, command, rows, cols)?;
         if let Some(tab) = self.current_tab_mut() {
             tab.root.split(focus, new, dir);

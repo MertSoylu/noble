@@ -49,6 +49,8 @@ pub struct TerminalCfg {
     /// Restored agent panes pick their conversation up again (`claude --resume <id>` and the like). false: a
     /// restored agent starts fresh.
     pub resume_agents: bool,
+    /// Agents in the panes of one tab can message each other (`noble panes`, `noble send`; `mail.rs`).
+    pub pane_messages: bool,
     pub copy_on_select: bool,
     /// Programs in a pane may set the system clipboard with OSC 52 (false: such requests are ignored).
     pub osc52_write: bool,
@@ -145,6 +147,7 @@ impl Default for TerminalCfg {
             scrollback: 5000,
             restore_session: true,
             resume_agents: true,
+            pane_messages: true,
             copy_on_select: true,
             osc52_write: true,
             tab_follows_cwd: true,
@@ -257,6 +260,7 @@ shell_args = []
 scrollback = 5000
 restore_session = true   # save tabs on exit, restore them at startup
 resume_agents = true     # restored agent panes resume their conversation (claude --resume, codex resume, copilot --resume=, opencode --session, agy --conversation)
+pane_messages = true     # agents in one tab can message each other: `noble panes`, `noble send <pane> "<text>"`
 copy_on_select = true    # copy mouse-selected text to the clipboard
 osc52_write = true       # programs in a pane may set the clipboard (OSC 52); false ignores them
 tab_follows_cwd = true   # name a tab after its current folder (false: the folder it was opened in)

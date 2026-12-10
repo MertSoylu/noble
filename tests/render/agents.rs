@@ -918,3 +918,119 @@ fn a_progress_report_is_no_part_of_the_failed_command_button() {
     assert_eq!(button.x, col("✗ 1"), "the button starts at the result: {row}");
     assert!(col("42%") < button.x, "the percentage is not part of it: {row}");
 }
+
+/// Agent-to-agent messages (`noble panes` / `noble send`, `mail.rs`): a message from one agent pane reaches the agent
+/// in another pane of the tab as pasted input followed by Enter; one to a pane without an agent, or to an agent that
+/// takes no pasted input, is refused with a warning and nothing is typed there. Every installed shell is checked.
+#[test]
+fn agents_in_one_tab_message_each_other() {
+    let mut checked = vec!["default"];
+    check_agent_messages("");
+    if cfg!(windows) {
+        check_agent_messages("cmd.exe");
+        checked.push("cmd.exe");
+    } else {
+        for shell in ["bash", "zsh", "fish", "pwsh"] {
+            if let Some(path) = noble::util::which(shell) {
+                check_agent_messages(&path.display().to_string());
+                checked.push(shell);
+            }
+        }
+    }
+    assert_checked(&checked, "agents_in_one_tab_message_each_other");
+}
+
+fn check_agent_messages(shell: &str) {
+    let tag = std::path::Path::new(shell)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "default".into());
+    let data = TempDir::new(&format!("noble-agent-mail-{tag}"));
+    let mut app = demo_app(160, 45);
+    if !shell.is_empty() {
+        let mut cfg = app.cfg.clone();
+        cfg.terminal.shell = shell.into();
+        app.apply_config(cfg);
+    }
+    app.paths.data = data.path().to_path_buf();
+    let me = std::process::id();
+    let codex = fake_agent(&app.shell, "codex");
+    let claude = fake_agent(&app.shell, "Claude Code");
+    app.new_tab(std::env::temp_dir(), Some(&codex), Some("duo".into()));
+    let a = app.tabs[0].focus;
+    app.run(Action::SplitRight);
+    let b = app.tabs[0].focus;
+    app.run(Action::SplitDown);
+    let plain = app.tabs[0].focus;
+    assert!(a != b && b != plain);
+    wait_idle(&mut app, b);
+    app.panes[&b].write(format!("{claude}\r").as_bytes());
+    pump_until(&mut app, &format!("{shell}: agent titles"), |app| {
+        app.panes[&a].label().contains("codex") && app.panes[&b].label().contains("Claude Code")
+    });
+    wait_idle(&mut app, plain);
+
+    // The pane list `noble panes` reads.
+    app.share_peers();
+    let list = noble::mail::read_peers(&app.paths.data, me).expect("pane list written");
+    let tab: Vec<_> = list.tab_of(a).into_iter().map(|p| (p.pane, p.agent.clone())).collect();
+    assert_eq!(tab.len(), 3, "{shell}: {tab:?}");
+    assert!(tab.contains(&(b, Some("claude".into()))) && tab.contains(&(plain, None)), "{shell}: {tab:?}");
+    let folder = app.paths.data.clone();
+    let send = |from: u64, to: u64, text: &str| {
+        let argv = vec!["send".to_string(), to.to_string(), text.to_string()];
+        let (instance, pane) = (Some(me.to_string()), Some(from.to_string()));
+        noble::mail::cli(&argv, &folder, instance, pane, String::new, noble::util::unix_now())
+    };
+    // `send` refuses a pane without an agent before anything is queued.
+    assert!(send(a, plain, "hello").unwrap_err().contains("runs no agent"), "{shell}");
+
+    // An agent that has not turned on bracketed paste gets nothing: its program would take the text as typed lines.
+    assert!(!app.panes[&b].bracketed_paste(), "{shell}: the fake agent asked for bracketed paste");
+    send(a, b, "too early").unwrap();
+    app.toasts.clear();
+    app.poll_mail();
+    assert!(
+        toast_texts(&app).iter().any(|t| t.contains("not delivered") && t.contains("pasted input")),
+        "{shell}: {:?}",
+        toast_texts(&app)
+    );
+
+    // With bracketed paste on (as Claude Code and Codex have it), the message is pasted and then submitted.
+    for id in [a, b] {
+        app.panes[&id].parser().process(b"\x1b[?2004h");
+    }
+    // "Introduce agents" pastes the introduction into both (not submitted) and names the other one. cmd.exe's fake
+    // agent (`pause`) ends at the first key, so the pasted introduction would end it before the message below.
+    if !app.shell.label().eq_ignore_ascii_case("cmd") {
+        app.toasts.clear();
+        app.run(Action::IntroduceAgents);
+        let toasts = toast_texts(&app);
+        assert!(toasts.iter().any(|t| t.contains("introduced 2 agents")), "{shell}: {toasts:?}");
+    }
+    send(a, b, "please review the parser").unwrap();
+    app.toasts.clear();
+    app.poll_mail();
+    let toasts = toast_texts(&app);
+    assert!(toasts.iter().any(|t| t.contains("pane") && t.contains("please review the parser")), "{shell}: {toasts:?}");
+    // The Enter follows `ENTER_DELAY` later; the fake agent reads one line and ends, so its shell prompts again.
+    run_for(&mut app, Duration::from_millis(400));
+    app.tick();
+    pump_until(&mut app, &format!("{shell}: the message was submitted"), |a| a.panes[&b].prompted);
+    let label = app.shell.label().to_lowercase();
+    if !matches!(label.as_str(), "cmd" | "pwsh" | "powershell") {
+        // The terminal echoes what the `head` of the fake agent reads. cmd.exe's `pause` echoes nothing, and
+        // PowerShell's `Read-Host` takes no bracketed paste (it echoes the markers and loses characters).
+        let screen = app.panes[&b].parser().screen().contents();
+        assert!(screen.contains(&format!("NOBLE message from pane {a} (codex)")), "{shell}: {screen}");
+    }
+    // Off in the config: the list is removed, so the commands report it.
+    let mut cfg = app.cfg.clone();
+    cfg.terminal.pane_messages = false;
+    app.apply_config(cfg);
+    app.share_peers();
+    assert!(noble::mail::read_peers(&app.paths.data, me).is_none(), "{shell}: list kept with the feature off");
+    assert!(send(a, b, "x").unwrap_err().contains("pane_messages"), "{shell}");
+    app.run(Action::CloseTab);
+    app.on_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+}

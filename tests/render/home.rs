@@ -498,7 +498,14 @@ fn pace_forecast_lines_on_home() {
     let text = render(&mut app, 160, 45);
     save("bridge-pace-forecast-5h-160x45", &text);
     let line = text.lines().find(|l| l.contains("▲ 5h full ~")).unwrap_or_else(|| panic!("{text}"));
-    assert!(line.contains("(in 1h30m) · resets "), "{line}");
+    // The reset four hours ahead is "HH:MM" today; from about 20:00 local time it is tomorrow, "Fri 01:04", and that
+    // longer shape does not fit the panel, so the line drops the reset (as `pace::line` shortens any line).
+    let reset = noble::pace::clock(now + 4 * 3600, now, &jiff::tz::TimeZone::system());
+    if reset.len() == 5 {
+        assert!(line.contains(&format!("(in 1h30m) · resets {reset}")), "{line}");
+    } else {
+        assert!(line.contains("(in 1h30m)"), "{line}");
+    }
     assert!(!text.contains("▲ week"), "no weekly window yet");
 
     app.handle(AppEvent::Ai(Box::new(state(Some(54)))));

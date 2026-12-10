@@ -729,6 +729,12 @@ pub struct Pane {
     pub start_cwd: PathBuf,
     /// The last directory the shell reported and whether it is usable (`cwd`).
     cwd_check: Mutex<CwdCheck>,
+    /// The shell's own process directory follows its `cd` (every shell but PowerShell, whose `Set-Location` leaves
+    /// the process directory alone, and WSL, whose Linux directory is not the launcher's): `spawn_cwd` may read it.
+    process_cwd_follows: bool,
+    /// PowerShell: its `Set-Location` moves no process folder, but a program it starts runs in its location, and it
+    /// keeps such a program in its own process group (no job control): `spawn_cwd` reads the newest child's folder.
+    child_cwd_when_running: bool,
     pub shell_label: String,
     pub command: Option<String>,
     /// The quick-launch command (as configured, e.g. `claude`) this pane was opened with;
@@ -815,8 +821,59 @@ pub struct SpawnSpec<'a> {
     pub colors: &'a SharedColors,
 }
 
+/// The current folder of process `pid` (sysinfo: `/proc` on Linux, `proc_pidinfo` on macOS, the process block on
+/// Windows), when it is a local folder that answers within `SPAWN_PROBE_TIMEOUT`. A network path is never checked.
+fn usable_process_cwd(pid: u32) -> Option<PathBuf> {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    let pid = Pid::from_u32(pid);
+    let mut sys = System::new().ok()?;
+    let refresh = ProcessRefreshKind::nothing().with_cwd(UpdateKind::Always);
+    sys.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), true, refresh);
+    let dir = sys.process(pid)?.cwd()?.to_path_buf();
+    if dir.as_os_str().is_empty() || is_network_path(&dir.to_string_lossy()) {
+        return None;
+    }
+    util::usable_dirs(std::slice::from_ref(&dir), SPAWN_PROBE_TIMEOUT, |p| p.is_dir()).contains(&dir).then_some(dir)
+}
+
+/// The folder of the program a PowerShell (`pid`) runs: one of its child processes (`usable_process_cwd`). PowerShell
+/// starts a program in its location, while its own process folder stays where it started, and so do the helpers it
+/// starts for itself (short-lived, at any moment). So a child whose folder differs from PowerShell's own is preferred,
+/// the newest of them; without one, the newest child.
+fn newest_child_cwd(pid: u32) -> Option<PathBuf> {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    let mut sys = System::new().ok()?;
+    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+    let parent = Pid::from_u32(pid);
+    let mut children: Vec<(u64, Pid)> =
+        sys.processes().values().filter(|p| p.parent() == Some(parent)).map(|p| (p.start_time(), p.pid())).collect();
+    if children.is_empty() {
+        return None;
+    }
+    // Newest first; the folders are read for the shell and its children only.
+    children.sort_by(|a, b| b.cmp(a));
+    let mut wanted: Vec<Pid> = children.iter().map(|(_, p)| *p).collect();
+    wanted.push(parent);
+    let refresh = ProcessRefreshKind::nothing().with_cwd(UpdateKind::Always);
+    sys.refresh_processes_specifics(ProcessesToUpdate::Some(&wanted), true, refresh);
+    let own = sys.process(parent).and_then(|p| p.cwd()).map(Path::to_path_buf);
+    let cwd_of = |p: &Pid| sys.process(*p).and_then(|p| p.cwd()).map(Path::to_path_buf);
+    let pick = children
+        .iter()
+        .find(|(_, p)| cwd_of(p).is_some_and(|c| Some(&c) != own.as_ref()))
+        .or_else(|| children.first())
+        .map(|(_, p)| p.as_u32())?;
+    usable_process_cwd(pick)
+}
+
 /// How long a newly reported working directory may take to answer before it counts as unusable.
 const CWD_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// How long `Pane::spawn_cwd` waits for a folder to answer. It runs once for a user action (a split, a new tab), so it
+/// waits longer than the background check: a busy machine (many shells starting at once) can take more than
+/// `CWD_PROBE_TIMEOUT` to start the probe thread, and the split would then open in the wrong folder. A share that
+/// stopped answering costs this once per split.
+const SPAWN_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -1083,6 +1140,8 @@ impl Pane {
             size: (rows, cols),
             start_cwd: cwd,
             cwd_check: Mutex::new(CwdCheck::default()),
+            process_cwd_follows: !matches!(spec.shell.kind(), ShellKind::PowerShell | ShellKind::Wsl),
+            child_cwd_when_running: matches!(spec.shell.kind(), ShellKind::PowerShell),
             shell_label: spec.shell.label(),
             command: spec.command.map(str::to_string),
             launcher: None,
@@ -1113,6 +1172,12 @@ impl Pane {
         let bracketed = lock(&self.parser).screen().bracketed_paste();
         let (head, body, tail) = paste_parts(text, bracketed);
         self.input.send_paste(head, &body, tail)
+    }
+
+    /// The program in the pane asked for bracketed paste (`CSI ? 2004 h`): a paste reaches it as input, not as typed
+    /// lines a shell would run one by one.
+    pub fn bracketed_paste(&self) -> bool {
+        lock(&self.parser).screen().bracketed_paste()
     }
 
     /// Resizes the PTY and the emulator. `true` when the size changed.
@@ -1285,6 +1350,99 @@ impl Pane {
         match (check.usable, check.raw.as_deref()) {
             (Some(true), Some(raw)) => PathBuf::from(raw),
             _ => self.start_cwd.clone(),
+        }
+    }
+
+    /// The folder a new pane opened from this one starts in (a split, a new tab): the folder the user is in now.
+    /// Unlike `cwd` it may wait, at most `SPAWN_PROBE_TIMEOUT` for each folder it checks, because a user action asks
+    /// for it once. In order:
+    /// - Unix, a program runs in the foreground (`cd app && claude`, a subshell): that program's folder. The shell
+    ///   reports its folder only at a prompt, so the last report is the folder before the `cd`.
+    /// - PowerShell running a program (`cd app; claude`): the folder of its newest child process, on every platform.
+    /// - Windows, every shell but PowerShell and WSL, a command running: the shell process's own folder (there is no
+    ///   foreground group to ask).
+    /// - The folder the shell reported, checked now when its background check has not answered yet.
+    /// - Every shell but PowerShell and WSL: the shell process's own folder (a shell without integration, cmd.exe
+    ///   with its own `PROMPT`).
+    /// - The start folder.
+    ///
+    /// A network path is never checked or used, as in `cwd`.
+    pub fn spawn_cwd(&self) -> PathBuf {
+        if let Some(dir) = self.foreground_cwd() {
+            return dir;
+        }
+        let running = if self.prompted { self.command_started.is_some() } else { self.command.is_some() };
+        if running
+            && self.child_cwd_when_running
+            && !self.has_exited()
+            && let Some(dir) = self.pid.and_then(newest_child_cwd)
+        {
+            return dir;
+        }
+        // Windows has no foreground group: a command still running may have changed the shell's own folder
+        // (`cd /d x && claude` in cmd.exe) after the last report.
+        if cfg!(windows)
+            && running
+            && let Some(dir) = self.process_cwd()
+        {
+            return dir;
+        }
+        self.reported_cwd_now().or_else(|| self.process_cwd()).unwrap_or_else(|| self.start_cwd.clone())
+    }
+
+    /// The reported folder when it is usable, checked now (bounded) when its background check is still out.
+    fn reported_cwd_now(&self) -> Option<PathBuf> {
+        let reported = lock(&self.parser).callbacks().cwd.clone()?;
+        if is_network_path(&reported) {
+            return None;
+        }
+        // Starts the background check (and records the folder) when nothing asked for it yet.
+        let current = self.cwd();
+        let dir = PathBuf::from(&reported);
+        if current == dir {
+            return Some(dir);
+        }
+        let pending = {
+            let check = lock(&self.cwd_check);
+            check.raw.as_deref() == Some(reported.as_str()) && check.usable.is_none()
+        };
+        if !pending {
+            return None;
+        }
+        // Only an answer is stored: a folder that did not answer in time is checked again by the next caller, instead
+        // of counting as unusable for good.
+        let answer = util::dir_answers(std::slice::from_ref(&dir), SPAWN_PROBE_TIMEOUT, |p| p.is_dir())
+            .get(&dir)
+            .copied()
+            .flatten();
+        if let Some(usable) = answer {
+            self.set_cwd_usable(&reported, usable);
+        }
+        (answer == Some(true)).then_some(dir)
+    }
+
+    /// The folder of the shell process itself, when it follows the shell's `cd` (`process_cwd_follows`).
+    fn process_cwd(&self) -> Option<PathBuf> {
+        if !self.process_cwd_follows || self.has_exited() {
+            return None;
+        }
+        usable_process_cwd(self.pid?)
+    }
+
+    /// Unix: the folder of the program in the pane's foreground (the terminal's foreground process group), when it is
+    /// not the shell itself. Windows has no foreground group (ConPTY does not expose one): `None`.
+    fn foreground_cwd(&self) -> Option<PathBuf> {
+        #[cfg(unix)]
+        {
+            let leader = u32::try_from(self.master.process_group_leader()?).ok()?;
+            if Some(leader) == self.pid || self.has_exited() {
+                return None;
+            }
+            usable_process_cwd(leader)
+        }
+        #[cfg(not(unix))]
+        {
+            None
         }
     }
 

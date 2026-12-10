@@ -6,7 +6,17 @@ All notable changes to NOBLE are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+- Agents in the panes of one tab can message each other: `noble panes` lists the panes of the tab and their agents,
+  `noble send <pane> "<message>"` hands a message to the agent in another pane, where NOBLE pastes it as a new prompt
+  and submits it. **Introduce Agents to Each Other** (palette) tells every agent of the tab about the others and the
+  two commands. Only agents of the same tab that take pasted input can be reached; `[terminal] pane_messages = false`
+  turns it off.
+
 ### Fixed
+- A split or new tab opened while a command still runs in the pane (`cd app && claude` on one line), or from a shell
+  that does not report its folder (cmd.exe with its own `PROMPT`, a shell without OSC 7), opens in the folder the user
+  is in instead of the pane's start folder. A folder whose background check had not answered yet is checked at once.
 - Settings no longer write a `config.toml` that stops parsing. A spaced header (`[ general ]`), a quoted key
   (`"theme" = …`) and a line inside a multi-line string are found and edited in place; a section written as dotted
   keys or an inline table is refused with a warning instead of getting a second copy, and a change whose result

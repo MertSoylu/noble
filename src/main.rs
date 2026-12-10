@@ -30,12 +30,16 @@ fn usage() {
         "NOBLE {} — retro-futurist HUD terminal workspace\n\n\
          USAGE: noble [--config <path>] [--no-boot] [<dir>]\n       \
                 noble update [--check]\n       \
-                noble doctor [--config <path>]\n\n\
+                noble doctor [--config <path>]\n       \
+                noble panes [--json]\n       \
+                noble send <pane> <message>\n\n\
          ARGUMENTS:\n  \
            <dir>             open a shell tab in this folder (`noble .` for the current one)\n\n\
          COMMANDS:\n  \
            update            download and install the latest release\n  \
-           doctor            print a report for bug reports (no terminal is opened)\n\n\
+           doctor            print a report for bug reports (no terminal is opened)\n  \
+           panes             inside a pane: list the panes of its tab and their agents\n  \
+           send              inside a pane: send a message to the agent in another pane of the tab\n\n\
          OPTIONS:\n  \
            --config <path>   use an alternate config file\n  \
            --no-boot         skip the boot sequence\n  \
@@ -117,6 +121,11 @@ fn main() -> anyhow::Result<()> {
         }
         noble::hooks::run_cli(agent, event, &input, &paths.data, instance.as_deref(), pane.as_deref());
         return Ok(());
+    }
+    // `noble panes` / `noble send <pane> <message>`: run by an agent in a pane to reach the other agents of its tab
+    // (`mail.rs`). Like `hook`, they never open the terminal.
+    if matches!(argv.first().map(String::as_str), Some("panes" | "send")) {
+        std::process::exit(noble::mail::run_cli(&argv));
     }
     if argv.first().map(String::as_str) == Some("update") {
         std::process::exit(noble::update::run_cli(&argv[1..]));

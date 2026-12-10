@@ -154,6 +154,98 @@ fn check_cwd_tracking(shell: &str) {
     let _ = std::fs::remove_dir_all(&target);
 }
 
+/// A split made while a command still runs opens where that command runs, not where the last prompt was: the
+/// shell reports its folder only at a prompt, so after `cd <dir> && <long command>` on one line the report still
+/// names the folder before the `cd` (`Pane::spawn_cwd`). Unix asks the foreground program's folder, PowerShell the
+/// folder of the program it started (every platform), Windows cmd.exe its own folder.
+#[test]
+fn split_follows_a_cd_on_the_command_line() {
+    let mut checked = Vec::new();
+    if cfg!(windows) {
+        check_split_after_cd("");
+        checked.push("default");
+        check_split_after_cd("cmd.exe");
+        checked.push("cmd.exe");
+    } else {
+        check_split_after_cd("");
+        checked.push("default");
+        for shell in ["bash", "zsh", "fish", "pwsh"] {
+            if let Some(path) = noble::util::which(shell) {
+                check_split_after_cd(&path.display().to_string());
+                checked.push(shell);
+            }
+        }
+    }
+    assert_checked(&checked, "split_follows_a_cd_on_the_command_line");
+}
+
+fn check_split_after_cd(shell: &str) {
+    let mut app = demo_app(110, 30);
+    if !shell.is_empty() {
+        let mut cfg = app.cfg.clone();
+        cfg.terminal.shell = shell.into();
+        app.apply_config(cfg);
+    }
+    let start = std::env::temp_dir().join(format!("noble-split-start-{}", std::process::id()));
+    let target = start.join("inner");
+    std::fs::create_dir_all(&target).unwrap();
+    app.new_tab(start.clone(), None, Some("split".into()));
+    let id = app.tabs[0].focus;
+    let ready = std::time::Instant::now() + Duration::from_secs(30);
+    while app.panes[&id].parser().callbacks().cwd.is_none() {
+        assert!(std::time::Instant::now() < ready, "{shell}: no first prompt\n{}", render(&mut app, 110, 30));
+        app.pump();
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    wait_idle(&mut app, id);
+    let pwsh = matches!(app.shell.label().to_lowercase().as_str(), "pwsh" | "powershell");
+    let line = if cfg!(windows) && pwsh {
+        // ping.exe is a program of its own; PowerShell starts it in its location.
+        format!("cd \"{}\"; ping -n 30 127.0.0.1 > $null", target.display())
+    } else if cfg!(windows) {
+        format!("cd /d \"{}\" & ping -n 30 127.0.0.1 >nul", target.display())
+    } else {
+        // An external program: PowerShell's `sleep` is its own `Start-Sleep` and starts no process.
+        format!("cd \"{}\"; /bin/sleep 30", target.display())
+    };
+    for c in line.chars() {
+        app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+    app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    let want = std::fs::canonicalize(&target).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        app.pump();
+        if std::fs::canonicalize(app.panes[&id].spawn_cwd()).ok() == Some(want.clone()) {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{shell}: the running command's folder was never seen");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // bash, zsh, PowerShell and cmd.exe report the new folder only at the next prompt, so there it came from the
+    // running command; fish reports it as soon as `cd` changes it (its PWD hook).
+    if !shell.ends_with("fish") {
+        let reported = app.panes[&id].parser().callbacks().cwd.clone().map(PathBuf::from);
+        assert_ne!(reported.and_then(|r| std::fs::canonicalize(r).ok()), Some(want.clone()), "{shell}");
+    }
+    app.run(Action::SplitRight);
+    let new = app.tabs[0].focus;
+    assert_ne!(new, id);
+    assert_eq!(std::fs::canonicalize(&app.panes[&new].start_cwd).unwrap(), want, "{shell}");
+    // A new tab from that pane opens there too.
+    app.run(Action::FocusLeft);
+    app.run(Action::NewTab);
+    let tab = app.tabs[1].focus;
+    assert_eq!(std::fs::canonicalize(&app.panes[&tab].start_cwd).unwrap(), want, "{shell}");
+    app.run(Action::CloseTab);
+    app.go_tab(1);
+    app.run(Action::CloseTab);
+    if !app.tabs.is_empty() {
+        app.on_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+    }
+    let _ = std::fs::remove_dir_all(&start);
+}
+
 /// Terminal compatibility: checks that common escape sequences render correctly
 /// in a real pane (colors, styles, wide/combined characters, the alternate
 /// screen, OSC 8 links).
@@ -747,7 +839,7 @@ fn cursor_position_answer_reaches_the_program() {
     // Raw mode, ask for the cursor position, read the 6-byte answer (`ESC [ 1 ; 1 R`) and print its hex.
     cfg.terminal.shell_args = vec![
         "-c".into(),
-        r"stty raw -echo; printf '\033[6n'; dd bs=1 count=6 2>/dev/null | od -An -tx1 | tr -d ' \n'; sleep 3".into(),
+        r"stty raw -echo; printf '\033[6n'; dd bs=1 count=6 2>/dev/null | od -An -tx1 | tr -d ' \n'; sleep 60".into(),
     ];
     app.apply_config(cfg);
     app.new_tab(std::env::temp_dir(), None, Some("dsr".into()));
@@ -766,7 +858,9 @@ fn cursor_position_answer_reaches_the_program() {
     assert!(app.tabs.is_empty());
 }
 
-/// Identity and mode queries are answered and the answers reach the program: XTVERSION (`CSI > q`) names NOBLE and
+/// Identity and mode queries are answered and the answers reach the program (each answer-reading program here sleeps
+/// long after its last read and is ended by closing its tab: on a loaded runner the answers can take longer than a few
+/// seconds to show, and a program that exited first would close the pane under the waiting loop): XTVERSION (`CSI > q`) names NOBLE and
 /// its version, and DECRQM (`CSI ? Ps $ p`) reports a mode the program set (1) and a mode NOBLE does not know (0).
 /// The program reads each answer back by its byte count, with POSIX `sh`, `stty`, `dd` and `od`, so it runs on Unix.
 /// Windows panes get the same answers through the same reader thread, but ConPTY hands a Windows program the answer
@@ -797,7 +891,7 @@ fn identity_and_mode_answers_reach_the_program() {
     let mut app = demo_app(110, 30);
     let mut cfg = app.cfg.clone();
     cfg.terminal.shell = "sh".into();
-    cfg.terminal.shell_args = vec!["-c".into(), format!("{script}sleep 3")];
+    cfg.terminal.shell_args = vec!["-c".into(), format!("{script}sleep 60")];
     app.apply_config(cfg);
     app.new_tab(std::env::temp_dir(), None, Some("identity".into()));
     let id = app.tabs[0].focus;
@@ -859,12 +953,12 @@ fn kitty_keyboard_flags_reach_the_program() {
     }
     let hex = |s: &str| s.bytes().map(|b| format!("{b:02x}")).collect::<String>();
     // Each program prints READY once its raw mode and its flags are set, then reads the key's bytes back.
-    let pushed = "stty raw -echo; printf '\\033[>1u'; printf READY; dd bs=1 count=7 2>/dev/null | od -An -tx1 | tr -d ' \n'; sleep 3";
+    let pushed = "stty raw -echo; printf '\\033[>1u'; printf READY; dd bs=1 count=7 2>/dev/null | od -An -tx1 | tr -d ' \n'; sleep 60";
     key_program(pushed, true, &format!("READY{}", hex("\x1b[13;2u")));
-    let plain = "stty raw -echo; printf READY; dd bs=1 count=1 2>/dev/null | od -An -tx1 | tr -d ' \n'; sleep 3";
+    let plain = "stty raw -echo; printf READY; dd bs=1 count=1 2>/dev/null | od -An -tx1 | tr -d ' \n'; sleep 60";
     key_program(plain, true, &format!("READY{}", hex("\r")));
     // The query is answered with the flags in effect: none pushed, so 0.
-    let asks = "stty raw -echo; printf '\\033[?u'; dd bs=1 count=5 2>/dev/null | od -An -tx1 | tr -d ' \n'; sleep 3";
+    let asks = "stty raw -echo; printf '\\033[?u'; dd bs=1 count=5 2>/dev/null | od -An -tx1 | tr -d ' \n'; sleep 60";
     key_program(asks, false, &hex("\x1b[?0u"));
 }
 
@@ -1285,7 +1379,7 @@ fn color_queries_reach_the_program() {
     }
     let mut cfg = app.cfg.clone();
     cfg.terminal.shell = "sh".into();
-    cfg.terminal.shell_args = vec!["-c".into(), format!("{script}sleep 3")];
+    cfg.terminal.shell_args = vec!["-c".into(), format!("{script}sleep 60")];
     app.apply_config(cfg);
     app.new_tab(std::env::temp_dir(), None, Some("colors".into()));
     let id = app.tabs[0].focus;

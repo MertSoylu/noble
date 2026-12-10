@@ -295,6 +295,10 @@ fn risky_terminal_actions_ask_first() {
     app.panes[&id].parser().process(b"\x1b[?2004l");
     app.paste_into(id, "echo one".into());
     assert!(app.overlay.is_none());
+    // The shell redraws its line for that paste, and readline turns bracketed paste back on as it does: wait for its
+    // output to settle, then turn it off again, so the reader thread cannot turn it back on under the paste below.
+    wait_idle(&mut app, id);
+    app.panes[&id].parser().process(b"\x1b[?2004l");
     app.paste_into(id, "echo one\necho two\n".into());
     let text = render(&mut app, 110, 30);
     save("confirm-paste-110x30", &text);

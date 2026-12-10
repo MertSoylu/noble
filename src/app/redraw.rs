@@ -78,6 +78,10 @@ impl App {
         if let Some(d) = self.quota_reset_wake() {
             want(d);
         }
+        // A pasted agent message gets its Enter a moment later (`app/mail.rs`).
+        if let Some(d) = self.mail_enter_wake() {
+            want(d);
+        }
         // Search matches that output made stale: recomputed when the refresh interval has passed.
         if let Some(s) = self.search.as_ref().filter(|s| s.stale) {
             want(s.refreshed.map_or(Duration::ZERO, |t| search::SEARCH_REFRESH.saturating_sub(t.elapsed())));

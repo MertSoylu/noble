@@ -306,13 +306,14 @@ pub enum Action {
     NextCommand,
     CopyLastOutput,
     SendLastOutput,
+    IntroduceAgents,
     StartDuel,
     CompareDuel,
     EndDuel,
 }
 
 impl Action {
-    pub const ALL: [Action; 82] = [
+    pub const ALL: [Action; 83] = [
         Action::Bridge,
         Action::System,
         Action::Settings,
@@ -392,6 +393,7 @@ impl Action {
         Action::NextCommand,
         Action::CopyLastOutput,
         Action::SendLastOutput,
+        Action::IntroduceAgents,
         Action::StartDuel,
         Action::CompareDuel,
         Action::EndDuel,
@@ -472,6 +474,7 @@ impl Action {
                     Action::NextCommand => "next_command",
                     Action::CopyLastOutput => "copy_last_output",
                     Action::SendLastOutput => "send_last_output",
+                    Action::IntroduceAgents => "introduce_agents",
                     Action::StartDuel => "start_duel",
                     Action::CompareDuel => "compare_duel",
                     Action::EndDuel => "end_duel",
@@ -561,6 +564,7 @@ impl Action {
             Action::NextCommand => "Jump to Next Command".into(),
             Action::CopyLastOutput => "Copy Last Output".into(),
             Action::SendLastOutput => "Send Last Output to Agent".into(),
+            Action::IntroduceAgents => "Introduce Agents to Each Other".into(),
             Action::StartDuel => "Start Agent Duel…".into(),
             Action::CompareDuel => "Compare Agent Duel".into(),
             Action::EndDuel => "End Agent Duel…".into(),
@@ -625,6 +629,7 @@ impl Action {
             | Action::NextCommand
             | Action::CopyLastOutput
             | Action::SendLastOutput
+            | Action::IntroduceAgents
             | Action::OpenLink => "PANE",
             _ => "SYS",
         }

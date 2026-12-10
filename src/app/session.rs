@@ -122,6 +122,8 @@ impl App {
         if self.services.is_some() {
             crate::ai::kill_background_children();
         }
+        // `noble panes` and `noble send` find no window once it is gone (`mail.rs`).
+        crate::mail::clear(&self.paths.data, std::process::id());
         if self.cfg.terminal.restore_session {
             // Merged with the other windows' tabs; this window's earlier entries are replaced.
             let tabs = self.session_tabs();

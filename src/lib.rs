@@ -13,6 +13,7 @@ pub mod duel;
 pub mod event;
 pub mod hooks;
 pub mod keys;
+pub mod mail;
 pub mod outer;
 pub mod pace;
 pub mod ports;
