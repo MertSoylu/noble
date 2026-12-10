@@ -144,7 +144,9 @@ keys and the config schema, and `CONTRIBUTING.md` for the contributor guide.
 - **Terminal:** `term/layout.rs` pure split tree (knows nothing about PTYs), `term/pane.rs` PTY + `vt100` +
   shell integration (cwd tracking via OSC 7 / OSC 9;9; the pane's writer thread is the only writer to the PTY
   (`PtyInput`), so `Pane::write` never blocks on a program that does not read; `Pane::cwd` checks a reported folder
-  on a background thread (`AppEvent::PaneCwd`), and a network path is shown (`shown_cwd`) but never checked or used),
+  on a background thread (`AppEvent::PaneCwd`), and a network path is shown (`shown_cwd`) but never checked or used;
+  `Pane::spawn_cwd`, the folder a split or new tab starts in, may wait a bounded time: the Unix foreground program's
+  folder, then the reported one, then the shell process's own folder (not PowerShell or WSL)),
   `term/osc.rs` the vt100 `Callbacks` (OSC parsing, hyperlinks), `term/input.rs` xterm key/mouse encoding and AltGr
   handling. A pane's environment has `TERM_PROGRAM=NOBLE` and no outer terminal's identity variables
   (`pane::is_outer_terminal_var`: kitty, WezTerm, Ghostty, Konsole, Windows Terminal, iTerm2, VTE, tmux, TERMINFO);
@@ -339,6 +341,15 @@ keys and the config schema, and `CONTRIBUTING.md` for the contributor guide.
   `~/.copilot`, `~/.config/opencode`, `~/.gemini` or `~/.cursor`, so e2e sets `NOBLE_NO_SYSTEM_INTEGRATIONS`
   (`ai::isolated`), which turns off every agent's settings path (`settings_path` returns None) and AI credential
   detection.
+- **Agent messages:** `mail.rs` (file formats, folders, texts, the `noble panes` / `noble send` commands; `main.rs`
+  runs them without the terminal, from a pane's `NOBLE_INSTANCE` and `NOBLE_PANE`) and `app/mail.rs`. `App::tick`
+  (with services, at most once a second) writes `<data>/panes/<instance>.json` when the list changed (`share_peers`;
+  `peer_list` uses `agent_state`) and takes `<data>/mail/<instance>/*.json` (`poll_mail`, `mail::take`: deleted when
+  read, older than `MAX_AGE_SECS` dropped). Delivery is checked again on the live state (`undeliverable`: same tab, an
+  agent in the target, `Pane::bracketed_paste`), pasted with `Pane::paste` and submitted `ENTER_DELAY` later
+  (`mail_enter`, `send_due_enters`, woken by `redraw_after`). `Action::IntroduceAgents` pastes `mail::intro_text`
+  without Enter. Shutdown removes the window's list and folder (`mail::clear`), startup those of dead windows
+  (`mail::prune`). `[terminal] pane_messages` turns it all off.
 - **Agent duel:** `duel.rs` holds everything that is not UI: ids, branch names (`noble/duel-<id>-a|b`) and folders
   (`<data>/duels/<project>-<id>/a|b`, never inside the repository), `prompt_form` (the agents with a verified way to
   start with a first prompt: claude and codex positional, copilot `-i`, opencode `--prompt`; an agent is added only

@@ -14,6 +14,7 @@ pub mod help;
 pub mod inbox;
 mod input;
 mod live;
+mod mail;
 mod menu;
 mod notify;
 mod ops;
@@ -892,6 +893,12 @@ pub struct App {
     /// `App::answer_prompt`). The record written at or before it reads as working; a newer record drops the entry.
     agent_answered: HashMap<PaneId, i64>,
     last_hook_scan: Instant,
+    /// When the pane list was last shared and the mail folder last read (`app/mail.rs`).
+    last_mail_poll: Instant,
+    /// The pane list as last written for `noble panes` (`None`: none written, or removed).
+    peers_shared: Option<crate::mail::PeerList>,
+    /// Panes that were sent a message and get its Enter at the given time (`app/mail.rs`, `ENTER_DELAY`).
+    mail_enter: Vec<(PaneId, Instant)>,
     /// Agents whose NOBLE hooks are installed in their settings (`scan_agent_hooks`, Settings, the popup).
     pub hooks_on: Vec<crate::hooks::Agent>,
     /// Agents installed here: their command is on PATH, or their hooks are on.
@@ -1059,6 +1066,8 @@ impl App {
         };
         let cache = ai::load_cache(&paths.data_file("ai-cache.json"));
         let mut app = App::build(cfg, paths, Some(services), tx, size, recent, workspaces);
+        // Pane lists and mail of windows that crashed (`mail.rs`).
+        crate::mail::prune(&app.paths.data, |pid| crate::util::process_start(pid).is_some());
         app.ai_installed = ai::installed_providers();
         app.dev = crate::util::is_dev_build();
         app.usage_history = UsageHistory::load(app.paths.data_file("ai-history.json"));
@@ -1200,6 +1209,9 @@ impl App {
             agent_working_since: HashMap::new(),
             agent_answered: HashMap::new(),
             last_hook_scan: Instant::now(),
+            last_mail_poll: Instant::now(),
+            peers_shared: None,
+            mail_enter: Vec::new(),
             hooks_on: Vec::new(),
             agents_found: Vec::new(),
             hooks_offer: false,
@@ -1507,6 +1519,12 @@ impl App {
             self.last_hook_scan = now;
             let records = crate::hooks::read_records(&self.paths.data, std::process::id());
             self.apply_hook_records(records);
+        }
+        self.send_due_enters();
+        if self.services.is_some() && self.last_mail_poll.elapsed() >= Duration::from_secs(1) {
+            self.last_mail_poll = now;
+            self.share_peers();
+            self.poll_mail();
         }
         if let View::Term(i) = self.view
             && let Some(t) = self.tabs.get_mut(i)

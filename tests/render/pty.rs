@@ -154,6 +154,89 @@ fn check_cwd_tracking(shell: &str) {
     let _ = std::fs::remove_dir_all(&target);
 }
 
+/// A split made while a command still runs opens where that command runs, not where the last prompt was: the
+/// shell reports its folder only at a prompt, so after `cd <dir> && <long command>` on one line the report still
+/// names the folder before the `cd` (`Pane::spawn_cwd`). Unix asks the foreground program's folder (every installed
+/// shell); Windows reads cmd.exe's own folder (PowerShell's `Set-Location` does not move its process folder, so it
+/// has no such fallback and is not checked here).
+#[test]
+fn split_follows_a_cd_on_the_command_line() {
+    let mut checked = Vec::new();
+    if cfg!(windows) {
+        check_split_after_cd("cmd.exe");
+        checked.push("cmd.exe");
+    } else {
+        check_split_after_cd("");
+        checked.push("default");
+        for shell in ["bash", "zsh", "fish", "pwsh"] {
+            if let Some(path) = noble::util::which(shell) {
+                check_split_after_cd(&path.display().to_string());
+                checked.push(shell);
+            }
+        }
+    }
+    assert_checked(&checked, "split_follows_a_cd_on_the_command_line");
+}
+
+fn check_split_after_cd(shell: &str) {
+    let mut app = demo_app(110, 30);
+    if !shell.is_empty() {
+        let mut cfg = app.cfg.clone();
+        cfg.terminal.shell = shell.into();
+        app.apply_config(cfg);
+    }
+    let start = std::env::temp_dir().join(format!("noble-split-start-{}", std::process::id()));
+    let target = start.join("inner");
+    std::fs::create_dir_all(&target).unwrap();
+    app.new_tab(start.clone(), None, Some("split".into()));
+    let id = app.tabs[0].focus;
+    let ready = std::time::Instant::now() + Duration::from_secs(30);
+    while app.panes[&id].parser().callbacks().cwd.is_none() {
+        assert!(std::time::Instant::now() < ready, "{shell}: no first prompt\n{}", render(&mut app, 110, 30));
+        app.pump();
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    wait_idle(&mut app, id);
+    let line = if cfg!(windows) {
+        format!("cd /d \"{}\" & ping -n 30 127.0.0.1 >nul", target.display())
+    } else {
+        format!("cd \"{}\"; sleep 30", target.display())
+    };
+    for c in line.chars() {
+        app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+    app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    let want = std::fs::canonicalize(&target).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        app.pump();
+        if std::fs::canonicalize(app.panes[&id].spawn_cwd()).ok() == Some(want.clone()) {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{shell}: the running command's folder was never seen");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // The last prompt's report is still the start folder: the folder came from the running command.
+    let reported = app.panes[&id].parser().callbacks().cwd.clone().map(PathBuf::from);
+    assert_ne!(reported.and_then(|r| std::fs::canonicalize(r).ok()), Some(want.clone()), "{shell}");
+    app.run(Action::SplitRight);
+    let new = app.tabs[0].focus;
+    assert_ne!(new, id);
+    assert_eq!(std::fs::canonicalize(&app.panes[&new].start_cwd).unwrap(), want, "{shell}");
+    // A new tab from that pane opens there too.
+    app.run(Action::FocusLeft);
+    app.run(Action::NewTab);
+    let tab = app.tabs[1].focus;
+    assert_eq!(std::fs::canonicalize(&app.panes[&tab].start_cwd).unwrap(), want, "{shell}");
+    app.run(Action::CloseTab);
+    app.go_tab(1);
+    app.run(Action::CloseTab);
+    if !app.tabs.is_empty() {
+        app.on_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+    }
+    let _ = std::fs::remove_dir_all(&start);
+}
+
 /// Terminal compatibility: checks that common escape sequences render correctly
 /// in a real pane (colors, styles, wide/combined characters, the alternate
 /// screen, OSC 8 links).

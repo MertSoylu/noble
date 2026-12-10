@@ -379,6 +379,7 @@ shell_args = []
 scrollback = 5000
 restore_session = true
 resume_agents = true     # a restored Claude, Codex, Copilot, OpenCode or Antigravity pane picks its last conversation up again (false: starts fresh)
+pane_messages = true     # agents in the panes of one tab can message each other (`noble panes`, `noble send`)
 copy_on_select = true
 osc52_write = true       # programs in a pane may set the clipboard (OSC 52, e.g. over SSH); false ignores them
 tab_follows_cwd = true   # name a tab after its current folder (false: the folder it was opened in)
@@ -427,8 +428,8 @@ move_pane_to_tab focus_left focus_right focus_up focus_down focus_next
 resize_left resize_right resize_up resize_down pane_menu palette help quit reload_config open_config cycle_theme
 refresh_ai rescan_projects rename_tab save_workspace scroll_up scroll_down search focus_mode add_project_folder add_project
 remove_project send_prefix passthrough jump_to_agent agent_inbox open_link update dismiss_update enable_hooks
-dismiss_hooks_offer notifications prev_command next_command copy_last_output send_last_output start_duel compare_duel
-end_duel`.
+dismiss_hooks_offer notifications prev_command next_command copy_last_output send_last_output introduce_agents start_duel
+compare_duel end_duel`.
 
 </details>
 
@@ -467,6 +468,16 @@ Enter, which submits.
   output (at most 400 lines and 64 KiB), into the agent pane of the same tab (or else the one last sent to), led by a
   context line such as `~/app $ cargo test → exit 101`. It is pasted, never run: read it, then press ⏎ yourself. A multi-line paste into a
   shell that has not enabled bracketed paste asks first.
+- **Agents talk to each other:** agents in the panes of one tab can message each other. Inside a pane,
+  `noble panes` lists the other panes of the tab with their agents and states (`--json` for a program), and
+  `noble send <pane> "<message>"` (or the message on standard input with `-`) hands a message to the agent in another
+  pane: NOBLE pastes it there as a new prompt, led by `[NOBLE message from pane 3 (claude)]` and a hint on how to
+  answer, and presses Enter. An agent runs these with its own shell tool, so you only have to tell it they exist:
+  **Introduce Agents to Each Other** (palette) pastes a short introduction (its pane number, the other agents and the
+  two commands) into every agent of the tab, without submitting it, so you add the task and press ⏎. A message reaches
+  only another pane of the sender's tab, only one where an agent runs and only while that agent takes pasted input
+  (bracketed paste); anything else is refused, never typed into a shell. Delivery takes up to a second and shows a
+  toast. `pane_messages = false` turns it off. The dev build's commands are `noble-dev panes` and `noble-dev send`.
 - **Agent duel:** the same task for two agents, side by side, then compare. **Start Agent Duel…** (palette, or ⋯ →
   Start agent duel… on a git project) asks for two agents (the same one twice is fine) and the task. NOBLE then
   creates two git worktrees from the project's current HEAD, on the branches `noble/duel-<id>-a` and `-b`, in its own
@@ -647,7 +658,12 @@ OSC 133;D and when a typed command starts from OSC 133;C, with no setup:
   to start the shell untouched.
 - Any other shell whose prompt emits OSC 7 works too.
 
-This is what lets splits open in the current directory and sessions restore where you left off. Each prompt (OSC 7, OSC 9;9 or OSC 133) also tells NOBLE
+This is what lets splits open in the current directory and sessions restore where you left off. A split or new tab made
+while a command still runs (`cd app && claude` on one line, which reports no folder until it ends) opens where that
+command runs: on Linux and macOS NOBLE asks for the folder of the program in the pane's foreground, on Windows for the
+folder of the cmd.exe, bash, zsh or fish process itself (PowerShell's `Set-Location` does not move its process folder,
+so a PowerShell pane uses the folder of its last prompt). A shell without the integration (cmd.exe with a `PROMPT` of
+your own, a shell that emits no OSC 7) is followed the same way. Each prompt (OSC 7, OSC 9;9 or OSC 133) also tells NOBLE
 that the previous command finished: it refreshes that repository's git status and, for background tabs,
 reports long-running commands. A background tab gets a marker in the top bar, after its title, for the most
 urgent thing that happened there: `◆` for an OSC 9 / OSC 777 notification, the bell or an agent that needs you, `✗`
