@@ -845,12 +845,8 @@ fn newest_child_cwd(pid: u32) -> Option<PathBuf> {
     let mut sys = System::new().ok()?;
     sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
     let parent = Pid::from_u32(pid);
-    let mut children: Vec<(u64, Pid)> = sys
-        .processes()
-        .values()
-        .filter(|p| p.parent() == Some(parent))
-        .map(|p| (p.start_time(), p.pid()))
-        .collect();
+    let mut children: Vec<(u64, Pid)> =
+        sys.processes().values().filter(|p| p.parent() == Some(parent)).map(|p| (p.start_time(), p.pid())).collect();
     if children.is_empty() {
         return None;
     }
