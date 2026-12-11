@@ -7,6 +7,9 @@ All notable changes to NOBLE are documented here. The format is based on
 ## [Unreleased]
 
 ### Fixed
+- Agent duel compare shows files with non-ASCII names (`café.txt`) by their name: `git status` is now asked for them
+  unescaped like the diff already was, and an escaped name is decoded instead of turning into digits. Such a file is no
+  longer missing its line count or its uncommitted mark.
 - Sizes and rates just under a unit (System and Home screens) read `1.0M` and `1.0G` instead of `1024K` and `1024M`, and
   one that rounds up to 100 reads `100K` instead of `100.0K`.
 - An OSC 52 clipboard write whose base64 text is cut short by one character (a length of 4n + 1) is ignored instead of

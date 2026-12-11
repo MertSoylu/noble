@@ -513,26 +513,45 @@ pub fn parse_porcelain(text: &str, limit: usize) -> Vec<StatusEntry> {
         .collect()
 }
 
-/// A path as git prints it: wrapped in `"` with `\"`, `\\`, `\t` and `\n` escapes when it has unusual characters
-/// (`core.quotepath=false` keeps non-ASCII text as it is). An unquoted path comes back as it is.
+/// A path as git prints it: wrapped in `"` with C-style escapes when it has unusual characters: `\"`, `\\`, `\t`,
+/// `\n` and the like, and three octal digits per byte for other control bytes (and for every non-ASCII byte when
+/// `core.quotepath` is on: `caf\303\251` is `café`). The bytes are decoded as UTF-8 (invalid ones as U+FFFD). An
+/// unquoted path comes back as it is.
 fn unquote(text: &str) -> String {
     let t = text.trim_end();
     let Some(inner) = t.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else { return t.to_string() };
-    let mut out = String::with_capacity(inner.len());
-    let mut chars = inner.chars();
-    while let Some(c) = chars.next() {
-        if c != '\\' {
-            out.push(c);
+    let bytes = inner.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        i += 1;
+        if b != b'\\' {
+            out.push(b);
             continue;
         }
-        match chars.next() {
-            Some('t') => out.push('\t'),
-            Some('n') => out.push('\n'),
-            Some(other) => out.push(other),
-            None => {}
+        let Some(&e) = bytes.get(i) else { break };
+        i += 1;
+        let octal = |b: Option<&u8>| b.filter(|b| (b'0'..=b'7').contains(b)).map(|b| (b - b'0') as u32);
+        match e {
+            b'0'..=b'3' => match (octal(bytes.get(i)), octal(bytes.get(i + 1))) {
+                (Some(mid), Some(low)) => {
+                    out.push(((e - b'0') as u32 * 64 + mid * 8 + low) as u8);
+                    i += 2;
+                }
+                _ => out.push(e),
+            },
+            b't' => out.push(b'\t'),
+            b'n' => out.push(b'\n'),
+            b'r' => out.push(b'\r'),
+            b'a' => out.push(0x07),
+            b'b' => out.push(0x08),
+            b'f' => out.push(0x0c),
+            b'v' => out.push(0x0b),
+            other => out.push(other),
         }
     }
-    out
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// The file list of one side: every file the worktree differs from the base in (`net`: numstat of the base against
@@ -635,8 +654,9 @@ fn compare_side(rec: &DuelRecord, side: Side) -> SideReport {
         .unwrap_or(0);
     let (net, status) = if report.worktree_exists {
         let net = numstat(&worktree, &[&rec.base]);
-        let status = git_checked(&worktree, &["status", "--porcelain=v1", "--untracked-files=all"], GIT_QUICK)
-            .map(|t| parse_porcelain(&t, MAX_FILES * 4));
+        let mut status_args = quote.to_vec();
+        status_args.extend(["status", "--porcelain=v1", "--untracked-files=all"]);
+        let status = git_checked(&worktree, &status_args, GIT_QUICK).map(|t| parse_porcelain(&t, MAX_FILES * 4));
         match (net, status) {
             (Ok(net), Ok(status)) => (net, status),
             (net, status) => {
@@ -1013,6 +1033,23 @@ mod tests {
         assert!(entries[2].untracked() && !entries[0].untracked());
         assert_eq!(parse_porcelain(text, 2).len(), 2, "the limit holds");
         assert!(parse_porcelain("é\u{301}x y", 10).is_empty(), "a line that is no status line is skipped, not a panic");
+    }
+
+    /// Paths git escapes: the C escapes, octal bytes (control bytes always; non-ASCII ones when `core.quotepath` is on)
+    /// and their UTF-8. Before, `\303\251` came back as the digits `303251`.
+    #[test]
+    fn quoted_paths_decode_octal_bytes_and_escapes() {
+        assert_eq!(unquote(r#""caf\303\251.txt""#), "café.txt");
+        assert_eq!(unquote(r#""tab\there\\and \"q\"""#), "tab\there\\and \"q\"");
+        assert_eq!(unquote(r#""bell\007\001""#), "bell\u{7}\u{1}");
+        assert_eq!(unquote("plain name.txt"), "plain name.txt");
+        // A byte that is not UTF-8 becomes U+FFFD; an escape cut short keeps its text.
+        assert_eq!(unquote(r#""x\377y""#), "x\u{FFFD}y");
+        assert_eq!(unquote(r#""x\30""#), "x30");
+        assert_eq!(unquote(r#""x\""#), "x");
+        let text = "?? \"caf\\303\\251.txt\"\n M \"na\\303\\257ve.rs\"\n";
+        let got: Vec<String> = parse_porcelain(text, 10).into_iter().map(|e| e.path).collect();
+        assert_eq!(got, ["café.txt", "naïve.rs"]);
     }
 
     #[test]
