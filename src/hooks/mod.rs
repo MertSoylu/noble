@@ -407,6 +407,7 @@ pub(crate) fn groups_install(
 pub(crate) fn groups_uninstall(path: &Path, events: &[(&str, &str)]) -> Result<(), String> {
     let mut v = read_settings(path)?;
     let Some(hooks) = v.get_mut("hooks").and_then(Value::as_object_mut) else { return Ok(()) };
+    let mut changed = false;
     for (event, _) in events {
         if let Some(list) = hooks.get_mut(*event).and_then(Value::as_array_mut) {
             let before = list.len();
@@ -416,16 +417,23 @@ pub(crate) fn groups_uninstall(path: &Path, events: &[(&str, &str)]) -> Result<(
                 }
                 match group.get_mut("hooks").and_then(Value::as_array_mut) {
                     Some(inner) => {
+                        let len = inner.len();
                         inner.retain(|h| !is_noble_command_hook(h));
+                        changed |= inner.len() != len;
                         !inner.is_empty()
                     }
                     None => true,
                 }
             });
+            changed |= list.len() != before;
             if list.is_empty() && list.len() != before {
                 hooks.remove(*event);
             }
         }
+    }
+    // Nothing of NOBLE's was there: the user's file is left as it is (not reformatted, no backup taken).
+    if !changed {
+        return Ok(());
     }
     if hooks.is_empty()
         && let Some(root) = v.as_object_mut()

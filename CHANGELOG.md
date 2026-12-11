@@ -7,6 +7,8 @@ All notable changes to NOBLE are documented here. The format is based on
 ## [Unreleased]
 
 ### Fixed
+- Turning off the Claude Code or Codex status hooks no longer rewrites (reformats, and backs up) their settings file
+  when it holds none of NOBLE's hooks; the other agents already left such a file alone.
 - Agent duel compare shows files with non-ASCII names (`café.txt`) by their name: `git status` is now asked for them
   unescaped like the diff already was, and an escaped name is decoded instead of turning into digits. Such a file is no
   longer missing its line count or its uncommitted mark.
