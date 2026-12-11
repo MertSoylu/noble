@@ -42,7 +42,9 @@ pub fn reset_at(v: &Value, keys: &[&str]) -> Option<i64> {
                 if let Ok(d) = s.parse::<jiff::civil::Date>() {
                     return d.to_zoned(jiff::tz::TimeZone::UTC).ok().map(|z| z.timestamp().as_second());
                 }
-                if let Ok(n) = s.parse::<f64>() {
+                // A number in a string counts like a number: only a positive, finite one is a time ("0", "-5", "NaN"
+                // and "inf" are not, and the next key is tried).
+                if let Some(n) = s.parse::<f64>().ok().filter(|f| f.is_finite() && *f > 0.0) {
                     return Some(unix(n, key));
                 }
             }
@@ -180,6 +182,19 @@ pub fn extract_windows(root: &Value, keys: &[&str], max: usize) -> Vec<Window> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A reset time given as a number in a string follows the rules of a plain number: zero, negative and
+    /// non-finite values are no time (they read as "now" or, for "inf", as the end of time), and the next key counts.
+    #[test]
+    fn reset_time_strings_must_be_positive_finite_numbers() {
+        let keys = ["a", "b"];
+        for bad in ["0", "-5", "NaN", "inf", "-inf"] {
+            assert_eq!(reset_at(&json!({ "a": bad }), &keys), None, "{bad}");
+            assert_eq!(reset_at(&json!({ "a": bad, "b": 1_779_459_394 }), &keys), Some(1_779_459_394), "{bad}");
+        }
+        assert_eq!(reset_at(&json!({ "a": 0, "b": "1779459394" }), &keys), Some(1_779_459_394));
+        assert_eq!(reset_at(&json!({ "a": "1779459394000" }), &keys), Some(1_779_459_394), "milliseconds");
+    }
 
     #[test]
     fn window_shapes() {
