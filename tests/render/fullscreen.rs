@@ -515,7 +515,20 @@ fn wheel_is_arrow_keys_on_the_alternate_screen() {
     let (x, y) = (inner.x + 3, inner.y + 2);
     send_mouse(&mut app, K::ScrollUp, x, y, KeyModifiers::NONE);
     send_mouse(&mut app, K::ScrollDown, x, y, KeyModifiers::NONE);
-    run_for(&mut app, Duration::from_millis(600));
+    // Wait for every expected key (a slow child, e.g. ConPTY on CI, may still be reading the last ones), then give
+    // a stray extra key or mouse report a moment to show up.
+    let deadline = Instant::now() + Duration::from_secs(40);
+    loop {
+        let screen = screen_of(&app, id);
+        if screen.matches("KEY Up").count() >= 3 && screen.matches("KEY Down").count() >= 3 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the arrow keys never all arrived:\n{screen}");
+        app.pump();
+        app.tick();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    run_for(&mut app, Duration::from_millis(300));
     let screen = screen_of(&app, id);
     assert_eq!(screen.matches("KEY Up").count(), 3, "{screen}");
     assert_eq!(screen.matches("KEY Down").count(), 3, "{screen}");
