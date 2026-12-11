@@ -111,7 +111,11 @@ impl App {
         let (due, later): (Vec<_>, Vec<_>) = self.mail_enter.drain(..).partition(|(_, at)| *at <= now);
         self.mail_enter = later;
         for (id, _) in due {
-            if let Some(p) = self.panes.get(&id) {
+            // The agent may have exited since the paste: a bare Enter must not reach the shell then.
+            if self.agent_state(id).is_none() {
+                continue;
+            }
+            if let Some(p) = self.panes.get(&id).filter(|p| p.bracketed_paste()) {
                 p.write(b"\r");
             }
         }

@@ -6,6 +6,8 @@ All notable changes to NOBLE are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.16.0] - 2026-12-11
+
 ### Added
 - `noble send left "<message>"`: an agent can address the pane next to it by side (`left`, `right`, `up`, `down`, as
   the focus keys move) as well as by number, so "message the agent on your left" works. `noble panes` and the
@@ -17,7 +19,15 @@ All notable changes to NOBLE are documented here. The format is based on
   two commands. Only agents of the same tab that take pasted input can be reached; `[terminal] pane_messages = false`
   turns it off.
 
+### Changed
+- The crate's description, keywords and homepage now present NOBLE as a workspace for AI coding agents and point at
+  https://noble.mertsoylu.dev.
+
 ### Fixed
+- `noble send <pane> -` (the message from standard input) no longer sends an empty message when the input is not UTF-8
+  (a Windows pipe in another code page) or the 64 KiB limit cuts a character in half; such bytes are replaced.
+- The Enter that submits a delivered agent message is not sent when the agent exited in the moment after the paste,
+  so it no longer lands in the shell.
 - A split or new tab opened while a command still runs in the pane (`cd app && claude` on one line), or from a shell
   that does not report its folder (cmd.exe with its own `PROMPT`, a shell without OSC 7), opens in the folder the user
   is in instead of the pane's start folder. A folder whose background check had not answered yet is checked at once.
@@ -1056,7 +1066,8 @@ First public release.
 - `install.cmd` installs the working tree as `noble-dev`, next to a stable `noble`.
 - `cargo run --example screenshots` regenerates the README images.
 
-[Unreleased]: https://github.com/MertSoylu/noble/compare/v1.15.0...HEAD
+[Unreleased]: https://github.com/MertSoylu/noble/compare/v1.16.0...HEAD
+[1.16.0]: https://github.com/MertSoylu/noble/compare/v1.15.0...v1.16.0
 [1.15.0]: https://github.com/MertSoylu/noble/compare/v1.14.2...v1.15.0
 [1.14.2]: https://github.com/MertSoylu/noble/compare/v1.14.1...v1.14.2
 [1.14.1]: https://github.com/MertSoylu/noble/compare/v1.14.0...v1.14.1
