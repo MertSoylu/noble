@@ -158,6 +158,18 @@ pub fn hook_arg<'a>(arg: &'a str, input: &Value) -> &'a str {
     if arg == STOP && field(input, "status") == Some("error") { STOP_FAILURE } else { arg }
 }
 
+/// Whether a `tool-use` event came from `postToolUse`, the one tool event whose reply adds context
+/// (`additional_context`, after the tool's result): `afterShellExecution` and `afterFileEdit` run the same command.
+/// Cursor names the event in `hook_event_name`; a payload without it is `postToolUse`'s when it has `tool_output`,
+/// a field only that event sends.
+pub fn is_post_tool_use(input: &str) -> bool {
+    let Ok(v) = serde_json::from_str::<Value>(input) else { return false };
+    match field(&v, "hook_event_name") {
+        Some(name) => name == "postToolUse",
+        None => v.get("tool_output").is_some(),
+    }
+}
+
 /// The text `noble hook` prints on stdout for an event. Every event answers with a JSON object, so each hook's output
 /// is valid JSON; the docs do not say what an empty reply means for each event. `beforeSubmitPrompt` says
 /// `continue: true`, which lets the prompt through; the others answer `{}`.

@@ -310,8 +310,9 @@ keys and the config schema, and `CONTRIBUTING.md` for the contributor guide.
   waiting for approval reads as working. Their commands differ from their ids: `Agent::on_path` checks `agy` and
   `cursor-agent` (not `antigravity`, and not Cursor's IDE launcher `cursor`). `hooks::hook_reply` is the stdout reply of
   `noble hook` for the agents that read one: Antigravity's Stop gets `{"decision":"allow"}`, Cursor's
-  beforeSubmitPrompt gets `{"continue":true}`, every other event gets `{}`; `main.rs` prints it before the record is
-  written, so it is printed outside NOBLE too. `TOOL_USE` (`tool-use`) is what Cursor's tool events send: working. Each
+  beforeSubmitPrompt gets `{"continue":true}`, every other event gets `{}`; `main.rs` prints it (through
+  `hooks::hook_stdout`, which merges the note about the other agents in) before the record is written, so it is
+  printed outside NOBLE too. `TOOL_USE` (`tool-use`) is what Cursor's tool events send: working. Each
   offers `EVENTS`, `settings_path` (None when `ai::isolated` or no home), `installed_state`, `install`, `uninstall`,
   `upgrade` and `record_message`; install
   keeps the user's own hooks, writes a backup once and removes only NOBLE's entries. When enabled in Settings
@@ -352,7 +353,18 @@ keys and the config schema, and `CONTRIBUTING.md` for the contributor guide.
   without Enter. Shutdown removes the window's list and folder (`mail::clear`), startup those of dead windows
   (`mail::prune`). `[terminal] pane_messages` turns it all off. Each `Peer` carries its `Neighbors` (`layout::neighbor`
   on the tab's tiled layout, as the focus keys move), so `send` takes a side (`left`, `right`, `up`, `down`) as well as
-  a number, and `panes` and the introduction name each pane's side.
+  a number, and `panes` and the introduction name each pane's side. Every agent with hooks learns this without the
+  introduction: `noble hook` asks `hooks::context_note` (the text `mail::context_text`) and prints it in the agent's
+  own form (`hooks::hook_stdout`, one JSON object): Claude and Codex `hookSpecificOutput.additionalContext` on
+  `SessionStart` and `UserPromptSubmit`, Copilot `additionalContext` on `sessionStart` and `userPromptSubmitted`,
+  Cursor `additional_context` on `sessionStart` and `postToolUse` (`cursor::is_post_tool_use`; `beforeSubmitPrompt`
+  takes none), Antigravity `injectSteps` on `SessionStart` and `PreInvocation`, OpenCode 1.x through its plugin's
+  `experimental.chat.system.transform`, which runs `noble hook context --agent opencode` (`hooks::CONTEXT`, cached a
+  few seconds, records nothing; OpenCode 2's shared plugin service has no pane, so it gets no note). A session start
+  always tells; later events tell only when `mail::beside_key` differs from `<data>/agents/<instance>-<pane>.told`
+  (removed with the pane's record: session end, agent exit, `forget_agent` on close), and say once that the others
+  are gone (`mail::alone_text`) or that the pane list was removed (`mail::off_text`). Nothing outside a pane, before
+  the list names the pane, in a duel tab (`Peer::duel`, `App::duel_of_tab`) or with no other agent in the tab.
 - **Agent duel:** `duel.rs` holds everything that is not UI: ids, branch names (`noble/duel-<id>-a|b`) and folders
   (`<data>/duels/<project>-<id>/a|b`, never inside the repository), `prompt_form` (the agents with a verified way to
   start with a first prompt: claude and codex positional, copilot `-i`, opencode `--prompt`; an agent is added only

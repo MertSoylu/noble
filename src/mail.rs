@@ -47,6 +47,10 @@ pub struct Peer {
     /// The pane next to this one on each side, as the focus keys move (`layout::neighbor`).
     #[serde(default)]
     pub neighbors: Neighbors,
+    /// The tab is an agent duel (`App::duel_of_tab`): its agents work on the same task on their own, so their hooks
+    /// do not tell them about each other (`hooks::context_note`). `panes` and `send` still work there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub duel: bool,
 }
 
 /// The panes next to a pane, one per side.
@@ -265,6 +269,62 @@ pub fn intro_text(me: PaneId, others: &[IntroPeer], cli: &str) -> String {
     )
 }
 
+/// The other agents of `me`'s tab as an agent's hook names them (`hooks::context_note`), each with the side it is on
+/// seen from `me`. Empty when `me` is not listed or no other pane of its tab runs an agent.
+pub fn agents_beside(peers: &PeerList, me: PaneId) -> Vec<IntroPeer> {
+    let sides = peers.get(me).map(|p| p.neighbors.sides()).unwrap_or_default();
+    peers
+        .tab_of(me)
+        .into_iter()
+        .filter(|p| p.pane != me && p.agent.is_some())
+        .map(|p| IntroPeer {
+            pane: p.pane,
+            agent: p.agent.clone(),
+            folder: p.folder.clone(),
+            side: sides.iter().find(|(_, pane)| *pane == p.pane).map(|(side, _)| *side),
+        })
+        .collect()
+}
+
+/// What an agent was told about the others, in one line: a change (an agent opened, closed or moved) tells it again.
+/// The folders are left out, so a `cd` in another pane does not.
+pub fn beside_key(others: &[IntroPeer]) -> String {
+    others
+        .iter()
+        .map(|o| format!("{}:{}:{}", o.pane, o.agent.as_deref().unwrap_or(""), o.side.unwrap_or("")))
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
+/// The note an agent's hook hands its model when other agents run in its tab: the introduction plus when to use it.
+/// It replaces any earlier note, so an agent told again after a change (an agent opened, closed or moved, a restored
+/// session with new pane numbers) goes by the newest one.
+pub fn context_text(me: PaneId, others: &[IntroPeer], cli: &str) -> String {
+    format!(
+        "{}This note comes from NOBLE, the terminal you run in, not from the user, and replaces any earlier NOBLE note \
+         about other agents. Use these commands when the user asks you to work with, ask or tell another agent (\"the \
+         agent on the left\", \"pane 2\"), or to answer a [NOBLE message].",
+        intro_text(me, others, cli)
+    )
+}
+
+/// The note for an agent that was told about others and is now alone in its tab (they exited, their panes closed or
+/// moved to another tab).
+pub fn alone_text(me: PaneId) -> String {
+    format!(
+        "[NOBLE] No other agent runs in your terminal tab now (you are pane {me}), so the earlier NOBLE note about \
+         other agents no longer applies. This note comes from NOBLE, not from the user."
+    )
+}
+
+/// The note for an agent that was told about others after messages between agents were turned off.
+pub fn off_text(cli: &str) -> String {
+    format!(
+        "[NOBLE] Messages between agents are turned off in NOBLE now: `{cli} panes` and `{cli} send` do not work, so \
+         the earlier NOBLE note about other agents no longer applies. This note comes from NOBLE, not from the user."
+    )
+}
+
 /// The word `noble send` takes for a side the texts name: `above` is `up`, `below` is `down`.
 fn side_word(side: &'static str) -> &'static str {
     match side {
@@ -417,6 +477,7 @@ mod tests {
             label: "bash".into(),
             folder: "~/proj".into(),
             neighbors: Neighbors::default(),
+            duel: false,
         }
     }
 
@@ -536,6 +597,23 @@ mod tests {
         assert!(i.contains("below you") && i.contains("noble send down"), "{i}");
         let far = IntroPeer { side: None, ..codex };
         assert!(intro_text(1, &[far], "noble").contains("noble send <pane>"));
+    }
+
+    /// The hook's note names only the other agents of the caller's tab, with their sides.
+    #[test]
+    fn agents_beside_lists_the_tabs_other_agents() {
+        let mut me = peer(1, 7, Some("claude"));
+        me.neighbors = Neighbors { left: Some(2), ..Default::default() };
+        let list =
+            PeerList { panes: vec![me, peer(2, 7, Some("codex")), peer(3, 7, None), peer(4, 8, Some("claude"))] };
+        let others = agents_beside(&list, 1);
+        assert_eq!(others.iter().map(|o| (o.pane, o.side)).collect::<Vec<_>>(), [(2, Some("left"))]);
+        assert_eq!(beside_key(&others), "2:codex:left");
+        let text = context_text(1, &others, "noble");
+        assert!(text.contains("pane 2 (codex) in ~/proj, left of you") && text.contains("not from the user"), "{text}");
+        assert!(agents_beside(&list, 3).iter().all(|o| o.pane != 3 && o.pane != 4));
+        assert!(agents_beside(&list, 4).is_empty());
+        assert!(agents_beside(&list, 9).is_empty());
     }
 
     /// `send left` (and the other sides) goes to the neighbor on that side; `panes` names each neighbor's side.

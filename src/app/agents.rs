@@ -207,15 +207,15 @@ impl App {
         }
     }
 
-    /// Forgets a closed pane's agent state and deletes its hook record.
+    /// Forgets a closed pane's agent state and deletes its hook files. They are deleted even when no record was read
+    /// yet: a hook may have written its record, or what its agent was told about the others (`.told`), just before.
     pub(crate) fn forget_agent(&mut self, pane: PaneId) {
         self.agent_resume.remove(&pane);
         self.agent_cleared.remove(&pane);
         self.agent_working_since.remove(&pane);
         self.agent_answered.remove(&pane);
-        if self.agent_hooks.remove(&pane).is_some() {
-            crate::hooks::remove_record(&self.paths.data, std::process::id(), pane);
-        }
+        self.agent_hooks.remove(&pane);
+        crate::hooks::remove_record(&self.paths.data, std::process::id(), pane);
     }
 
     /// Called once after an agent's hooks were written: Codex runs user-level hooks only after the user trusted

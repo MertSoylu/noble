@@ -106,17 +106,27 @@ fn main() -> anyhow::Result<()> {
         let mut input = String::new();
         let _ = std::io::stdin().take(1 << 20).read_to_string(&mut input);
         let event = argv.get(1).map(String::as_str).unwrap_or("");
-        // An agent that reads a reply (Antigravity, Cursor) gets it first, outside NOBLE too. A failed write is
-        // ignored.
-        if let Some(reply) = noble::hooks::hook_reply(agent, event) {
-            let _ = writeln!(std::io::stdout(), "{reply}");
-        }
-        // No folder for the files: nothing to record, and a hook never reports an error.
-        let Some(paths) = Paths::resolve(None) else { return Ok(()) };
+        let paths = Paths::resolve(None);
         let (instance, pane) = (std::env::var("NOBLE_INSTANCE").ok(), std::env::var("NOBLE_PANE").ok());
         // A hook of another terminal (VS Code opened with `code .` from a pane) inherits the pane's ids: it is not
-        // that pane's agent, so it records nothing (`hooks::started_in_other_terminal`).
-        if noble::hooks::started_in_other_terminal(std::env::vars_os()) {
+        // that pane's agent, so it records nothing and is told nothing (`hooks::started_in_other_terminal`).
+        let ours = !noble::hooks::started_in_other_terminal(std::env::vars_os());
+        // The agent learns about the other agents of its pane's tab (`hooks::context_note`); outside NOBLE, or alone
+        // in the tab, there is no note.
+        let note = match &paths {
+            Some(p) if ours => {
+                noble::hooks::context_note(agent, event, &input, &p.data, instance.as_deref(), pane.as_deref())
+            }
+            _ => None,
+        };
+        // One object on stdout: the reply an agent reads (Antigravity, Cursor; outside NOBLE too) with the note
+        // merged in. It is printed before the record is written. A failed write is ignored.
+        if let Some(out) = noble::hooks::hook_stdout(agent, event, note.as_deref()) {
+            let _ = writeln!(std::io::stdout(), "{out}");
+        }
+        // No folder for the files: nothing to record, and a hook never reports an error.
+        let Some(paths) = paths else { return Ok(()) };
+        if !ours {
             return Ok(());
         }
         noble::hooks::run_cli(agent, event, &input, &paths.data, instance.as_deref(), pane.as_deref());

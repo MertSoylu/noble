@@ -6,6 +6,14 @@ All notable changes to NOBLE are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+- Agents know about the other agents of their tab without being introduced: with the agent status hooks on, their
+  hook hands them a short note (their pane number, the other agents, on which side each sits, and `noble panes` /
+  `noble send`). Claude Code, Codex, GitHub Copilot and Antigravity get it when a session starts and again whenever
+  the other agents change, and hear once when they are alone again or messages are turned off; Cursor gets it at the
+  start of a session and after a tool call, OpenCode 1.x with every request. Outside NOBLE, alone in a tab, or in an
+  agent duel, nothing is added.
+
 ## [1.16.0] - 2026-12-11
 
 ### Added

@@ -16,6 +16,7 @@ impl App {
         let mut panes = Vec::new();
         for (i, tab) in self.tabs.iter().enumerate() {
             let title = self.tab_title(i);
+            let duel = self.duel_of_tab(i).is_some();
             let (rects, _) = tab.root.layout(body);
             for id in tab.panes() {
                 let side = |d| neighbor(&rects, id, d);
@@ -36,6 +37,7 @@ impl App {
                     label: p.label(),
                     folder: crate::util::tilde(&p.shown_cwd()),
                     neighbors,
+                    duel,
                 });
             }
         }

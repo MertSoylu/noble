@@ -619,15 +619,131 @@ pub fn hook_reply(agent: Agent, arg: &str) -> Option<&'static str> {
     }
 }
 
-/// Deletes a pane's record, its subagent markers and the temp files of hooks that were writing it (a hook that
-/// crashed leaves one; `prune` removes the rest after a day).
+/// The argument OpenCode's plugin passes to `noble hook` for the note about the other agents (`context_note`): it is
+/// asked before every model request and records nothing. No settings file names it, so it is not in `HOOK_ARGS`.
+pub const CONTEXT: &str = "context";
+
+/// When an event's reply may carry the note about the other agents of the pane's tab (`context_note`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NoteAt {
+    /// A conversation starts (new, resumed, cleared or compacted): told whenever another agent runs in the tab.
+    Start,
+    /// Later in a conversation (a prompt, a model call, a tool result): told when the other agents changed since the
+    /// pane was last told, and once when they are all gone or messages were turned off.
+    Update,
+    /// Every model request (OpenCode's system prompt, which is not kept in the conversation): the current note,
+    /// nothing remembered.
+    Each,
+}
+
+/// The events whose reply an agent reads as context, per agent (each verified in the agent's own documentation):
+/// Claude and Codex `SessionStart` and `UserPromptSubmit` (`hookSpecificOutput.additionalContext`), Copilot
+/// `sessionStart` and `userPromptSubmitted` (`additionalContext`), Cursor `sessionStart` and `postToolUse`
+/// (`additional_context`; its `beforeSubmitPrompt` takes none), Antigravity `SessionStart` and `PreInvocation`
+/// (`injectSteps`), and OpenCode 1.x's `experimental.chat.system.transform`, which its plugin asks with [`CONTEXT`].
+fn note_at(agent: Agent, event: &str, input: &str) -> Option<NoteAt> {
+    match (agent, event) {
+        (Agent::OpenCode, CONTEXT) => Some(NoteAt::Each),
+        (Agent::OpenCode, _) => None,
+        (_, SESSION_START) => Some(NoteAt::Start),
+        (Agent::Claude | Agent::Codex | Agent::Copilot | Agent::Antigravity, PROMPT) => Some(NoteAt::Update),
+        (Agent::Cursor, TOOL_USE) if cursor::is_post_tool_use(input) => Some(NoteAt::Update),
+        _ => None,
+    }
+}
+
+/// The note `noble hook` hands an agent about the other agents of its pane's tab, so it knows `noble panes` and
+/// `noble send` without being introduced (`mail::context_text`). `None` when there is nothing to say: outside NOBLE
+/// (no pane ids), for an event whose reply the agent does not read as context ([`note_at`]), while the window's pane
+/// list does not name this pane yet, in an agent duel's tab, or when no other agent runs in the tab.
+///
+/// What a pane's agent was told is `<instance>-<pane>.told` next to its record (`mail::beside_key`; deleted with the
+/// record: the session ended, the agent exited, the pane closed). A conversation start always tells; a later event
+/// tells only on a change (an agent opened, exited, changed or moved, a pane moved in or out of the tab), says once
+/// that the others are gone (`mail::alone_text`) or that messages were turned off (`mail::off_text`, the pane list
+/// was removed), and says nothing while the list cannot be read.
+pub fn context_note(
+    agent: Agent,
+    event: &str,
+    input: &str,
+    data: &Path,
+    instance: Option<&str>,
+    pane: Option<&str>,
+) -> Option<String> {
+    let at = note_at(agent, event, input)?;
+    let (instance, pane) = (instance?, pane?);
+    if !instance.bytes().all(|b| b.is_ascii_digit()) || !pane.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let instance_id: u32 = instance.parse().ok()?;
+    let me: PaneId = pane.parse().ok()?;
+    let cli = crate::mail::cli_name();
+    let dir = agents_dir(data);
+    let told = dir.join(format!("{instance}-{pane}.told"));
+    let was_told = || std::fs::read_to_string(&told).is_ok_and(|k| !k.is_empty());
+    let peers = match std::fs::read_to_string(crate::mail::peers_file(data, instance_id)) {
+        Ok(text) => serde_json::from_str::<crate::mail::PeerList>(&text).ok()?,
+        // No list: messages are off (`share_peers` removed it). An agent that was told hears so once.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let off = at == NoteAt::Update && was_told();
+            let _ = std::fs::remove_file(&told);
+            return off.then(|| crate::mail::off_text(&cli));
+        }
+        // A list that cannot be read now (Windows: being replaced) changes nothing.
+        Err(_) => return None,
+    };
+    // A pane opened a moment ago is listed within a second; until then nothing is known about it.
+    let mine = peers.get(me)?;
+    if mine.duel {
+        return None;
+    }
+    let others = crate::mail::agents_beside(&peers, me);
+    if at == NoteAt::Each {
+        return (!others.is_empty()).then(|| crate::mail::context_text(me, &others, &cli));
+    }
+    if others.is_empty() {
+        let gone = at == NoteAt::Update && was_told();
+        let _ = std::fs::remove_file(&told);
+        return gone.then(|| crate::mail::alone_text(me));
+    }
+    let key = crate::mail::beside_key(&others);
+    if at == NoteAt::Update && std::fs::read_to_string(&told).is_ok_and(|k| k == key) {
+        return None;
+    }
+    let _ = crate::util::create_private_dir(&dir);
+    let _ = crate::store::write_text(&told, &key);
+    Some(crate::mail::context_text(me, &others, &cli))
+}
+
+/// Everything `noble hook` prints on stdout for an event: the reply an agent reads ([`hook_reply`], printed outside
+/// NOBLE too) with the note from [`context_note`] merged in, in the form that agent reads, as one JSON object (Copilot
+/// fails a hook that prints two). OpenCode's plugin takes the note as plain text. `None`: print nothing.
+pub fn hook_stdout(agent: Agent, event: &str, note: Option<&str>) -> Option<String> {
+    let reply = hook_reply(agent, event);
+    let Some(note) = note else { return reply.map(str::to_string) };
+    let mut out = reply.and_then(|r| serde_json::from_str::<Value>(r).ok()).unwrap_or_else(|| json!({}));
+    match agent {
+        Agent::Claude | Agent::Codex => {
+            let name = if event == SESSION_START { "SessionStart" } else { "UserPromptSubmit" };
+            out["hookSpecificOutput"] = json!({ "hookEventName": name, "additionalContext": note });
+        }
+        Agent::Copilot => out["additionalContext"] = json!(note),
+        Agent::Cursor => out["additional_context"] = json!(note),
+        Agent::Antigravity => out["injectSteps"] = json!([{ "systemMessage": { "systemMessage": note } }]),
+        Agent::OpenCode => return Some(note.to_string()),
+    }
+    Some(out.to_string())
+}
+
+/// Deletes a pane's record, its subagent markers, what its agent was told (`.told`) and the temp files of hooks that
+/// were writing it (a hook that crashed leaves one; `prune` removes the rest after a day).
 fn remove_pane_files(dir: &Path, instance: impl std::fmt::Display, pane: impl std::fmt::Display) {
     let _ = std::fs::remove_file(dir.join(format!("{instance}-{pane}.json")));
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     let prefix = format!("{instance}-{pane}.");
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        if name.starts_with(&prefix) && (name.ends_with(".sub") || name.ends_with(".tmp")) {
+        if name.starts_with(&prefix) && [".sub", ".tmp", ".told"].iter().any(|s| name.ends_with(s)) {
             let _ = std::fs::remove_file(e.path());
         }
     }
@@ -910,6 +1026,119 @@ mod tests {
             .collect();
         assert_eq!(left, vec![std::ffi::OsString::from("settings.json")], "temp file left behind");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A pane of tab 7 for the note tests.
+    fn note_peer(pane: PaneId, agent: Option<&str>) -> crate::mail::Peer {
+        crate::mail::Peer {
+            pane,
+            tab: 7,
+            tab_title: "t".into(),
+            agent: agent.map(str::to_string),
+            state: None,
+            label: "pwsh".into(),
+            folder: "~/p".into(),
+            neighbors: crate::mail::Neighbors::default(),
+            duel: false,
+        }
+    }
+
+    /// The note follows the tab through what a user does: an agent opens next to this one, nothing changes, another
+    /// one opens, one moves, they close, the session ends and a new one starts, messages are turned off and on.
+    #[test]
+    fn context_note_follows_the_tab() {
+        use crate::mail::{PeerList, peers_file, write_peers};
+        let data = temp("context");
+        let note = |agent, event| context_note(agent, event, "{}", &data, Some("42"), Some("1"));
+        let write = |panes: Vec<crate::mail::Peer>| write_peers(&data, 42, &PeerList { panes });
+        let mut me = note_peer(1, Some("claude"));
+        me.neighbors.left = Some(2);
+        assert_eq!(note(Agent::Claude, SESSION_START), None, "no pane list: messages off");
+        write(vec![note_peer(2, Some("codex"))]);
+        assert_eq!(note(Agent::Claude, SESSION_START), None, "this pane is not listed yet");
+        write(vec![me.clone(), note_peer(3, None)]);
+        assert_eq!(note(Agent::Claude, SESSION_START), None, "a shell is no agent: alone");
+        assert_eq!(note(Agent::Claude, PROMPT), None, "alone and never told: nothing to take back");
+        write(vec![me.clone(), note_peer(2, Some("codex"))]);
+        assert_eq!(context_note(Agent::Claude, PROMPT, "{}", &data, None, None), None, "outside NOBLE");
+        assert_eq!(note(Agent::Claude, STOP), None, "a stop's reply is not read as context");
+        let first = note(Agent::Claude, PROMPT).expect("an agent opened next to it: told on the next prompt");
+        assert!(first.contains("pane 2 (codex) in ~/p, left of you") && first.contains("send left"), "{first}");
+        assert_eq!(note(Agent::Claude, PROMPT), None, "nothing changed");
+        assert!(note(Agent::Claude, SESSION_START).is_some(), "a new, cleared or compacted conversation is told");
+        let mut moved = me.clone();
+        moved.neighbors = crate::mail::Neighbors { right: Some(2), ..Default::default() };
+        write(vec![moved, note_peer(2, Some("codex"))]);
+        assert!(note(Agent::Claude, PROMPT).unwrap().contains("right of you"), "the panes were swapped");
+        write(vec![me.clone(), note_peer(2, Some("codex")), note_peer(4, Some("claude"))]);
+        assert!(note(Agent::Claude, PROMPT).unwrap().contains("pane 4 (claude)"), "another agent opened");
+        write(vec![me.clone(), note_peer(2, Some("codex"))]);
+        assert!(note(Agent::Claude, PROMPT).is_some(), "one closed");
+        remove_record(&data, 42, 1);
+        assert!(note(Agent::Claude, PROMPT).is_some(), "the session ended (record gone): told again");
+        write(vec![me.clone()]);
+        let alone = note(Agent::Claude, PROMPT).expect("the others are gone: said once");
+        assert!(alone.contains("No other agent runs in your terminal tab now"), "{alone}");
+        assert_eq!(note(Agent::Claude, PROMPT), None);
+        write(vec![me.clone(), note_peer(2, Some("codex"))]);
+        assert!(note(Agent::Claude, PROMPT).is_some(), "back again");
+        std::fs::remove_file(peers_file(&data, 42)).unwrap();
+        let off = note(Agent::Claude, PROMPT).expect("messages turned off: said once");
+        assert!(off.contains("turned off"), "{off}");
+        assert_eq!(note(Agent::Claude, PROMPT), None);
+        write(vec![me.clone(), note_peer(2, Some("codex"))]);
+        assert!(note(Agent::Claude, PROMPT).is_some(), "turned on again");
+        let mut duel = vec![me.clone(), note_peer(2, Some("codex"))];
+        duel.iter_mut().for_each(|p| p.duel = true);
+        write(duel);
+        assert_eq!(note(Agent::Claude, SESSION_START), None, "a duel's agents work on their own");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// Each agent gets the note where it reads context, and only on the events that read it.
+    #[test]
+    fn context_note_reaches_every_agent_in_its_form() {
+        let data = temp("context-forms");
+        let mut me = note_peer(1, None);
+        me.neighbors.right = Some(2);
+        crate::mail::write_peers(&data, 42, &crate::mail::PeerList { panes: vec![me, note_peer(2, Some("claude"))] });
+        let note = |agent, event, input: &str| {
+            let _ = std::fs::remove_file(agents_dir(&data).join("42-1.told"));
+            context_note(agent, event, input, &data, Some("42"), Some("1"))
+        };
+        let out = |agent, event, input: &str| -> Value {
+            let text = hook_stdout(agent, event, note(agent, event, input).as_deref()).expect("printed");
+            serde_json::from_str(&text).unwrap_or_else(|e| panic!("{agent:?} {event}: {e}: {text}"))
+        };
+        let has = |v: &Value, ptr: &str| v.pointer(ptr).and_then(Value::as_str).is_some_and(|t| t.contains("pane 2"));
+        for agent in [Agent::Claude, Agent::Codex] {
+            let v = out(agent, SESSION_START, "{}");
+            assert_eq!(v["hookSpecificOutput"]["hookEventName"], "SessionStart");
+            assert!(has(&v, "/hookSpecificOutput/additionalContext"), "{v}");
+            assert_eq!(out(agent, PROMPT, "{}")["hookSpecificOutput"]["hookEventName"], "UserPromptSubmit");
+        }
+        for event in [SESSION_START, PROMPT] {
+            assert!(has(&out(Agent::Copilot, event, "{}"), "/additionalContext"));
+            let v = out(Agent::Antigravity, event, "{}");
+            assert!(has(&v, "/injectSteps/0/systemMessage/systemMessage"), "{v}");
+        }
+        assert!(has(&out(Agent::Cursor, SESSION_START, "{}"), "/additional_context"));
+        let post = r#"{"hook_event_name":"postToolUse","tool_name":"Shell"}"#;
+        assert!(has(&out(Agent::Cursor, TOOL_USE, post), "/additional_context"));
+        assert!(has(&out(Agent::Cursor, TOOL_USE, r#"{"tool_output":"{}"}"#), "/additional_context"));
+        let shell = r#"{"hook_event_name":"afterShellExecution","command":"ls"}"#;
+        assert_eq!(note(Agent::Cursor, TOOL_USE, shell), None, "only postToolUse adds context");
+        let v = out(Agent::Cursor, PROMPT, "{}");
+        assert_eq!(v, json!({ "continue": true }), "beforeSubmitPrompt takes no context and still lets it through");
+        assert_eq!(note(Agent::Antigravity, STOP, "{}"), None);
+        assert_eq!(hook_stdout(Agent::Antigravity, STOP, None).as_deref(), Some(r#"{"decision":"allow"}"#));
+        let text = note(Agent::OpenCode, CONTEXT, "").expect("OpenCode's system prompt note");
+        assert_eq!(hook_stdout(Agent::OpenCode, CONTEXT, Some(&text)), Some(text.clone()), "plain text");
+        assert!(note(Agent::OpenCode, CONTEXT, "").is_some(), "asked again: the system prompt is built each time");
+        assert_eq!(note(Agent::OpenCode, PROMPT, "{}"), None);
+        assert_eq!(note(Agent::OpenCode, SESSION_START, "{}"), None);
+        assert_eq!(hook_stdout(Agent::Claude, PROMPT, None), None, "no note: Claude's hook prints nothing");
+        let _ = std::fs::remove_dir_all(&data);
     }
 
     #[test]

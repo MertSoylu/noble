@@ -44,6 +44,8 @@ const TEMPLATE: &str = r##"__MARKER__: written by NOBLE when the hooks are insta
 // A child session (a subagent the task tool starts, its `info.parentID` names the parent) is forwarded with
 // `subagent: true` and the top session's id as `rootSessionID`, so NOBLE does not take its status for the pane's own.
 // Outside NOBLE (no NOBLE_PANE or NOBLE_INSTANCE in the environment) it does nothing. It never throws or waits.
+// It also adds NOBLE's note about the other agents of the pane's tab to the system prompt (`noble hook context`, asked
+// at most every few seconds), so the agent knows `noble panes` and `noble send`; alone in the tab there is no note.
 // OpenCode 1.x (1.4 and newer) calls `server()` of the default export. OpenCode 2 calls `setup()`: its plugins run in
 // a background service that every terminal shares, so no event can be told apart by pane there and `setup` does
 // nothing; NOBLE reads OpenCode 2's state from the reports (OSC 7501) its terminal interface writes to the pane.
@@ -70,7 +72,59 @@ function forward(payload) {
   }
 }
 
+// NOBLE's note about the other agents of this pane's tab, kept for a few seconds: the system prompt is built for
+// every model request, and the note changes only when agents open, close or move.
+const NOTE_TTL_MS = 3000;
+let note = { at: 0, text: "", pending: null };
+
+function noteText() {
+  if (Date.now() - note.at < NOTE_TTL_MS) return Promise.resolve(note.text);
+  if (note.pending) return note.pending;
+  note.pending = new Promise((resolve) => {
+    let out = "";
+    let finished = false;
+    const done = () => {
+      if (finished) return;
+      finished = true;
+      note = { at: Date.now(), text: out.trim(), pending: null };
+      resolve(note.text);
+    };
+    try {
+      const child = spawn(NOBLE_BIN, ["hook", "context", "--agent", "opencode"], {
+        stdio: ["ignore", "pipe", "ignore"],
+        windowsHide: true,
+      });
+      child.stdout.setEncoding("utf8"); // a folder name may hold any character
+      const timer = setTimeout(() => {
+        try { child.kill(); } catch {}
+        done();
+      }, 2000);
+      child.stdout.on("data", (d) => {
+        if (out.length < 16384) out += d;
+      });
+      child.on("error", () => { clearTimeout(timer); done(); }); // a missing noble: no note
+      child.on("close", () => { clearTimeout(timer); done(); });
+    } catch {
+      done();
+    }
+  });
+  return note.pending;
+}
+
 const server = async () => ({
+  "experimental.chat.system.transform": async (input, output) => {
+    try {
+      const env = globalThis.process?.env ?? {};
+      if (!env.NOBLE_PANE || !env.NOBLE_INSTANCE) return;
+      // A subagent's requests get no note: messages are the main agent's to send.
+      if (input?.sessionID && childRoots.has(input.sessionID)) return;
+      if (!Array.isArray(output?.system)) return;
+      const text = await noteText();
+      if (text) output.system.push(text);
+    } catch {
+      // never throw into OpenCode
+    }
+  },
   event: async ({ event }) => {
     try {
       const env = globalThis.process?.env ?? {};
@@ -326,6 +380,8 @@ mod tests {
         assert!(text.contains(r#"spawn(NOBLE_BIN, ["hook", payload.type, "--agent", "opencode"]"#));
         assert!(text.contains(r#""session.status""#) && text.contains(r#""permission.replied""#));
         assert!(!text.contains(r#""message.part.updated""#), "per-token events are not forwarded");
+        assert!(text.contains(r#""experimental.chat.system.transform""#), "the note about the other agents");
+        assert!(text.contains(r#"spawn(NOBLE_BIN, ["hook", "context", "--agent", "opencode"]"#), "{text}");
         assert!(text.contains("NOBLE_PANE") && text.contains("unref()"), "silent outside NOBLE, never waits");
         // Nothing but the plugin file is written next to it.
         let names: Vec<String> = std::fs::read_dir(file.parent().unwrap())

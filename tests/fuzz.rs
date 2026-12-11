@@ -220,6 +220,8 @@ fn json_consumers_never_panic() {
             noble::hooks::run_cli(noble::hooks::Agent::Cursor, arg, &text, &dir, Some("7"), Some(&i.to_string()));
             let _ = noble::hooks::hook_reply(noble::hooks::Agent::Cursor, arg);
         }
+        // Whether a Cursor tool event may carry the note about the other agents is read from its payload.
+        let _ = noble::hooks::cursor::is_post_tool_use(&text);
     }
     let _ = noble::hooks::read_records(&dir, 7);
     let _ = std::fs::remove_dir_all(&dir);

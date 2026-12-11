@@ -473,7 +473,14 @@ Enter, which submits.
   `noble send <pane> "<message>"` (or the message on standard input with `-`) hands a message to the agent in another
   pane. `<pane>` is its number or a side, `left`, `right`, `up` or `down` (the pane the focus keys would move to), so an
   agent told "message the agent on your left" runs `noble send left "…"`: NOBLE pastes it there as a new prompt, led by `[NOBLE message from pane 3 (claude)]` and a hint on how to
-  answer, and presses Enter. An agent runs these with its own shell tool, so you only have to tell it they exist:
+  answer, and presses Enter. An agent runs these with its own shell tool. With the agent status hooks on, the agents already know: when another
+  agent runs in their tab, their hook hands them a short note (their pane number, the other agents and on which side
+  each sits, and the two commands). Claude Code, Codex, GitHub Copilot and Antigravity get it when a session starts
+  and again on the next prompt whenever the other agents change (one opens, exits or moves, a pane closes or moves to
+  another tab), and they are told once when they are alone again or messages are turned off. Cursor gets it when a
+  session starts and after a tool call (its prompt hook takes no context), OpenCode 1.x with every request (OpenCode
+  2's plugins cannot tell panes apart, so it gets none). A restored session hears the new pane numbers. Outside NOBLE,
+  alone in a tab, or in an agent duel's tab (the agents work on their own there), the hooks add nothing. Otherwise,
   **Introduce Agents to Each Other** (palette) pastes a short introduction (its pane number, the other agents and on
   which side of it each one sits, and the two commands) into every agent of the tab, without submitting it, so you add the task and press ⏎. A message reaches
   only another pane of the sender's tab, only one where an agent runs and only while that agent takes pasted input
