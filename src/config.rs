@@ -600,6 +600,7 @@ fn table_of(segs: &[Seg]) -> Option<(String, Option<usize>)> {
 /// The 1-based line of an unknown key: its `key = …` line in the table it sits in, or else the header of a
 /// table named by the path (an unknown section). Lines are read from the text, not from serde.
 fn locate(text: &str, segs: &[Seg]) -> Option<u32> {
+    let text = text.strip_prefix(BOM).unwrap_or(text);
     let (last, container) = segs.split_last()?;
     let Seg::Key(key) = last else { return None };
     let (table, element) = table_of(container)?;
@@ -694,6 +695,10 @@ fn array_header_name(line: &str) -> Option<String> {
     let inner = strip_comment(line.trim()).trim().strip_prefix("[[")?.strip_suffix("]]")?;
     header_name(&format!("[{inner}]"))
 }
+
+/// The UTF-8 byte order mark some Windows editors put at the start of a file. `toml` skips it, the line-based
+/// editors look through it and keep it.
+const BOM: char = '\u{feff}';
 
 /// Reads the config; writes the commented template when the file is missing.
 pub fn load(path: &Path) -> Loaded {
@@ -915,6 +920,10 @@ fn eol_of(text: &str) -> &'static str {
 /// counts), the key through its TOML form (`"theme"` counts), lines inside multi-line strings are left alone and
 /// the file keeps its line endings. Use `set_value_checked` to write the result to disk.
 pub fn set_value(text: &str, section: &str, key: &str, value_toml: &str) -> String {
+    // A UTF-8 BOM (Notepad's "UTF-8 with BOM") would hide the first header: edit the rest, keep the BOM.
+    if let Some(rest) = text.strip_prefix(BOM) {
+        return format!("{BOM}{}", set_value(rest, section, key, value_toml));
+    }
     let header = format!("[{section}]");
     let mut out: Vec<String> = Vec::new();
     let mut in_section = false;
@@ -1016,6 +1025,9 @@ pub fn set_value_checked(text: &str, section: &str, key: &str, value_toml: &str)
 /// (comments included) is preserved, and so are the file's line endings. The blocks go where the first one was,
 /// or at the end.
 pub fn set_launchers(text: &str, list: &[Launcher]) -> String {
+    if let Some(rest) = text.strip_prefix(BOM) {
+        return format!("{BOM}{}", set_launchers(rest, list));
+    }
     let mut out: Vec<String> = Vec::new();
     let mut insert_at = None;
     let mut in_block = false;
@@ -1143,6 +1155,7 @@ fn header_name(line: &str) -> Option<String> {
 /// (`prefix_bindings = { … }`) or dotted keys (`prefix_bindings."x" = …`). Adding a header for it
 /// would then make a duplicate table, so the edit is refused instead.
 fn defined_without_header(text: &str, table: &str) -> bool {
+    let text = text.strip_prefix(BOM).unwrap_or(text);
     let Ok(doc) = text.parse::<toml::Table>() else { return false };
     let mut node: Option<&toml::Table> = Some(&doc);
     for part in table.split('.') {
@@ -1158,6 +1171,9 @@ fn defined_without_header(text: &str, table: &str) -> bool {
 /// config: otherwise nothing is written and the error says why. A table written in another form
 /// (see `defined_without_header`) is refused rather than duplicated.
 fn edit_binding(text: &str, table: &str, chord: &str, value: Option<&str>) -> Result<String, String> {
+    if let Some(rest) = text.strip_prefix(BOM) {
+        return edit_binding(rest, table, chord, value).map(|s| format!("{BOM}{s}"));
+    }
     if defined_without_header(text, table) {
         return Err(format!(
             "{table} is written in another form in config.toml (inline or dotted keys): edit it by hand"
@@ -1555,6 +1571,33 @@ providers = [\"claude\", \"gemini\"]
             let e = checked_theme(text).unwrap_err();
             assert!(e.contains("not saved") && e.contains("by hand"), "{e}");
         }
+    }
+
+    /// A leading UTF-8 BOM does not hide the first header from the line editors; it is kept.
+    #[test]
+    fn bom_file_is_edited_in_place() {
+        let bom = "\u{feff}";
+        for eol in ["\n", "\r\n"] {
+            let text = format!("{bom}[general]{eol}theme = \"a\"{eol}");
+            let out = set_value_checked(&text, "general", "theme", "\"b\"").unwrap();
+            assert_eq!(out, format!("{bom}[general]{eol}theme = \"b\"{eol}"));
+            let text = format!("{bom}[keys.prefix_bindings]{eol}\"v\" = \"help\"{eol}");
+            let out = set_binding(&text, "keys.prefix_bindings", "v", "split_right").unwrap();
+            assert_eq!(out, format!("{bom}[keys.prefix_bindings]{eol}\"v\" = \"split_right\"{eol}"));
+            let text = format!("{bom}[[launchers]]{eol}key = \"x\"{eol}name = \"X\"{eol}command = \"x\"{eol}");
+            let l = Launcher { key: "y".into(), name: "Y".into(), command: "y".into(), show: true };
+            let out = set_launchers_checked(&text, std::slice::from_ref(&l)).unwrap();
+            assert!(out.starts_with(bom) && out.matches("[[launchers]]").count() == 1, "{out:?}");
+        }
+    }
+
+    #[test]
+    fn unknown_keys_line_with_bom() {
+        let keys = unknown_keys("\u{feff}[general]\nthemee = \"a\"\n");
+        assert_eq!(keys.len(), 1);
+        assert_eq!(keys[0].line, Some(2));
+        let keys = unknown_keys("\u{feff}[generall]\nx = 1\n");
+        assert_eq!(keys[0].line, Some(1), "{keys:?}");
     }
 
     /// A line inside a multi-line string is not a header and not the key: the real value is replaced.
