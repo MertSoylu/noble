@@ -34,6 +34,7 @@ All notable changes to NOBLE are documented here. The format is based on
   right after the paste (checked with every installed shell).
 - Unit tests for the focus-mode alert chip placement (`ui::alert_slot`) and Home's port list (`ports_shown`,
   `ports_text`).
+- A render test whose shell cannot start reports the reason instead of failing on an `unwrap`.
 
 ### Documentation
 - The README's command list names `noble panes` and `noble send`, and `noble --help` says what `update --check` does.

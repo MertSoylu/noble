@@ -381,8 +381,11 @@ fn tab_strip_shows_agent_dots() {
 }
 
 /// Opens a tab with a fixed name (the automatic name is the folder).
+/// A shell that cannot start (seen once on a loaded macOS runner) fails with the reason NOBLE shows as a toast, rather
+/// than with an `unwrap` on the missing tab.
 fn named_tab(app: &mut App, name: &str) {
-    app.new_tab(std::env::temp_dir(), None, None);
+    let opened = app.new_tab(std::env::temp_dir(), None, None);
+    assert!(opened, "the tab '{name}' did not open: {:?}", app.toasts.iter().map(|t| &t.text).collect::<Vec<_>>());
     app.tabs.last_mut().unwrap().name = Some(name.into());
 }
 
