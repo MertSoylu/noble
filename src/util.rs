@@ -519,11 +519,11 @@ pub fn spawn_reporting(
     Ok(())
 }
 
-/// Removes `NOBLE_INSTANCE` and `NOBLE_PANE` from a program NOBLE starts itself. They name the pane whose agent hooks
+/// Removes `NOBLE_INSTANCE`, `NOBLE_WINDOW` and `NOBLE_PANE` from a program NOBLE starts itself. They name the pane whose agent hooks
 /// write its state: a GUI program that inherits them (a browser, an editor, a file manager) would have the hooks of
 /// the agents it runs report to that pane. The same on every platform: the variables are the command's environment.
 fn drop_pane_identity(cmd: &mut std::process::Command) {
-    cmd.env_remove("NOBLE_INSTANCE").env_remove("NOBLE_PANE");
+    cmd.env_remove("NOBLE_INSTANCE").env_remove("NOBLE_WINDOW").env_remove("NOBLE_PANE");
 }
 
 const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -585,7 +585,10 @@ mod tests {
         // A removed variable shows up in `get_envs` with no value.
         let removed: Vec<&str> =
             cmd.get_envs().filter(|(_, value)| value.is_none()).filter_map(|(name, _)| name.to_str()).collect();
-        assert!(removed.contains(&"NOBLE_INSTANCE") && removed.contains(&"NOBLE_PANE"), "{removed:?}");
+        assert!(
+            removed.contains(&"NOBLE_INSTANCE") && removed.contains(&"NOBLE_WINDOW") && removed.contains(&"NOBLE_PANE"),
+            "{removed:?}"
+        );
     }
 
     #[test]

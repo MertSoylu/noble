@@ -8,6 +8,12 @@
 //! (`app/mail.rs`) takes the files from its own folder at most once a second, checks the message again against its
 //! live state, and pastes it into the target agent's input followed by Enter.
 //!
+//! A window is named by its process id (`NOBLE_INSTANCE`, the folder names) and by a random token
+//! (`NOBLE_WINDOW`, [`window_token`]). The id alone is not unique: a reused process id, or two systems that share one
+//! home folder (containers, a network home), give two windows the same `panes/<id>.json` and `mail/<id>/`, and pane
+//! numbers start at 1 in every window. The token is written into the pane list and into every message, so `send`
+//! refuses a list that is not its own window's and `take` drops a message that is not for this window.
+//!
 //! What a message may reach is deliberately narrow: only another pane of the sender's own tab, only one running an
 //! agent, and only while that program has bracketed paste on (so the text is input to the agent, never a command line
 //! a shell would run). The text is pasted, never typed: control characters are dropped on the way in (`clean_text`)
@@ -21,8 +27,16 @@ use crate::term::layout::PaneId;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-/// The longest message text kept, in characters; the rest is cut.
+/// The longest message text, in characters: `send` refuses a longer one, and a longer one found in a message file is
+/// cut to it.
 pub const MAX_TEXT: usize = 4000;
+
+/// The most `send` reads from standard input; more is refused, not cut.
+pub const MAX_INPUT_BYTES: usize = 64 * 1024;
+
+/// The largest message file `take` reads: a message of `MAX_TEXT` characters needs well under it even with every
+/// character escaped in the JSON. A larger file was not written by `send` and is deleted unread.
+pub const MAX_FILE_BYTES: u64 = 64 * 1024;
 
 /// A message file older than this is dropped unread: the agent that sent it has long moved on.
 pub const MAX_AGE_SECS: i64 = 120;
@@ -91,6 +105,9 @@ impl Neighbors {
 /// The panes of one NOBLE window: what `noble panes` reads.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PeerList {
+    /// The window's [`window_token`]; empty in a list written by an older NOBLE.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub window: String,
     pub panes: Vec<Peer>,
 }
 
@@ -109,11 +126,27 @@ impl PeerList {
 /// A message on its way from one pane to another.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
+    /// The [`window_token`] of the window the sender's pane belongs to; `take` drops a message for another window.
+    #[serde(default)]
+    pub window: String,
     pub from: PaneId,
     pub to: PaneId,
     pub text: String,
     /// When it was sent (seconds since the epoch).
     pub sent: i64,
+}
+
+/// This window's random token, the same for the whole run: 16 hex digits from the standard library's random hash
+/// keys, the process id and the time. Each pane gets it as `NOBLE_WINDOW`.
+pub fn window_token() -> &'static str {
+    static TOKEN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    TOKEN.get_or_init(|| {
+        use std::hash::{BuildHasher, Hasher};
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u32(std::process::id());
+        h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
+        format!("{:016x}", h.finish())
+    })
 }
 
 pub fn peers_file(data: &Path, instance: u32) -> PathBuf {
@@ -167,9 +200,37 @@ pub fn prune(data: &Path, running: impl Fn(u32) -> bool) {
 /// The text as it is delivered: control characters other than line breaks and tabs are dropped, `\r\n` and `\r`
 /// become `\n`, surrounding blanks are trimmed and the rest is cut to `MAX_TEXT` characters.
 pub fn clean_text(text: &str) -> String {
+    let mut text = clean_full(text);
+    if let Some((cut, _)) = text.char_indices().nth(MAX_TEXT) {
+        text.truncate(cut);
+    }
+    text
+}
+
+/// [`clean_text`] without the cut: what `send` measures against `MAX_TEXT`.
+fn clean_full(text: &str) -> String {
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
     let kept: String = text.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect();
-    kept.trim().chars().take(MAX_TEXT).collect()
+    kept.trim().to_string()
+}
+
+/// A message read from standard input (`send <pane> -`): at most `MAX_INPUT_BYTES`, more is an error. Read as bytes,
+/// not `read_to_string`: input that is not UTF-8 (a Windows pipe in another code page) must not turn the whole message
+/// into nothing, so invalid bytes become U+FFFD.
+pub fn read_input(input: impl std::io::Read) -> Result<String, String> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    input
+        .take(MAX_INPUT_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("could not read the message from standard input: {e}"))?;
+    if bytes.len() > MAX_INPUT_BYTES {
+        return Err(format!(
+            "the message on standard input is over {} KiB; messages are at most {MAX_TEXT} characters",
+            MAX_INPUT_BYTES / 1024
+        ));
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// Puts a message into window `instance`'s mail folder, as a file of its own (written to a temp name, then renamed,
@@ -182,9 +243,11 @@ pub fn post(data: &Path, instance: u32, msg: &Message) -> std::io::Result<()> {
     crate::store::write_bytes(&dir.join(name), json)
 }
 
-/// Takes the messages waiting in window `instance`'s folder, oldest first: every file read is deleted, one that does
-/// not parse or is older than `MAX_AGE_SECS` (by `now`) is dropped. At most `MAX_PER_POLL` are taken.
-pub fn take(data: &Path, instance: u32, now: i64) -> Vec<Message> {
+/// Takes the messages waiting in window `instance`'s folder, oldest first: every file read is deleted, one that is
+/// larger than `MAX_FILE_BYTES`, does not parse, is older than `MAX_AGE_SECS` (by `now`) or was sent from another
+/// window (its token is not `window`: the earlier owner of a reused process id) is dropped. At most `MAX_PER_POLL`
+/// are taken.
+pub fn take(data: &Path, instance: u32, window: &str, now: i64) -> Vec<Message> {
     let Ok(entries) = std::fs::read_dir(mail_dir(data, instance)) else { return Vec::new() };
     let mut files: Vec<PathBuf> = entries
         .flatten()
@@ -195,11 +258,11 @@ pub fn take(data: &Path, instance: u32, now: i64) -> Vec<Message> {
     files.sort();
     let mut out = Vec::new();
     for file in files.into_iter().take(MAX_PER_POLL) {
-        let text = std::fs::read_to_string(&file);
+        let bytes = read_capped(&file);
         let _ = std::fs::remove_file(&file);
-        let Ok(text) = text else { continue };
-        let Ok(mut msg) = serde_json::from_str::<Message>(&text) else { continue };
-        if now - msg.sent > MAX_AGE_SECS {
+        let Some(bytes) = bytes else { continue };
+        let Ok(mut msg) = serde_json::from_slice::<Message>(&bytes) else { continue };
+        if msg.window != window || now - msg.sent > MAX_AGE_SECS {
             continue;
         }
         msg.text = clean_text(&msg.text);
@@ -208,6 +271,19 @@ pub fn take(data: &Path, instance: u32, now: i64) -> Vec<Message> {
         }
     }
     out
+}
+
+/// A message file's bytes, or `None` when it cannot be read or is larger than `MAX_FILE_BYTES` (checked before and
+/// while reading, so a file that grows is not read whole either).
+fn read_capped(file: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let f = std::fs::File::open(file).ok()?;
+    if f.metadata().ok()?.len() > MAX_FILE_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    f.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= MAX_FILE_BYTES).then_some(bytes)
 }
 
 /// The name this program is run by (`noble`, or `noble-dev` for the dev build): the commands an agent is told about.
@@ -335,22 +411,16 @@ fn side_word(side: &'static str) -> &'static str {
 }
 
 /// `noble panes [--json]` and `noble send <pane> <message…>` (`-` or no message: read from standard input). They run
-/// inside a pane and use its `NOBLE_INSTANCE` and `NOBLE_PANE`. Returns the exit code; errors go to standard error.
+/// inside a pane and use its `NOBLE_INSTANCE`, `NOBLE_WINDOW` and `NOBLE_PANE`. Returns the exit code; errors go to
+/// standard error.
 pub fn run_cli(argv: &[String]) -> i32 {
     let env = |k: &str| std::env::var(k).ok();
     let Some(paths) = crate::config::Paths::resolve(None) else {
         eprintln!("noble: no folder for NOBLE's files (set NOBLE_HOME)");
         return 1;
     };
-    let stdin = || {
-        use std::io::Read;
-        // Bytes, not `read_to_string`: the 64 KiB cut can split a character, and input that is not UTF-8 (a Windows
-        // pipe in another code page) must not turn the whole message into nothing.
-        let mut bytes = Vec::new();
-        let _ = std::io::stdin().take(64 * 1024).read_to_end(&mut bytes);
-        String::from_utf8_lossy(&bytes).into_owned()
-    };
-    match cli(argv, &paths.data, env("NOBLE_INSTANCE"), env("NOBLE_PANE"), stdin, crate::util::unix_now()) {
+    let ids = PaneIds { instance: env("NOBLE_INSTANCE"), window: env("NOBLE_WINDOW"), pane: env("NOBLE_PANE") };
+    match cli(argv, &paths.data, ids, || read_input(std::io::stdin()), crate::util::unix_now()) {
         Ok(out) => {
             println!("{out}");
             0
@@ -362,24 +432,42 @@ pub fn run_cli(argv: &[String]) -> i32 {
     }
 }
 
+/// The environment that names a pane: `NOBLE_INSTANCE` (the window's process id), `NOBLE_WINDOW` (its
+/// [`window_token`]) and `NOBLE_PANE`.
+#[derive(Clone, Debug, Default)]
+pub struct PaneIds {
+    pub instance: Option<String>,
+    pub window: Option<String>,
+    pub pane: Option<String>,
+}
+
 /// `run_cli` without the process: the arguments, the data folder, the pane's ids, standard input and the time are
 /// given, and the text to print (or the error) comes back.
 pub fn cli(
     argv: &[String],
     data: &Path,
-    instance: Option<String>,
-    pane: Option<String>,
-    stdin: impl FnOnce() -> String,
+    ids: PaneIds,
+    stdin: impl FnOnce() -> Result<String, String>,
     now: i64,
 ) -> Result<String, String> {
     let cmd = argv.first().map(String::as_str).unwrap_or("");
     let name = cli_name();
     let outside = || format!("`{name} {cmd}` works inside a NOBLE terminal pane");
-    let instance: u32 = instance.and_then(|v| v.parse().ok()).ok_or_else(outside)?;
-    let me: PaneId = pane.and_then(|v| v.parse().ok()).ok_or_else(outside)?;
+    let instance: u32 = ids.instance.and_then(|v| v.parse().ok()).ok_or_else(outside)?;
+    let me: PaneId = ids.pane.and_then(|v| v.parse().ok()).ok_or_else(outside)?;
     let peers = read_peers(data, instance).ok_or_else(|| {
         "this NOBLE window shares no pane list (is `pane_messages` off in the config, or is it closed?)".to_string()
     })?;
+    // The list under this process id must be this pane's own window's: another window with the same id (a reused
+    // id, another system sharing this home folder) numbers its panes from 1 too, so a message would reach a stranger.
+    let window = ids.window.unwrap_or_default();
+    if peers.window != window {
+        return Err(format!(
+            "the pane list for NOBLE window {instance} belongs to another window (its process id was reused, or \
+             another system shares this home folder), so it cannot tell which pane is meant; nothing was sent. Run \
+             `{name} {cmd}` in a pane opened by the running NOBLE"
+        ));
+    }
     if peers.get(me).is_none() {
         return Err("this pane is not in the window's pane list (it may have just been opened: try again)".into());
     }
@@ -415,12 +503,19 @@ pub fn cli(
                 return Err(format!("pane {to} runs no agent: messages go to agents only"));
             }
             let rest = &argv[2..];
-            let text = if rest.is_empty() || rest == ["-"] { stdin() } else { rest.join(" ") };
-            let text = clean_text(&text);
+            let text = if rest.is_empty() || rest == ["-"] { stdin()? } else { rest.join(" ") };
+            let text = clean_full(&text);
             if text.is_empty() {
                 return Err("the message is empty".into());
             }
-            let msg = Message { from: me, to, text, sent: now };
+            let len = text.chars().count();
+            if len > MAX_TEXT {
+                return Err(format!(
+                    "the message is {len} characters long; the limit is {MAX_TEXT}. Send a shorter one (for a long \
+                     text, write it to a file and send its path)"
+                ));
+            }
+            let msg = Message { window, from: me, to, text, sent: now };
             post(data, instance, &msg).map_err(|e| format!("could not queue the message: {e}"))?;
             Ok(format!("sent to {}; it arrives there as a new prompt", pane_name(to, peer.agent.as_deref())))
         }
@@ -488,10 +583,25 @@ mod tests {
         dir
     }
 
+    /// The window token the tests' window and panes carry.
+    const W: &str = "w1";
+
+    fn ids(pane: &str) -> PaneIds {
+        PaneIds { instance: Some("42".into()), window: Some(W.into()), pane: Some(pane.into()) }
+    }
+
+    fn list(panes: Vec<Peer>) -> PeerList {
+        PeerList { window: W.into(), panes }
+    }
+
+    fn msg(text: &str, sent: i64) -> Message {
+        Message { window: W.into(), from: 1, to: 2, text: text.into(), sent }
+    }
+
     fn run(data: &Path, me: &str, args: &[&str], stdin: &str) -> Result<String, String> {
         let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
         let input = stdin.to_string();
-        cli(&argv, data, Some("42".into()), Some(me.into()), move || input, 1_000)
+        cli(&argv, data, ids(me), move || Ok(input), 1_000)
     }
 
     #[test]
@@ -504,14 +614,12 @@ mod tests {
     #[test]
     fn send_reaches_only_agents_in_the_same_tab() {
         let data = data_dir("send");
-        let list = PeerList {
-            panes: vec![
-                peer(1, 7, Some("claude")),
-                peer(2, 7, Some("codex")),
-                peer(3, 7, None),
-                peer(4, 9, Some("claude")),
-            ],
-        };
+        let list = list(vec![
+            peer(1, 7, Some("claude")),
+            peer(2, 7, Some("codex")),
+            peer(3, 7, None),
+            peer(4, 9, Some("claude")),
+        ]);
         write_peers(&data, 42, &list);
         let ok = run(&data, "1", &["send", "2", "please", "review", "src/lib.rs"], "").unwrap();
         assert!(ok.contains("pane 2 (codex)"), "{ok}");
@@ -522,12 +630,12 @@ mod tests {
         assert!(run(&data, "1", &["send", "2"], "  ").unwrap_err().contains("empty"));
         // `-` and no text read standard input; `pane 2` is accepted as well.
         run(&data, "2", &["send", "pane1", "-"], "from stdin\n").unwrap();
-        let got = take(&data, 42, 1_010);
+        let got = take(&data, 42, W, 1_010);
         assert_eq!(got.len(), 2, "{got:?}");
         assert_eq!((got[0].from, got[0].to, got[0].text.as_str()), (1, 2, "please review src/lib.rs"));
         assert_eq!((got[1].from, got[1].to, got[1].text.as_str()), (2, 1, "from stdin"));
         // Taken once: the files are gone.
-        assert!(take(&data, 42, 1_010).is_empty());
+        assert!(take(&data, 42, W, 1_010).is_empty());
         let _ = std::fs::remove_dir_all(&data);
     }
 
@@ -535,9 +643,9 @@ mod tests {
     fn cli_outside_a_pane_or_without_a_list_explains() {
         let data = data_dir("outside");
         let argv = vec!["panes".to_string()];
-        let err = cli(&argv, &data, None, None, String::new, 0).unwrap_err();
+        let err = cli(&argv, &data, PaneIds::default(), || Ok(String::new()), 0).unwrap_err();
         assert!(err.contains("inside a NOBLE terminal pane"), "{err}");
-        let err = cli(&argv, &data, Some("42".into()), Some("1".into()), String::new, 0).unwrap_err();
+        let err = cli(&argv, &data, ids("1"), || Ok(String::new()), 0).unwrap_err();
         assert!(err.contains("pane_messages"), "{err}");
         let _ = std::fs::remove_dir_all(&data);
     }
@@ -545,8 +653,7 @@ mod tests {
     #[test]
     fn panes_lists_the_callers_tab() {
         let data = data_dir("panes");
-        let list =
-            PeerList { panes: vec![peer(1, 7, Some("claude")), peer(2, 7, Some("codex")), peer(4, 9, Some("x"))] };
+        let list = list(vec![peer(1, 7, Some("claude")), peer(2, 7, Some("codex")), peer(4, 9, Some("x"))]);
         write_peers(&data, 42, &list);
         let text = run(&data, "1", &["panes"], "").unwrap();
         assert!(text.contains("you are pane 1") && text.contains("pane 2   codex (idle)"), "{text}");
@@ -561,10 +668,10 @@ mod tests {
     #[test]
     fn stale_and_broken_messages_are_dropped() {
         let data = data_dir("stale");
-        post(&data, 42, &Message { from: 1, to: 2, text: "old".into(), sent: 0 }).unwrap();
-        post(&data, 42, &Message { from: 1, to: 2, text: "new".into(), sent: 500 }).unwrap();
+        post(&data, 42, &msg("old", 0)).unwrap();
+        post(&data, 42, &msg("new", 500)).unwrap();
         std::fs::write(mail_dir(&data, 42).join("0-x.json"), "not json").unwrap();
-        let got = take(&data, 42, 500);
+        let got = take(&data, 42, W, 500);
         assert_eq!(got.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["new"]);
         assert_eq!(std::fs::read_dir(mail_dir(&data, 42)).unwrap().count(), 0);
         let _ = std::fs::remove_dir_all(&data);
@@ -575,8 +682,8 @@ mod tests {
         let data = data_dir("prune");
         write_peers(&data, 1, &PeerList::default());
         write_peers(&data, 2, &PeerList::default());
-        post(&data, 1, &Message { from: 1, to: 2, text: "x".into(), sent: 0 }).unwrap();
-        post(&data, 2, &Message { from: 1, to: 2, text: "x".into(), sent: 0 }).unwrap();
+        post(&data, 1, &msg("x", 0)).unwrap();
+        post(&data, 2, &msg("x", 0)).unwrap();
         prune(&data, |pid| pid == 2);
         assert!(!peers_file(&data, 1).exists() && !mail_dir(&data, 1).exists());
         assert!(peers_file(&data, 2).exists() && mail_dir(&data, 2).exists());
@@ -604,8 +711,10 @@ mod tests {
     fn agents_beside_lists_the_tabs_other_agents() {
         let mut me = peer(1, 7, Some("claude"));
         me.neighbors = Neighbors { left: Some(2), ..Default::default() };
-        let list =
-            PeerList { panes: vec![me, peer(2, 7, Some("codex")), peer(3, 7, None), peer(4, 8, Some("claude"))] };
+        let list = PeerList {
+            panes: vec![me, peer(2, 7, Some("codex")), peer(3, 7, None), peer(4, 8, Some("claude"))],
+            ..Default::default()
+        };
         let others = agents_beside(&list, 1);
         assert_eq!(others.iter().map(|o| (o.pane, o.side)).collect::<Vec<_>>(), [(2, Some("left"))]);
         assert_eq!(beside_key(&others), "2:codex:left");
@@ -622,17 +731,96 @@ mod tests {
         let data = data_dir("sides");
         let mut me = peer(1, 7, Some("claude"));
         me.neighbors = Neighbors { left: Some(2), down: Some(3), ..Default::default() };
-        let list = PeerList { panes: vec![me, peer(2, 7, Some("codex")), peer(3, 7, Some("claude"))] };
+        let list = list(vec![me, peer(2, 7, Some("codex")), peer(3, 7, Some("claude"))]);
         write_peers(&data, 42, &list);
         assert!(run(&data, "1", &["send", "LEFT", "hi"], "").unwrap().contains("pane 2 (codex)"));
         assert!(run(&data, "1", &["send", "below", "hi"], "").unwrap().contains("pane 3 (claude)"));
         assert!(run(&data, "1", &["send", "right", "hi"], "").unwrap_err().contains("no pane is right of this one"));
         assert!(run(&data, "1", &["send", "sideways", "hi"], "").unwrap_err().contains("or a side"));
-        let got = take(&data, 42, 1_000);
+        let got = take(&data, 42, W, 1_000);
         assert_eq!(got.iter().map(|m| m.to).collect::<Vec<_>>(), [2, 3]);
         let text = run(&data, "1", &["panes"], "").unwrap();
         assert!(text.contains("codex (idle)  ~/proj  (left of you)"), "{text}");
         assert!(text.contains("(below you)"), "{text}");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// Two windows with the same process id (a reused id, another system sharing the home folder) number their panes
+    /// from 1 alike: a pane of the other one must not reach this window's pane 2, nor list its panes.
+    #[test]
+    fn a_pane_of_another_window_with_the_same_id_is_refused() {
+        let data = data_dir("window");
+        write_peers(&data, 42, &list(vec![peer(1, 7, Some("claude")), peer(2, 7, Some("codex"))]));
+        let argv = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let stranger = PaneIds { window: Some("w0".into()), ..ids("1") };
+        for cmd in [&["send", "2", "hi"][..], &["panes"]] {
+            let err = cli(&argv(cmd), &data, stranger.clone(), || Ok(String::new()), 1_000).unwrap_err();
+            assert!(err.contains("belongs to another window") && err.contains("nothing was sent"), "{err}");
+        }
+        // Without the variable (a program that dropped it) the pane cannot be told apart either.
+        let bare = PaneIds { window: None, ..ids("1") };
+        assert!(cli(&argv(&["send", "2", "hi"]), &data, bare, || Ok(String::new()), 1_000).is_err());
+        assert!(!mail_dir(&data, 42).exists(), "nothing queued");
+        // A message file from the other window (left in the folder, or written by an older `send`) is dropped.
+        post(&data, 42, &Message { window: "w0".into(), ..msg("for the old window", 1_000) }).unwrap();
+        post(&data, 42, &Message { window: String::new(), ..msg("no window", 1_000) }).unwrap();
+        post(&data, 42, &msg("mine", 1_000)).unwrap();
+        let got = take(&data, 42, W, 1_000);
+        assert_eq!(got.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["mine"]);
+        assert_eq!(std::fs::read_dir(mail_dir(&data, 42)).unwrap().count(), 0);
+        // The token is the same for the whole run and looks the same every time.
+        assert_eq!(window_token(), window_token());
+        assert!(window_token().len() == 16 && window_token().bytes().all(|b| b.is_ascii_hexdigit()));
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// `send` refuses a message over `MAX_TEXT` characters (or standard input over `MAX_INPUT_BYTES`) instead of
+    /// cutting it, and `take` deletes a message file over `MAX_FILE_BYTES` unread.
+    #[test]
+    fn oversized_messages_are_refused() {
+        let data = data_dir("size");
+        write_peers(&data, 42, &list(vec![peer(1, 7, Some("claude")), peer(2, 7, Some("codex"))]));
+        let exact = "é".repeat(MAX_TEXT);
+        run(&data, "1", &["send", "2", &exact], "").unwrap();
+        let err = run(&data, "1", &["send", "2", &format!("{exact}x")], "").unwrap_err();
+        assert!(err.contains(&format!("{} characters long", MAX_TEXT + 1)) && err.contains("limit"), "{err}");
+        let err = run(&data, "1", &["send", "2", "-"], &"x".repeat(MAX_TEXT + 1)).unwrap_err();
+        assert!(err.contains("the limit is 4000"), "{err}");
+        let err = read_input(&vec![b'x'; MAX_INPUT_BYTES + 1][..]).unwrap_err();
+        assert!(err.contains("over 64 KiB"), "{err}");
+        assert_eq!(read_input(&vec![b'x'; MAX_INPUT_BYTES][..]).unwrap().len(), MAX_INPUT_BYTES);
+        // Only the message within the limit was queued, whole.
+        let got = take(&data, 42, W, 1_000);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].text, exact);
+        // A file over the cap is deleted without being read, even when it is valid JSON.
+        let big = serde_json::to_vec(&msg(&"y".repeat(MAX_FILE_BYTES as usize), 1_000)).unwrap();
+        std::fs::write(mail_dir(&data, 42).join("1-big.json"), big).unwrap();
+        post(&data, 42, &msg("small", 1_000)).unwrap();
+        let got = take(&data, 42, W, 1_000);
+        assert_eq!(got.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["small"]);
+        assert_eq!(std::fs::read_dir(mail_dir(&data, 42)).unwrap().count(), 0);
+        // A message file within the cap but over `MAX_TEXT` (not written by `send`) is cut, on a character boundary.
+        post(&data, 42, &msg(&"ü".repeat(MAX_TEXT + 10), 1_000)).unwrap();
+        assert_eq!(take(&data, 42, W, 1_000)[0].text.chars().count(), MAX_TEXT);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// Regression (1.16.0): `send <pane> -` with standard input that is not UTF-8 (a Windows pipe in another code
+    /// page) sent an empty message; the invalid bytes now become U+FFFD and the rest arrives.
+    #[test]
+    fn input_that_is_not_utf8_is_not_lost() {
+        let bytes: &[u8] = b"build \xff\xfe failed: see log \x93quoted\x94";
+        let text = read_input(bytes).unwrap();
+        assert_eq!(text, "build \u{FFFD}\u{FFFD} failed: see log \u{FFFD}quoted\u{FFFD}");
+        // Through `send`: the message is queued with its text, not refused as empty or dropped.
+        let data = data_dir("utf8");
+        write_peers(&data, 42, &list(vec![peer(1, 7, Some("claude")), peer(2, 7, Some("codex"))]));
+        let argv: Vec<String> = ["send", "2", "-"].iter().map(|s| s.to_string()).collect();
+        cli(&argv, &data, ids("1"), || read_input(bytes), 1_000).unwrap();
+        let got = take(&data, 42, W, 1_000);
+        assert_eq!(got.len(), 1);
+        assert!(got[0].text.starts_with("build ") && got[0].text.ends_with("quoted\u{FFFD}"), "{:?}", got[0].text);
         let _ = std::fs::remove_dir_all(&data);
     }
 }

@@ -346,8 +346,9 @@ keys and the config schema, and `CONTRIBUTING.md` for the contributor guide.
 - **Agent messages:** `mail.rs` (file formats, folders, texts, the `noble panes` / `noble send` commands; `main.rs`
   runs them without the terminal, from a pane's `NOBLE_INSTANCE` and `NOBLE_PANE`) and `app/mail.rs`. `App::tick`
   (with services, at most once a second) writes `<data>/panes/<instance>.json` when the list changed (`share_peers`;
-  `peer_list` uses `agent_state`) and takes `<data>/mail/<instance>/*.json` (`poll_mail`, `mail::take`: deleted when
-  read, older than `MAX_AGE_SECS` dropped). Delivery is checked again on the live state (`undeliverable`: same tab, an
+  `peer_list` uses `agent_state`; the list and each message carry `mail::window_token`, the panes' `NOBLE_WINDOW`, since
+  the pid in the file names can name two windows: `send` refuses a list of another window, `take` drops its messages) and takes `<data>/mail/<instance>/*.json` (`poll_mail`, `mail::take`: deleted when
+  read, older than `MAX_AGE_SECS` or over `MAX_FILE_BYTES` dropped; `send` refuses text over `MAX_TEXT`). Delivery is checked again on the live state (`undeliverable`: same tab, an
   agent in the target, `Pane::bracketed_paste`), pasted with `Pane::paste` and submitted `ENTER_DELAY` later
   (`mail_enter`, `send_due_enters`, woken by `redraw_after`). `Action::IntroduceAgents` pastes `mail::intro_text`
   without Enter. Shutdown removes the window's list and folder (`mail::clear`), startup those of dead windows

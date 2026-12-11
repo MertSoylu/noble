@@ -1050,7 +1050,7 @@ mod tests {
         use crate::mail::{PeerList, peers_file, write_peers};
         let data = temp("context");
         let note = |agent, event| context_note(agent, event, "{}", &data, Some("42"), Some("1"));
-        let write = |panes: Vec<crate::mail::Peer>| write_peers(&data, 42, &PeerList { panes });
+        let write = |panes: Vec<crate::mail::Peer>| write_peers(&data, 42, &PeerList { panes, ..Default::default() });
         let mut me = note_peer(1, Some("claude"));
         me.neighbors.left = Some(2);
         assert_eq!(note(Agent::Claude, SESSION_START), None, "no pane list: messages off");
@@ -1101,7 +1101,11 @@ mod tests {
         let data = temp("context-forms");
         let mut me = note_peer(1, None);
         me.neighbors.right = Some(2);
-        crate::mail::write_peers(&data, 42, &crate::mail::PeerList { panes: vec![me, note_peer(2, Some("claude"))] });
+        crate::mail::write_peers(
+            &data,
+            42,
+            &crate::mail::PeerList { panes: vec![me, note_peer(2, Some("claude"))], ..Default::default() },
+        );
         let note = |agent, event, input: &str| {
             let _ = std::fs::remove_file(agents_dir(&data).join("42-1.told"));
             context_note(agent, event, input, &data, Some("42"), Some("1"))
