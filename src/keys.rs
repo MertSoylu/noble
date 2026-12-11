@@ -51,7 +51,8 @@ impl Chord {
     /// The same key has two shapes. Legacy input sends Ctrl+C as `Char('C')`, Ctrl+Shift+C as `Char('C')` with
     /// CONTROL|SHIFT, and Alt+Shift+x as `ESC X`. The kitty protocol sends `Char('c')` with CONTROL|SHIFT
     /// (`CSI 99 ; 6 u`) and `Char('x')` with ALT|SHIFT (`CSI 120 ; 4 u`). Both shapes give one chord: with Ctrl the
-    /// letter is lower case (Ctrl+Shift is Ctrl), and with Alt and Shift it is upper case, as legacy input has it.
+    /// letter is lower case (Ctrl+Shift is Ctrl), and with Shift (also with Alt) it is upper case, as legacy input
+    /// has it: so `shift+a` in the config is the key that types `A`, not the plain `a`.
     fn normalized(mut self) -> Self {
         self.mods &= KeyModifiers::SHIFT | KeyModifiers::CONTROL | KeyModifiers::ALT;
         if let KeyCode::Char(c) = self.code {
@@ -64,7 +65,7 @@ impl Chord {
             let ctrl = self.mods.contains(KeyModifiers::CONTROL);
             if ctrl && c.is_ascii_uppercase() {
                 self.code = KeyCode::Char(c.to_ascii_lowercase());
-            } else if !ctrl && shift && self.mods.contains(KeyModifiers::ALT) && c.is_ascii_lowercase() {
+            } else if !ctrl && shift && c.is_ascii_lowercase() {
                 self.code = KeyCode::Char(c.to_ascii_uppercase());
             }
         }
@@ -938,6 +939,13 @@ mod tests {
             assert_eq!(alt_shift_x.config_name(), "alt+X");
         }
         assert_ne!(c("alt+x"), c("alt+X"));
+        // Shift+t: `T` (legacy, and kitty with alternate keys) and `t` with SHIFT are the chord "shift+t" spells,
+        // which is "T", never the plain t.
+        for shift_t in [key(KeyCode::Char('T'), KeyModifiers::NONE), key(KeyCode::Char('t'), shift), c("shift+t")] {
+            assert_eq!(shift_t, c("T"));
+            assert_eq!(shift_t.config_name(), "T");
+        }
+        assert_ne!(c("shift+t"), c("t"));
         // With Ctrl too, the letter is lower case as Ctrl+letter always is.
         let ctrl_alt = ctrl | alt;
         assert_eq!(key(KeyCode::Char('X'), ctrl_alt | shift), c("ctrl+alt+x"));

@@ -1107,8 +1107,8 @@ fn check_enter_after_agent_exit(shell: &str) {
     assert!(toasts.iter().any(|t| t.contains("please review the parser")), "{shell}: {toasts:?}");
 
     // The agent ends right after the paste: a line (Enter) is all the fake agent waits for. Its shell prompts again.
-    app.panes[&b].write(b"\r");
-    pump_until(&mut app, &format!("{shell}: the agent ended"), |app| {
+    // The Enter is repeated until it does: one sent before cmd.exe's `pause` reads input can be lost (CI, Windows).
+    press_enter_until(&mut app, b, &format!("{shell}: the agent ended"), |app| {
         app.panes[&b].prompted && app.agent_state(b).is_none()
     });
     wait_idle(&mut app, b);

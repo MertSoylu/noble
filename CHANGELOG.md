@@ -9,8 +9,12 @@ All notable changes to NOBLE are documented here. The format is based on
 ### Fixed
 - A folder opened for the first time is no longer missing from the recent list when that list is full of often used
   folders: trimming the list kept the higher scoring old entries and dropped the new one.
+- The quota history behind Home's graph and pace forecast keeps recording after the system clock stepped back (a time
+  sync, a resumed virtual machine); it used to stop until the clock passed the newest sample again.
 - A quota reset time that a provider sends as `"0"`, a negative number, `"NaN"` or `"inf"` in a string is ignored like
   the same value sent as a number, instead of showing the quota as resetting now (or never).
+- A key binding written `shift+<letter>` (`shift+t`) now fires on Shift and that letter (the key that types `T`);
+  it used to fire on the plain letter instead.
 - Agent duel compare no longer fails with a git error (exit status 141 on Linux and macOS) when `git status` prints
   more than 1 MiB, as with a large untracked folder in a worktree: the list is cut at 1 MiB instead.
 - Ctrl+click on a link written in Markdown emphasis (`**https://x.dev/a**`, `~~url~~`, `*url*`) opens the address
@@ -23,6 +27,8 @@ All notable changes to NOBLE are documented here. The format is based on
 - Agent duel compare shows files with non-ASCII names (`café.txt`) by their name: `git status` is now asked for them
   unescaped like the diff already was, and an escaped name is decoded instead of turning into digits. Such a file is no
   longer missing its line count or its uncommitted mark.
+- Windows: a window that waited more than two seconds for another window's session lock no longer goes on without
+  the lock when the released lock file lingers for a moment; it retries for two seconds from that refusal.
 - Home shows changed files whose names git quotes (accented or other non-ASCII letters, quotes, backslashes, tabs)
   with their real names, and a rename with a quoted name on either side shows the new name, instead of raw escapes
   such as `caf\303\251.txt`.
@@ -42,6 +48,9 @@ All notable changes to NOBLE are documented here. The format is based on
   nothing is sent, and the window drops a message that carries another window's token.
 - `noble send` refuses a message longer than 4000 characters (or standard input over 64 KiB) with an error instead of
   silently cutting it, and the window deletes a message file over 64 KiB unread instead of reading it whole.
+- A `config.toml` saved with a UTF-8 byte order mark (Notepad's "UTF-8 with BOM" on Windows) no longer makes
+  Settings add a second `[general]` section and then refuse to save, and the unknown-key warning now opens at the
+  right line; the mark is kept in the file.
 
 ### Tests
 - Regression tests for the two agent message fixes of 1.16.0: standard input that is not UTF-8 is delivered (invalid
@@ -52,6 +61,8 @@ All notable changes to NOBLE are documented here. The format is based on
 - A render test whose shell cannot start reports the reason instead of failing on an `unwrap`.
 - The fuzz tests also cover the listening-port tables (`/proc/net/tcp`, `lsof`), git's `--numstat` and `--porcelain`
   output with quoted names, `gh pr view` and `claude agents` replies, and the agents' resume session ids.
+- The render test for a queued Enter after the agent exited repeats the Enter that ends its fake agent, as the other
+  agent tests do: one sent before cmd.exe's `pause` reads input could be lost on Windows CI.
 
 ### Documentation
 - The README's command list names `noble panes` and `noble send`, and `noble --help` says what `update --check` does.
