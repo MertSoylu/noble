@@ -36,7 +36,7 @@ fn usage() {
          ARGUMENTS:\n  \
            <dir>             open a shell tab in this folder (`noble .` for the current one)\n\n\
          COMMANDS:\n  \
-           update            download and install the latest release\n  \
+           update            download and install the latest release (--check only reports)\n  \
            doctor            print a report for bug reports (no terminal is opened)\n  \
            panes             inside a pane: list the panes of its tab and their agents\n  \
            send              inside a pane: send a message to the agent in another pane of the tab\n\n\

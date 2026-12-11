@@ -222,6 +222,8 @@ To open NOBLE in its own tab from the Windows Terminal dropdown:
 noble [--config <path>] [--no-boot] [<dir>]   open NOBLE; <dir> opens a shell tab in that folder
 noble update [--check]                        download and install the latest release (--check only reports)
 noble doctor [--config <path>]                print a setup report for bug reports (never opens the terminal)
+noble panes [--json]                          inside a pane: list the panes of its tab and their agents
+noble send <pane> <message>                   inside a pane: send a message to the agent in another pane of the tab
       --paths      print config and data locations
       --version    print version
       -h, --help   print the help
