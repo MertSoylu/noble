@@ -7,6 +7,8 @@ All notable changes to NOBLE are documented here. The format is based on
 ## [Unreleased]
 
 ### Fixed
+- Agent duel compare no longer fails with a git error (exit status 141 on Linux and macOS) when `git status` prints
+  more than 1 MiB, as with a large untracked folder in a worktree: the list is cut at 1 MiB instead.
 - Turning off the Claude Code or Codex status hooks no longer rewrites (reformats, and backs up) their settings file
   when it holds none of NOBLE's hooks; the other agents already left such a file alone.
 - Agent duel compare shows files with non-ASCII names (`café.txt`) by their name: `git status` is now asked for them
