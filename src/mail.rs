@@ -3,7 +3,7 @@
 //! An agent in a pane runs `noble panes` to see the other panes of its tab and `noble send <pane> <message>` to write
 //! to one of them; `<pane>` is a pane number or a side (`left`, `right`, `up`, `down`: the neighbor the focus keys
 //! would move to, `layout::neighbor`). Both run as plain commands inside a pane (an agent's shell tool), without the terminal: the
-//! running NOBLE writes the list of its panes to `<data>/panes/<instance>.json` (`App::sync_peers`, only when it
+//! running NOBLE writes the list of its panes to `<data>/panes/<instance>.json` (`App::share_peers`, only when it
 //! changed), and `send` drops the message into `<data>/mail/<instance>/` as a file of its own. `App::poll_mail`
 //! (`app/mail.rs`) takes the files from its own folder at most once a second, checks the message again against its
 //! live state, and pastes it into the target agent's input followed by Enter.
@@ -284,9 +284,11 @@ pub fn run_cli(argv: &[String]) -> i32 {
     };
     let stdin = || {
         use std::io::Read;
-        let mut text = String::new();
-        let _ = std::io::stdin().take(64 * 1024).read_to_string(&mut text);
-        text
+        // Bytes, not `read_to_string`: the 64 KiB cut can split a character, and input that is not UTF-8 (a Windows
+        // pipe in another code page) must not turn the whole message into nothing.
+        let mut bytes = Vec::new();
+        let _ = std::io::stdin().take(64 * 1024).read_to_end(&mut bytes);
+        String::from_utf8_lossy(&bytes).into_owned()
     };
     match cli(argv, &paths.data, env("NOBLE_INSTANCE"), env("NOBLE_PANE"), stdin, crate::util::unix_now()) {
         Ok(out) => {
