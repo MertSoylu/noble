@@ -126,8 +126,15 @@ pub fn upgrade(path: &Path) -> Result<(), String> {
 /// The base of an older install, quoted the way this build quotes it (an install from before the quoting
 /// fix used double quotes, which expand `$`). A bare `noble` from PATH stays bare.
 fn requote(base: &str) -> String {
-    let raw = base.trim().trim_matches(['"', '\'']);
-    if raw == "noble" { raw.to_string() } else { quote_for_shell(raw) }
+    let base = base.trim();
+    // Undo the quoting first: a single-quoted base (this build's form on Unix) writes a `'` in the path as `'\''`,
+    // which must not be quoted again.
+    let raw = if let Some(inner) = base.strip_prefix('\'').and_then(|b| b.strip_suffix('\'')) {
+        inner.replace(r"'\''", "'")
+    } else {
+        base.trim_matches('"').to_string()
+    };
+    if raw == "noble" { raw } else { quote_for_shell(&raw) }
 }
 
 /// Removes the hooks NOBLE added; also deletes lists left empty. A matcher group that holds NOBLE's hook
@@ -141,6 +148,17 @@ pub fn uninstall(path: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::hooks::{Agent, HOOK_ARGS, is_noble_hook, read_records, run_cli};
+
+    /// An upgrade quotes the base of the existing hooks once: a `'` in the path (`/home/o'brien`), already written
+    /// as `'\''` in this build's form, stays the same path; the older double-quoted form is requoted.
+    #[test]
+    fn requote_keeps_a_quoted_apostrophe() {
+        let program = if cfg!(windows) { r"C:\Users\o'brien\noble.exe" } else { "/home/o'brien/bin/noble" };
+        let base = quote_for_shell(program);
+        assert_eq!(requote(&base), base);
+        assert_eq!(requote(&format!("\"{program}\"")), base);
+        assert_eq!(requote("noble"), "noble");
+    }
 
     fn temp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("noble-claude-hooks-{name}-{}", std::process::id()));
