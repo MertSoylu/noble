@@ -893,14 +893,24 @@ fn identity_and_mode_answers_reach_the_program() {
     cfg.terminal.shell = "sh".into();
     cfg.terminal.shell_args = vec!["-c".into(), format!("{script}sleep 60")];
     app.apply_config(cfg);
+    // The program reads each answer by its byte count, so nothing else may reach its input meanwhile. It sets mode 1004
+    // itself, and a pane that gains the focus after that is told with `CSI I` (`App::sync_focus_reports`, which runs
+    // after the first event that follows `new_tab`): on a slow runner that report landed between two answers and
+    // took the first bytes of the next one's count. With the window known to be in the background no pane has the
+    // focus, so no report is ever sent; the reports have their own tests.
+    app.window_focused = Some(false);
     app.new_tab(std::env::temp_dir(), None, Some("identity".into()));
     let id = app.tabs[0].focus;
     let hex = |s: &str| s.bytes().map(|b| format!("{b:02x}")).collect::<String>();
     let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    let mut last = String::new();
     loop {
         app.pump();
-        let Some(pane) = app.panes.get(&id) else { panic!("the program's pane closed before the answers came back") };
+        let Some(pane) = app.panes.get(&id) else {
+            panic!("the program's pane closed before the answers came back; its last screen:\n{last}")
+        };
         let screen = pane.parser().screen().contents();
+        last.clone_from(&screen);
         if queries.iter().all(|(_, answer)| screen.contains(&hex(answer))) {
             break;
         }
