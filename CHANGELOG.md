@@ -7,6 +7,8 @@ All notable changes to NOBLE are documented here. The format is based on
 ## [Unreleased]
 
 ### Fixed
+- A folder opened for the first time is no longer missing from the recent list when that list is full of often used
+  folders: trimming the list kept the higher scoring old entries and dropped the new one.
 - A quota reset time that a provider sends as `"0"`, a negative number, `"NaN"` or `"inf"` in a string is ignored like
   the same value sent as a number, instead of showing the quota as resetting now (or never).
 - Agent duel compare no longer fails with a git error (exit status 141 on Linux and macOS) when `git status` prints
