@@ -416,6 +416,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Uninstall leaves a file without NOBLE's hooks byte for byte as it is: not reformatted, no backup taken, and
+    /// an empty `hooks` object of the user's kept.
+    #[test]
+    fn uninstall_leaves_a_file_without_nobles_hooks_alone() {
+        let dir = temp("untouched");
+        let file = dir.join("settings.json");
+        for text in [
+            "{\"hooks\":{\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"say done\"}]}]},\"model\":\"x\"}",
+            "{ \"hooks\": {} }",
+        ] {
+            std::fs::write(&file, text).unwrap();
+            uninstall(&file).unwrap();
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+            assert!(!file.with_extension("json.noble-bak").exists(), "no backup for a file that was not written");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Uninstall removes NOBLE's hook from a matcher group and nothing else: a group that also holds the user's
     /// own hook keeps it, and only a group left empty goes.
     #[test]

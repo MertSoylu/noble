@@ -7,6 +7,8 @@ All notable changes to NOBLE are documented here. The format is based on
 ## [Unreleased]
 
 ### Fixed
+- Turning off the Claude Code or Codex status hooks no longer rewrites (reformats, and backs up) their settings file
+  when it holds none of NOBLE's hooks; the other agents already left such a file alone.
 - Sizes and rates just under a unit (System and Home screens) read `1.0M` and `1.0G` instead of `1024K` and `1024M`, and
   one that rounds up to 100 reads `100K` instead of `100.0K`.
 - An OSC 52 clipboard write whose base64 text is cut short by one character (a length of 4n + 1) is ignored instead of
