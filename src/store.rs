@@ -986,12 +986,17 @@ impl UsageHistory {
         format!("{provider}/{window}")
     }
 
-    /// Adds a sample. Samples within a minute are merged (so manual refreshes do not bloat it).
+    /// Adds a sample. Samples within a minute are merged (so manual refreshes do not bloat it). After the clock
+    /// stepped back, the samples dated after `ts` are dropped: otherwise nothing new could be recorded until the
+    /// clock passed them again.
     pub fn record(&mut self, key: &str, ts: i64, used: u8) {
         let list = self.series.entry(key.to_string()).or_default();
         match list.last_mut() {
             Some(last) if ts.abs_diff(last.0) < 60 => *last = (ts, used),
-            Some(last) if ts < last.0 => {}
+            Some(last) if ts < last.0 => {
+                list.retain(|(t, _)| *t < ts);
+                list.push((ts, used));
+            }
             _ => list.push((ts, used)),
         }
         list.retain(|(t, _)| ts.saturating_sub(*t) <= HISTORY_KEEP_SECS);
@@ -1049,6 +1054,20 @@ impl UsageHistory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A clock that stepped back (NTP, a resumed VM) does not stop the quota history: the samples now in the
+    /// future are dropped and new ones are recorded.
+    #[test]
+    fn usage_history_records_after_the_clock_steps_back() {
+        let mut h = UsageHistory::memory();
+        h.record("k", 1_000_000, 10);
+        h.record("k", 1_000_000 - 3600, 20);
+        h.record("k", 1_000_000 - 3600 + 600, 30);
+        assert_eq!(h.series["k"], vec![(1_000_000 - 3600, 20), (1_000_000 - 3600 + 600, 30)]);
+        // A small step back still merges into the last sample.
+        h.record("k", 1_000_000 - 3600 + 570, 31);
+        assert_eq!(h.series["k"].last(), Some(&(1_000_000 - 3600 + 570, 31)));
+    }
 
     /// A symlinked file (dotfiles managers) stays a link and its target gets the text; a private file
     /// stays private. Unix only: creating symlinks on Windows needs developer mode or admin rights, and
