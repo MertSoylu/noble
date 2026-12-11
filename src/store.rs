@@ -571,6 +571,9 @@ fn merge_session(file: &Path, me: &str, tabs: Vec<SavedTab>, leaving: bool) {
 
 /// How long a window waits for another one's session lock before it saves without it (the closing window).
 const LOCK_WAIT: Duration = Duration::from_secs(15);
+
+/// How long a lock name that Windows refuses (a just removed lock, still open somewhere) is tried again.
+const DENIED_RETRY: Duration = Duration::from_secs(2);
 /// A lock whose owner is still running is only taken over once it is this old (the owner hangs).
 const LOCK_STALE_LIVE: Duration = Duration::from_secs(60);
 /// A lock that names no owner (being written right now, or left by an older NOBLE) is taken
@@ -631,6 +634,9 @@ fn acquire_lock(file: &Path, wait: Duration) -> Option<FileLock> {
     let deadline = started + wait;
     // Asking the OS about the owner costs more than trying to create the file: at most 4 times a second.
     let mut next_check = Instant::now();
+    // When the name was first refused (Windows, below). Counted from then, not from `started`: after waiting
+    // seconds for a live owner, the refusal that follows its release must still get its own short retry.
+    let mut denied_since: Option<Instant> = None;
     loop {
         match crate::util::private_file_options().write(true).create_new(true).open(&lock) {
             Ok(mut handle) => {
@@ -660,7 +666,7 @@ fn acquire_lock(file: &Path, wait: Duration) -> Option<FileLock> {
             Err(e)
                 if cfg!(windows)
                     && e.kind() == std::io::ErrorKind::PermissionDenied
-                    && started.elapsed() < Duration::from_secs(2) =>
+                    && denied_since.get_or_insert_with(Instant::now).elapsed() < DENIED_RETRY =>
             {
                 std::thread::sleep(Duration::from_millis(20));
             }
