@@ -9,6 +9,8 @@ All notable changes to NOBLE are documented here. The format is based on
 ### Fixed
 - Agent duel compare no longer fails with a git error (exit status 141 on Linux and macOS) when `git status` prints
   more than 1 MiB, as with a large untracked folder in a worktree: the list is cut at 1 MiB instead.
+- Turning off the Claude Code or Codex status hooks no longer rewrites (reformats, and backs up) their settings file
+  when it holds none of NOBLE's hooks; the other agents already left such a file alone.
 - Agent duel compare shows files with non-ASCII names (`café.txt`) by their name: `git status` is now asked for them
   unescaped like the diff already was, and an escaped name is decoded instead of turning into digits. Such a file is no
   longer missing its line count or its uncommitted mark.
@@ -28,9 +30,12 @@ All notable changes to NOBLE are documented here. The format is based on
 - Regression tests for the two agent message fixes of 1.16.0: standard input that is not UTF-8 is delivered (invalid
   bytes as U+FFFD) instead of as an empty message, and the queued Enter is not sent to the shell when the agent exited
   right after the paste (checked with every installed shell).
+- Unit tests for the focus-mode alert chip placement (`ui::alert_slot`) and Home's port list (`ports_shown`,
+  `ports_text`).
 
 ### Documentation
 - The README's command list names `noble panes` and `noble send`, and `noble --help` says what `update --check` does.
+- CONTRIBUTING's source tree lists every module, the agent, duel, update and terminal ones included.
 
 ## [1.16.1] - 2026-12-11
 
