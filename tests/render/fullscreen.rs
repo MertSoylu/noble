@@ -224,7 +224,15 @@ fn fullscreen_block_child() {
 }
 
 /// The block child's wait for NOBLE: an Enter key. `false` when none comes for a minute (the child then ends).
+///
+/// Unix reads the bytes of stdin itself: crossterm's event reader returns at once for a SIGWINCH (a resize, which this
+/// test sends while the child waits) and drops the readiness of the tty reported in the same wake-up, so an Enter that
+/// arrived with the resize is never read (seen on macOS, where kqueue lists the signal first). Windows has no SIGWINCH
+/// and keeps crossterm's console reader.
 fn wait_enter() -> bool {
+    if cfg!(unix) {
+        return wait_enter_byte();
+    }
     use crossterm::event::{Event, KeyEventKind};
     let started = Instant::now();
     while started.elapsed() < Duration::from_secs(60) {
@@ -238,6 +246,35 @@ fn wait_enter() -> bool {
             return true;
         }
     }
+    false
+}
+
+/// `wait_enter` on Unix: polls stdin and reads one byte at a time straight from the descriptor (the bytes after it stay
+/// in the kernel for the next call), until a carriage return or line feed comes. A signal interrupting `poll` or `read`
+/// only makes the loop go round again.
+#[cfg(unix)]
+fn wait_enter_byte() -> bool {
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(60) {
+        let mut fd = libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 };
+        // SAFETY: one valid `pollfd` that lives through the call.
+        if unsafe { libc::poll(&mut fd, 1, 50) } <= 0 {
+            continue;
+        }
+        let mut byte = 0u8;
+        // SAFETY: reads at most one byte into `byte`.
+        match unsafe { libc::read(0, (&mut byte as *mut u8).cast(), 1) } {
+            1 if byte == b'\r' || byte == b'\n' => return true,
+            1 => {}
+            n if n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted => {}
+            _ => return false,
+        }
+    }
+    false
+}
+
+#[cfg(not(unix))]
+fn wait_enter_byte() -> bool {
     false
 }
 
@@ -515,7 +552,20 @@ fn wheel_is_arrow_keys_on_the_alternate_screen() {
     let (x, y) = (inner.x + 3, inner.y + 2);
     send_mouse(&mut app, K::ScrollUp, x, y, KeyModifiers::NONE);
     send_mouse(&mut app, K::ScrollDown, x, y, KeyModifiers::NONE);
-    run_for(&mut app, Duration::from_millis(600));
+    // Wait for every expected key (a slow child, e.g. ConPTY on CI, may still be reading the last ones), then give
+    // a stray extra key or mouse report a moment to show up.
+    let deadline = Instant::now() + Duration::from_secs(40);
+    loop {
+        let screen = screen_of(&app, id);
+        if screen.matches("KEY Up").count() >= 3 && screen.matches("KEY Down").count() >= 3 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the arrow keys never all arrived:\n{screen}");
+        app.pump();
+        app.tick();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    run_for(&mut app, Duration::from_millis(300));
     let screen = screen_of(&app, id);
     assert_eq!(screen.matches("KEY Up").count(), 3, "{screen}");
     assert_eq!(screen.matches("KEY Down").count(), 3, "{screen}");
