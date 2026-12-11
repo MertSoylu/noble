@@ -1225,6 +1225,8 @@ mod tests {
     /// a pipe that was closed under it. The command differs per platform; both write 3 MB to stdout.
     #[test]
     fn checked_output_over_the_cap_is_cut_not_an_error() {
+        // Serial with the shutdown tests, which close the registry for a moment.
+        let _serial = SPAWN_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         let cmd = if cfg!(windows) {
             let mut cmd = std::process::Command::new("powershell");
             cmd.args(["-NoProfile", "-Command", "[Console]::Out.Write('x' * 3000000)"]);
