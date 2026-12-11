@@ -28,6 +28,11 @@ All notable changes to NOBLE are documented here. The format is based on
   one that rounds up to 100 reads `100K` instead of `100.0K`.
 - An OSC 52 clipboard write whose base64 text is cut short by one character (a length of 4n + 1) is ignored instead of
   putting an invented byte (such as a NUL) on the clipboard.
+- Home no longer drops a repository when another one next to it has the same name in a different case (`App` and `app`)
+  on Linux, where they are two folders; Windows and macOS still treat them as one.
+- A justfile's quiet recipe (`@name:`) is listed among the project's tasks, and a recipe marked `[private]` (alone or in
+  a list such as `[group('x'), private]`, also with other attributes above it) is no longer listed, as just itself
+  hides it.
 - `noble send` and `noble panes` can no longer reach a pane of another NOBLE window that has the same process id (a
   reused id, or another system sharing the home folder, such as a container): pane numbers start at 1 in every window,
   so such a message could land in the wrong pane. Each window now has a random token (`NOBLE_WINDOW` in its panes)
