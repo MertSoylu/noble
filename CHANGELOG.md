@@ -7,6 +7,8 @@ All notable changes to NOBLE are documented here. The format is based on
 ## [Unreleased]
 
 ### Fixed
+- An OSC 52 clipboard write whose base64 text is cut short by one character (a length of 4n + 1) is ignored instead of
+  putting an invented byte (such as a NUL) on the clipboard.
 - `noble send` and `noble panes` can no longer reach a pane of another NOBLE window that has the same process id (a
   reused id, or another system sharing the home folder, such as a container): pane numbers start at 1 in every window,
   so such a message could land in the wrong pane. Each window now has a random token (`NOBLE_WINDOW` in its panes)

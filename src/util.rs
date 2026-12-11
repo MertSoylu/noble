@@ -557,6 +557,11 @@ pub fn base64_decode(input: &[u8]) -> Option<Vec<u8>> {
         })
     }
     let clean: Vec<u8> = input.iter().copied().filter(|c| *c != b'=' && !c.is_ascii_whitespace()).collect();
+    // One character left over holds 6 bits, less than a byte: the input was cut or is not base64. Decoding it would
+    // invent a byte (a NUL for `A`), so the request is refused instead.
+    if clean.len() % 4 == 1 {
+        return None;
+    }
     let mut out = Vec::with_capacity(clean.len() * 3 / 4);
     for chunk in clean.chunks(4) {
         let mut acc = 0u32;
@@ -868,5 +873,14 @@ mod tests {
     fn base64() {
         assert_eq!(base64_decode(b"aGVsbG8=").unwrap(), b"hello");
         assert_eq!(base64_decode(b"aGk=").unwrap(), b"hi");
+        // Unpadded input and line breaks are taken (some programs send them).
+        assert_eq!(base64_decode(b"aGk").unwrap(), b"hi");
+        assert_eq!(base64_decode(b"aGVs\nbG8=").unwrap(), b"hello");
+        assert_eq!(base64_decode(b"").unwrap(), b"");
+        // One character left over is not a byte: cut or broken input is refused, not decoded into an invented byte.
+        assert_eq!(base64_decode(b"A"), None);
+        assert_eq!(base64_decode(b"QUJDR"), None);
+        assert_eq!(base64_decode(b"QUJDRA=="), Some(b"ABCD".to_vec()));
+        assert_eq!(base64_decode(b"aG!k"), None);
     }
 }
