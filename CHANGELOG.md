@@ -7,6 +7,9 @@ All notable changes to NOBLE are documented here. The format is based on
 ## [Unreleased]
 
 ### Fixed
+- Ctrl+click on a link written in Markdown emphasis (`**https://x.dev/a**`, `~~url~~`, `*url*`) opens the address
+  without the trailing `*` or `~`, and a path written `.//a.rs` opens `a.rs` in the pane's folder instead of failing
+  as the root folder's `/a.rs`.
 - A quota reset time that a provider sends as `"0"`, a negative number, `"NaN"` or `"inf"` in a string is ignored like
   the same value sent as a number, instead of showing the quota as resetting now (or never).
 - Agent duel compare no longer fails with a git error (exit status 141 on Linux and macOS) when `git status` prints

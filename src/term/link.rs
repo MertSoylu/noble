@@ -67,7 +67,10 @@ pub fn token_at(line: &str, col: u16) -> Option<(String, u16, u16)> {
         let t = text(start, end);
         let last = cells[end - 1].ch;
         let unbalanced = |open: char, close: char| last == close && t.matches(open).count() < t.matches(close).count();
-        if matches!(last, '.' | ',' | ';' | ':' | '!' | '?' | '(' | '[') || unbalanced('(', ')') || unbalanced('[', ']')
+        // `*` and `~` close Markdown emphasis and strikethrough (`**url**`, `~~url~~`); `_` stays (legal in URLs).
+        if matches!(last, '.' | ',' | ';' | ':' | '!' | '?' | '(' | '[' | '*' | '~')
+            || unbalanced('(', ')')
+            || unbalanced('[', ']')
         {
             end -= 1;
         } else {
@@ -128,6 +131,9 @@ pub fn classify(token: &str, cwd: &Path) -> Option<Link> {
     if crate::term::osc::is_network_path(rest) {
         return None;
     }
+    // `.//a.rs` is `a.rs` in the folder, not the rooted `/a.rs` (a join would replace the base). Only after the
+    // network check above, which looked at the text with its separators still in place.
+    let rest = if path_part.starts_with('.') { rest.trim_start_matches(['/', '\\']) } else { rest };
     // A pane opened in a network folder keeps it as its folder (`Pane::cwd`): a relative name joined onto it would
     // be looked at on the share. Only an absolute name, which replaces the base, is checked then.
     if crate::term::osc::is_network_path(&base.to_string_lossy()) && !Path::new(rest).is_absolute() {
@@ -679,6 +685,32 @@ mod tests {
         assert_eq!(got(&["zed"]), Some(("/bin/zed".into(), args(&[t]))));
         // No editor: the caller falls back to the system's default app.
         assert_eq!(got(&[]), None);
+    }
+
+    #[test]
+    fn markdown_emphasis_is_not_part_of_a_url() {
+        let at = |line: &str, col| token_at(line, col).map(|t| t.0);
+        assert_eq!(at("see **https://x.dev/a** ok", 10).as_deref(), Some("https://x.dev/a"));
+        assert_eq!(at("see ~~https://x.dev/a~~ ok", 10).as_deref(), Some("https://x.dev/a"));
+        assert_eq!(at("see *https://x.dev/a* ok", 10).as_deref(), Some("https://x.dev/a"));
+        assert_eq!(at("see https://x.dev/a_b_ ok", 10).as_deref(), Some("https://x.dev/a_b_"));
+    }
+
+    #[test]
+    fn dot_slash_with_extra_separators_stays_in_the_folder() {
+        let dir = std::env::temp_dir().join(format!("noble-link-dots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.rs"), "fn a() {}\n").unwrap();
+        let want = Some(Link::File { path: dir.join("a.rs"), line: Some(3), col: None });
+        assert_eq!(classify(".//a.rs:3", &dir), want);
+        // Three slashes leave `//a.rs` after the prefix: a network path, refused as before.
+        assert_eq!(classify(".///a.rs:3", &dir), None);
+        assert_eq!(classify(".//server/share", &dir), None);
+        // A plain absolute path stays absolute.
+        let abs = dir.join("a.rs").to_string_lossy().into_owned();
+        assert_eq!(classify(&abs, &dir), Some(Link::File { path: dir.join("a.rs"), line: None, col: None }));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
