@@ -104,7 +104,7 @@ pub const BASH_LOGIN: &str = concat!(
 pub const ZSHENV: &str = r#"# NOBLE shell integration for zsh (generated; changes are overwritten).
 __noble_zdotdir=$ZDOTDIR
 ZDOTDIR=${NOBLE_USER_ZDOTDIR:-$HOME}
-[[ -f $ZDOTDIR/.zshenv ]] && builtin source $ZDOTDIR/.zshenv
+[[ -f $ZDOTDIR/.zshenv ]] && builtin source "$ZDOTDIR/.zshenv"
 # The user's .zshenv may move ZDOTDIR itself.
 export NOBLE_USER_ZDOTDIR=$ZDOTDIR
 ZDOTDIR=$__noble_zdotdir
@@ -112,7 +112,7 @@ ZDOTDIR=$__noble_zdotdir
 
 pub const ZPROFILE: &str = r#"# NOBLE shell integration for zsh (generated; changes are overwritten).
 ZDOTDIR=$NOBLE_USER_ZDOTDIR
-[[ -f $ZDOTDIR/.zprofile ]] && builtin source $ZDOTDIR/.zprofile
+[[ -f $ZDOTDIR/.zprofile ]] && builtin source "$ZDOTDIR/.zprofile"
 ZDOTDIR=$__noble_zdotdir
 "#;
 
@@ -121,7 +121,7 @@ ZDOTDIR=$__noble_zdotdir
 /// the user's own `.zlogin` directly.
 pub const ZLOGIN: &str = r#"# NOBLE shell integration for zsh (generated; changes are overwritten).
 ZDOTDIR=$NOBLE_USER_ZDOTDIR
-[[ -f $ZDOTDIR/.zlogin ]] && builtin source $ZDOTDIR/.zlogin
+[[ -f $ZDOTDIR/.zlogin ]] && builtin source "$ZDOTDIR/.zlogin"
 ZDOTDIR=$__noble_zdotdir
 "#;
 
@@ -131,8 +131,9 @@ pub const ZSHRC: &str = r#"# NOBLE shell integration for zsh (generated; changes
 ZDOTDIR=$NOBLE_USER_ZDOTDIR
 # macOS /etc/zshrc sets HISTFILE=${ZDOTDIR:-$HOME}/.zsh_history while ZDOTDIR is still
 # NOBLE's directory; the history belongs in the user's own file. (Linux has no such line.)
-[[ $HISTFILE == $__noble_zdotdir/.zsh_history ]] && HISTFILE=$ZDOTDIR/.zsh_history
-[[ -f $ZDOTDIR/.zshrc ]] && builtin source $ZDOTDIR/.zshrc
+# Paths are quoted: a `[` or `*` in a folder name is no pattern under GLOB_SUBST.
+[[ $HISTFILE == "$__noble_zdotdir/.zsh_history" ]] && HISTFILE=$ZDOTDIR/.zsh_history
+[[ -f $ZDOTDIR/.zshrc ]] && builtin source "$ZDOTDIR/.zshrc"
 unset __noble_zdotdir
 # Git Bash (MSYS) and Cygwin: mount points such as `/tmp` or `/usr` are turned into Windows
 # paths (the same rules as the bash hook; `/c/...` is converted by NOBLE).
@@ -279,6 +280,33 @@ pub fn install(dir: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The `.zshrc` moves a history file named after NOBLE's folder to the user's folder, and sources the user's own
+    /// `.zshrc`, also when the folder names hold pattern characters and the user's zsh has GLOB_SUBST on. Needs zsh: returns early where it is not
+    /// installed (Windows without Git Bash's zsh, most CI images); the line is the same on every platform.
+    #[test]
+    fn zshrc_history_check_is_no_pattern() {
+        let Some(zsh) = crate::util::which("zsh") else { return };
+        let dir = std::env::temp_dir().join(format!("noble-zsh-[h]*-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (noble, user) = (dir.join("noble"), dir.join("user"));
+        std::fs::create_dir_all(&noble).unwrap();
+        std::fs::create_dir_all(&user).unwrap();
+        std::fs::write(noble.join(".zshrc"), ZSHRC).unwrap();
+        std::fs::write(user.join(".zshrc"), "print -r -- user-zshrc\n").unwrap();
+        let script = "setopt globsubst; HISTFILE=$__noble_zdotdir/.zsh_history; \
+                      builtin source \"$__noble_zdotdir/.zshrc\"; print -r -- \"$HISTFILE\"";
+        let out = std::process::Command::new(zsh)
+            .args(["-f", "-c", script])
+            .env("__noble_zdotdir", &noble)
+            .env("NOBLE_USER_ZDOTDIR", &user)
+            .output()
+            .unwrap();
+        let shown = String::from_utf8_lossy(&out.stdout);
+        let want = format!("user-zshrc\n{}", user.join(".zsh_history").display());
+        assert_eq!(shown.trim(), want, "{out:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn system_zdotdir_that_replaces_noble_is_detected() {
