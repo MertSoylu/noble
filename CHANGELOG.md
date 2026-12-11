@@ -15,6 +15,11 @@ All notable changes to NOBLE are documented here. The format is based on
 - `noble send` refuses a message longer than 4000 characters (or standard input over 64 KiB) with an error instead of
   silently cutting it, and the window deletes a message file over 64 KiB unread instead of reading it whole.
 
+### Tests
+- Regression tests for the two agent message fixes of 1.16.0: standard input that is not UTF-8 is delivered (invalid
+  bytes as U+FFFD) instead of as an empty message, and the queued Enter is not sent to the shell when the agent exited
+  right after the paste (checked with every installed shell).
+
 ## [1.16.1] - 2026-12-11
 
 ### Added

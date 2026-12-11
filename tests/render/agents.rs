@@ -983,8 +983,12 @@ fn check_agent_messages(shell: &str) {
     let folder = app.paths.data.clone();
     let send = |from: u64, to: u64, text: &str| {
         let argv = vec!["send".to_string(), to.to_string(), text.to_string()];
-        let (instance, pane) = (Some(me.to_string()), Some(from.to_string()));
-        noble::mail::cli(&argv, &folder, instance, pane, String::new, noble::util::unix_now())
+        let ids = noble::mail::PaneIds {
+            instance: Some(me.to_string()),
+            window: Some(noble::mail::window_token().to_string()),
+            pane: Some(from.to_string()),
+        };
+        noble::mail::cli(&argv, &folder, ids, || Ok(String::new()), noble::util::unix_now())
     };
     // `send` refuses a pane without an agent before anything is queued.
     assert!(send(a, plain, "hello").unwrap_err().contains("runs no agent"), "{shell}");
@@ -1037,4 +1041,107 @@ fn check_agent_messages(shell: &str) {
     assert!(send(a, b, "x").unwrap_err().contains("pane_messages"), "{shell}");
     app.run(Action::CloseTab);
     app.on_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+}
+
+/// The Enter that submits a delivered message is not sent when the agent exited in the moment after the paste: it
+/// would run whatever is on the shell's input line (`App::send_due_enters`). Every installed shell is checked.
+#[test]
+fn queued_enter_is_dropped_when_the_agent_exited() {
+    let mut checked = vec!["default"];
+    check_enter_after_agent_exit("");
+    if cfg!(windows) {
+        check_enter_after_agent_exit("cmd.exe");
+        checked.push("cmd.exe");
+    } else {
+        for shell in ["bash", "zsh", "fish", "pwsh"] {
+            if let Some(path) = noble::util::which(shell) {
+                check_enter_after_agent_exit(&path.display().to_string());
+                checked.push(shell);
+            }
+        }
+    }
+    assert_checked(&checked, "queued_enter_is_dropped_when_the_agent_exited");
+}
+
+fn check_enter_after_agent_exit(shell: &str) {
+    let tag = std::path::Path::new(shell)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "default".into());
+    let data = TempDir::new(&format!("noble-agent-mail-exit-{tag}"));
+    let mut app = demo_app(160, 45);
+    if !shell.is_empty() {
+        let mut cfg = app.cfg.clone();
+        cfg.terminal.shell = shell.into();
+        app.apply_config(cfg);
+    }
+    app.paths.data = data.path().to_path_buf();
+    let me = std::process::id();
+    let codex = fake_agent(&app.shell, "codex");
+    let claude = fake_agent(&app.shell, "Claude Code");
+    app.new_tab(std::env::temp_dir(), Some(&codex), Some("duo".into()));
+    let a = app.tabs[0].focus;
+    app.run(Action::SplitRight);
+    let b = app.tabs[0].focus;
+    wait_idle(&mut app, b);
+    app.panes[&b].write(format!("{claude}\r").as_bytes());
+    pump_until(&mut app, &format!("{shell}: agent titles"), |app| {
+        app.panes[&a].label().contains("codex") && app.panes[&b].label().contains("Claude Code")
+    });
+    for id in [a, b] {
+        app.panes[&id].parser().process(b"\x1b[?2004h");
+    }
+    app.share_peers();
+    let ids = noble::mail::PaneIds {
+        instance: Some(me.to_string()),
+        window: Some(noble::mail::window_token().to_string()),
+        pane: Some(a.to_string()),
+    };
+    let argv = vec!["send".to_string(), b.to_string(), "please review the parser".to_string()];
+    noble::mail::cli(&argv, &app.paths.data.clone(), ids, || Ok(String::new()), noble::util::unix_now()).unwrap();
+    // The message is pasted and its Enter queued; nothing below calls `tick`, so the Enter stays queued however
+    // long the shell takes (only `tick` sends due Enters).
+    app.toasts.clear();
+    app.poll_mail();
+    let toasts = toast_texts(&app);
+    assert!(toasts.iter().any(|t| t.contains("please review the parser")), "{shell}: {toasts:?}");
+
+    // The agent ends right after the paste: a line (Enter) is all the fake agent waits for. Its shell prompts again.
+    app.panes[&b].write(b"\r");
+    pump_until(&mut app, &format!("{shell}: the agent ended"), |app| {
+        app.panes[&b].prompted && app.agent_state(b).is_none()
+    });
+    wait_idle(&mut app, b);
+    // A command waits on the input line, not run. Whatever the paste left there goes first (Ctrl+U, Escape in
+    // PowerShell and cmd.exe). Bracketed paste stays on, so the agent check is the only guard left.
+    let label = app.shell.label().to_lowercase();
+    let clear: &[u8] = if matches!(label.as_str(), "cmd" | "pwsh" | "powershell") { b"\x1b" } else { b"\x15" };
+    app.panes[&b].write(clear);
+    app.panes[&b].write(b"echo LEAK42");
+    app.panes[&b].parser().process(b"\x1b[?2004h");
+    run_for_pumping(&mut app, Duration::from_millis(1000));
+    let typed = app.panes[&b].parser().screen().contents();
+    assert!(typed.contains("echo LEAK42"), "{shell}: the command was not typed:\n{typed}");
+    assert!(app.agent_state(b).is_none(), "{shell}: the agent is back");
+
+    // The Enter is due now. It must not run the command (the output is a line of its own; the typed one has the
+    // prompt and `echo` in front).
+    app.tick();
+    run_for_pumping(&mut app, Duration::from_millis(1500));
+    let screen = app.panes[&b].parser().screen().contents();
+    assert!(
+        !screen.lines().any(|l| l.trim() == "LEAK42"),
+        "{shell}: the queued Enter ran the command of an exited agent's shell:\n{screen}"
+    );
+    app.run(Action::CloseTab);
+    app.on_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+}
+
+/// Pumps the app's events (no `tick`) for `for_how_long`.
+fn run_for_pumping(app: &mut noble::app::App, for_how_long: Duration) {
+    let end = std::time::Instant::now() + for_how_long;
+    while std::time::Instant::now() < end {
+        app.pump();
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
