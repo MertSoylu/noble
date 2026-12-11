@@ -1112,11 +1112,13 @@ fn check_enter_after_agent_exit(shell: &str) {
         app.panes[&b].prompted && app.agent_state(b).is_none()
     });
     wait_idle(&mut app, b);
-    // A command waits on the input line, not run. Whatever the paste left there goes first (Ctrl+U, Escape in
-    // PowerShell and cmd.exe). Bracketed paste stays on, so the agent check is the only guard left.
-    let label = app.shell.label().to_lowercase();
-    let clear: &[u8] = if matches!(label.as_str(), "cmd" | "pwsh" | "powershell") { b"\x1b" } else { b"\x15" };
+    // A command waits on the input line, not run. Whatever the paste left there goes first: Ctrl+U, or Escape on
+    // Windows (cmd.exe, and PSReadLine's Windows mode). PowerShell on Linux and macOS uses PSReadLine's Emacs mode,
+    // where Escape is a Meta prefix that would swallow the next key. The command is typed after a pause, so the
+    // clearing key is read on its own. Bracketed paste stays on, so the agent check is the only guard left.
+    let clear: &[u8] = if cfg!(windows) { b"\x1b" } else { b"\x15" };
     app.panes[&b].write(clear);
+    run_for_pumping(&mut app, Duration::from_millis(300));
     app.panes[&b].write(b"echo LEAK42");
     app.panes[&b].parser().process(b"\x1b[?2004h");
     run_for_pumping(&mut app, Duration::from_millis(1000));
