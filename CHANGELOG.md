@@ -7,6 +7,8 @@ All notable changes to NOBLE are documented here. The format is based on
 ## [Unreleased]
 
 ### Fixed
+- A folder opened for the first time is no longer missing from the recent list when that list is full of often used
+  folders: trimming the list kept the higher scoring old entries and dropped the new one.
 - The quota history behind Home's graph and pace forecast keeps recording after the system clock stepped back (a time
   sync, a resumed virtual machine); it used to stop until the clock passed the newest sample again.
 - A quota reset time that a provider sends as `"0"`, a negative number, `"NaN"` or `"inf"` in a string is ignored like
@@ -37,6 +39,8 @@ All notable changes to NOBLE are documented here. The format is based on
 - Unit tests for the focus-mode alert chip placement (`ui::alert_slot`) and Home's port list (`ports_shown`,
   `ports_text`).
 - A render test whose shell cannot start reports the reason instead of failing on an `unwrap`.
+- The fuzz tests also cover the listening-port tables (`/proc/net/tcp`, `lsof`), git's `--numstat` and `--porcelain`
+  output with quoted names, `gh pr view` and `claude agents` replies, and the agents' resume session ids.
 
 ### Documentation
 - The README's command list names `noble panes` and `noble send`, and `noble --help` says what `update --check` does.

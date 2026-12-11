@@ -412,9 +412,11 @@ impl Recent {
                 }
             };
             let trusted = entries[idx].path.clone();
-            // Drop the lowest scoring entries.
+            // Drop the lowest scoring entries, never the one just opened: a new folder scores lowest of all.
             if entries.len() > 60 {
-                entries.sort_by(|a, b| b.score(t).total_cmp(&a.score(t)));
+                entries.sort_by(|a, b| {
+                    (b.path == trusted).cmp(&(a.path == trusted)).then(b.score(t).total_cmp(&a.score(t)))
+                });
                 entries.truncate(50);
             }
             trusted
@@ -1233,6 +1235,21 @@ mod tests {
         assert_eq!(again.entries.len(), 1);
         assert_eq!(again.top(5).len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A full list of often used folders does not push out the folder just opened, although it scores lowest.
+    #[test]
+    fn recent_keeps_the_folder_just_opened_when_full() {
+        let mut r = Recent::memory();
+        let t = now();
+        for i in 0..60 {
+            r.entries.push(RecentEntry { path: format!("/p{i}"), count: 5, last: t });
+        }
+        let dir = std::env::temp_dir();
+        r.record(&dir);
+        assert_eq!(r.entries.len(), 50);
+        assert!(r.entries.iter().any(|e| e.path == Recent::key(&dir)), "the new folder was dropped");
+        assert!(r.top(60).iter().any(|e| e.path == Recent::key(&dir)), "the new folder is not listed");
     }
 
     /// Recent entries and pins compare paths like the file system does (`util::same_path`): a trailing
