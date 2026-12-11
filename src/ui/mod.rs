@@ -1125,3 +1125,71 @@ fn toasts(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit)>) 
         y -= 1;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::alert_slot;
+    use crate::app::Hit;
+    use ratatui::layout::Rect;
+
+    fn target(x: u16, y: u16, w: u16) -> (Rect, Hit) {
+        (Rect::new(x, y, w, 1), Hit::FocusAlert(0))
+    }
+
+    /// With nothing in the way the chip sits one cell short of the right edge.
+    #[test]
+    fn alert_slot_is_the_rightmost_place_on_a_free_row() {
+        assert_eq!(alert_slot(&[], Rect::new(0, 0, 20, 1), 0, 4), Some(15));
+        assert_eq!(alert_slot(&[], Rect::new(5, 0, 10, 1), 0, 4), Some(10));
+    }
+
+    /// A target blocks its cells and the one beside it on each side; the chip moves left of it.
+    #[test]
+    fn alert_slot_moves_left_of_a_blocked_range() {
+        let area = Rect::new(0, 0, 20, 1);
+        // Blocked 9..14: the rightmost spot is free as is.
+        assert_eq!(alert_slot(&[target(10, 0, 3)], area, 0, 4), Some(15));
+        // Blocked 13..18: the chip ends at 13 (x 9).
+        assert_eq!(alert_slot(&[target(14, 0, 3)], area, 0, 4), Some(9));
+        // Blocked 11..19: the chip ends at 11 (x 7).
+        assert_eq!(alert_slot(&[target(12, 0, 6)], area, 0, 4), Some(7));
+    }
+
+    /// Pane titles, other rows and empty rectangles block nothing.
+    #[test]
+    fn alert_slot_ignores_titles_other_rows_and_empty_hits() {
+        let area = Rect::new(0, 0, 20, 1);
+        let hits = [(Rect::new(10, 0, 9, 1), Hit::PaneTitle(1)), target(12, 1, 6), target(12, 0, 0)];
+        assert_eq!(alert_slot(&hits, area, 0, 4), Some(15));
+    }
+
+    /// A target at column 0 blocks columns 0 and 1 and does not underflow.
+    #[test]
+    fn alert_slot_handles_a_target_at_column_zero() {
+        assert_eq!(alert_slot(&[target(0, 0, 1)], Rect::new(0, 0, 20, 1), 0, 4), Some(15));
+        // Only x 0 and 1 are possible in a 6-wide area, and both are blocked by 0..4.
+        assert_eq!(alert_slot(&[target(0, 0, 3)], Rect::new(0, 0, 6, 1), 0, 4), None);
+    }
+
+    /// Touching and overlapping ranges leave no gap between them; the chip goes to the first free place.
+    #[test]
+    fn alert_slot_merges_touching_and_overlapping_ranges() {
+        let area = Rect::new(0, 0, 20, 1);
+        // 4..9 and 7..12 overlap, 13..17 follows: only x 0 is clear.
+        let overlap = [target(5, 0, 3), target(8, 0, 3), target(14, 0, 2)];
+        assert_eq!(alert_slot(&overlap, area, 0, 4), Some(0));
+        // 1..6 and 6..10 touch, 13..18 blocks the right: no place at all.
+        let touching = [target(2, 0, 3), target(7, 0, 2), target(14, 0, 3)];
+        assert_eq!(alert_slot(&touching, area, 0, 4), None);
+    }
+
+    /// No place when the row is fully blocked or the area is too narrow for the chip.
+    #[test]
+    fn alert_slot_is_none_when_blocked_or_too_narrow() {
+        assert_eq!(alert_slot(&[target(0, 0, 20)], Rect::new(0, 0, 20, 1), 0, 4), None);
+        // The corner cell stays free, so a 4-wide chip needs 5 columns.
+        assert_eq!(alert_slot(&[], Rect::new(0, 0, 4, 1), 0, 4), None);
+        assert_eq!(alert_slot(&[], Rect::new(0, 0, 5, 1), 0, 4), Some(0));
+        assert_eq!(alert_slot(&[], Rect::new(0, 0, 0, 1), 0, 4), None);
+    }
+}

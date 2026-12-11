@@ -1345,7 +1345,7 @@ fn system_panel(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, H
 
 #[cfg(test)]
 mod tests {
-    use super::cpu_ceiling;
+    use super::{cpu_ceiling, ports_shown, ports_text};
 
     /// The CPU graph scales to its highest sample: the smallest of 25, 50 and 100 percent that holds it.
     #[test]
@@ -1359,5 +1359,38 @@ mod tests {
         assert_eq!(cpu_ceiling(50.5), 100);
         assert_eq!(cpu_ceiling(90.0), 100);
         assert_eq!(cpu_ceiling(100.0), 100);
+    }
+
+    /// The port list names the shown ports and counts the rest as `+N`.
+    #[test]
+    fn ports_text_lists_shown_ports_and_counts_the_rest() {
+        let ports = [3000, 5173];
+        assert_eq!(ports_text(&ports, 2), "⇄ :3000 :5173");
+        assert_eq!(ports_text(&ports, 1), "⇄ :3000 +1");
+        assert_eq!(ports_text(&ports, 0), "⇄ +2");
+        assert_eq!(ports_text(&[], 0), "⇄");
+    }
+
+    /// The most ports that fit are shown; too little room for even the mark and `+N` gives `None`.
+    #[test]
+    fn ports_shown_takes_the_most_that_fit() {
+        let ports = [3000, 5173];
+        assert_eq!(ports_shown(&ports, 80), Some(2));
+        assert_eq!(ports_shown(&ports, 13), Some(2));
+        assert_eq!(ports_shown(&ports, 12), Some(1));
+        assert_eq!(ports_shown(&ports, 11), Some(1));
+        assert_eq!(ports_shown(&ports, 10), Some(1));
+        assert_eq!(ports_shown(&ports, 9), Some(0));
+        assert_eq!(ports_shown(&ports, 4), Some(0));
+        assert_eq!(ports_shown(&ports, 3), None);
+        assert_eq!(ports_shown(&ports, 0), None);
+    }
+
+    /// With no ports only the mark is needed.
+    #[test]
+    fn ports_shown_for_an_empty_list_needs_only_the_mark() {
+        assert_eq!(ports_shown(&[], 1), Some(0));
+        assert_eq!(ports_shown(&[], 40), Some(0));
+        assert_eq!(ports_shown(&[], 0), None);
     }
 }
