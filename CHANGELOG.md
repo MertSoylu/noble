@@ -34,6 +34,8 @@ All notable changes to NOBLE are documented here. The format is based on
   such as `caf\303\251.txt`.
 - Sizes and rates just under a unit (System and Home screens) read `1.0M` and `1.0G` instead of `1024K` and `1024M`, and
   one that rounds up to 100 reads `100K` instead of `100.0K`.
+- Claude Code hooks installed from a path with an apostrophe (`/home/o'brien`) keep working when an upgrade adds
+  newly added events: the added hooks named a wrong path, as the quoted path was quoted a second time.
 - An OSC 52 clipboard write whose base64 text is cut short by one character (a length of 4n + 1) is ignored instead of
   putting an invented byte (such as a NUL) on the clipboard.
 - Home no longer drops a repository when another one next to it has the same name in a different case (`App` and `app`)
