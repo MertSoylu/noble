@@ -6,6 +6,8 @@ All notable changes to NOBLE are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.16.1] - 2026-12-11
+
 ### Added
 - Agents know about the other agents of their tab without being introduced: with the agent status hooks on, their
   hook hands them a short note (their pane number, the other agents, on which side each sits, and `noble panes` /
@@ -13,6 +15,10 @@ All notable changes to NOBLE are documented here. The format is based on
   the other agents change, and hear once when they are alone again or messages are turned off; Cursor gets it at the
   start of a session and after a tool call, OpenCode 1.x with every request. Outside NOBLE, alone in a tab, or in an
   agent duel, nothing is added.
+
+### Changed
+- NOBLE's own SHA-256 (the `noble update` checksum) uses aws-lc-rs, which rustls already brings in; `ring` is no
+  longer a dependency.
 
 ## [1.16.0] - 2026-12-11
 
@@ -1074,7 +1080,8 @@ First public release.
 - `install.cmd` installs the working tree as `noble-dev`, next to a stable `noble`.
 - `cargo run --example screenshots` regenerates the README images.
 
-[Unreleased]: https://github.com/MertSoylu/noble/compare/v1.16.0...HEAD
+[Unreleased]: https://github.com/MertSoylu/noble/compare/v1.16.1...HEAD
+[1.16.1]: https://github.com/MertSoylu/noble/compare/v1.16.0...v1.16.1
 [1.16.0]: https://github.com/MertSoylu/noble/compare/v1.15.0...v1.16.0
 [1.15.0]: https://github.com/MertSoylu/noble/compare/v1.14.2...v1.15.0
 [1.14.2]: https://github.com/MertSoylu/noble/compare/v1.14.1...v1.14.2
