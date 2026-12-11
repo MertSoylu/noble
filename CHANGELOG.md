@@ -53,6 +53,8 @@ All notable changes to NOBLE are documented here. The format is based on
 - A render test whose shell cannot start reports the reason instead of failing on an `unwrap`.
 - The fuzz tests also cover the listening-port tables (`/proc/net/tcp`, `lsof`), git's `--numstat` and `--porcelain`
   output with quoted names, `gh pr view` and `claude agents` replies, and the agents' resume session ids.
+- The render test for a queued Enter after the agent exited repeats the Enter that ends its fake agent, as the other
+  agent tests do: one sent before cmd.exe's `pause` reads input could be lost on Windows CI.
 
 ### Documentation
 - The README's command list names `noble panes` and `noble send`, and `noble --help` says what `update --check` does.
