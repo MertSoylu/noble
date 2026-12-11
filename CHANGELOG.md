@@ -32,6 +32,8 @@ All notable changes to NOBLE are documented here. The format is based on
   right after the paste (checked with every installed shell).
 - Unit tests for the focus-mode alert chip placement (`ui::alert_slot`) and Home's port list (`ports_shown`,
   `ports_text`).
+- The fuzz tests also cover the listening-port tables (`/proc/net/tcp`, `lsof`), git's `--numstat` and `--porcelain`
+  output with quoted names, `gh pr view` and `claude agents` replies, and the agents' resume session ids.
 
 ### Documentation
 - The README's command list names `noble panes` and `noble send`, and `noble --help` says what `update --check` does.
