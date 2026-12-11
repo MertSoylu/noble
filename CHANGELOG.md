@@ -7,6 +7,8 @@ All notable changes to NOBLE are documented here. The format is based on
 ## [Unreleased]
 
 ### Fixed
+- A quota reset time that a provider sends as `"0"`, a negative number, `"NaN"` or `"inf"` in a string is ignored like
+  the same value sent as a number, instead of showing the quota as resetting now (or never).
 - Agent duel compare no longer fails with a git error (exit status 141 on Linux and macOS) when `git status` prints
   more than 1 MiB, as with a large untracked folder in a worktree: the list is cut at 1 MiB instead.
 - Turning off the Claude Code or Codex status hooks no longer rewrites (reformats, and backs up) their settings file
@@ -32,6 +34,7 @@ All notable changes to NOBLE are documented here. The format is based on
   right after the paste (checked with every installed shell).
 - Unit tests for the focus-mode alert chip placement (`ui::alert_slot`) and Home's port list (`ports_shown`,
   `ports_text`).
+- A render test whose shell cannot start reports the reason instead of failing on an `unwrap`.
 - The fuzz tests also cover the listening-port tables (`/proc/net/tcp`, `lsof`), git's `--numstat` and `--porcelain`
   output with quoted names, `gh pr view` and `claude agents` replies, and the agents' resume session ids.
 
