@@ -247,8 +247,8 @@ pub fn scan(roots: &[PathBuf], max_depth: usize, exclude: &[String], limit: usiz
         if visited > 20_000 || out.len() >= limit {
             break;
         }
-        let key = dir.to_string_lossy().to_lowercase();
-        if !seen.insert(key) {
+        // Case-insensitive file systems only (Windows, macOS); on Linux `App` and `app` are two folders.
+        if !seen.insert(crate::util::path_key(&dir)) {
             continue;
         }
         if let Some(gd) = git_dir(&dir) {
@@ -432,22 +432,31 @@ pub fn makefile_targets(text: &str) -> Vec<String> {
     out
 }
 
-/// The recipes of a justfile: column-0 lines `name [params]:` (private `_` recipes and the
-/// `set`/`alias`/`export` settings are skipped).
+/// The recipes of a justfile: column-0 lines `name [params]:` (private recipes, `_name` or marked `[private]`, and
+/// the `set`/`alias`/`export` settings are skipped; a quiet recipe `@name:` is listed as `name`).
 pub fn just_recipes(text: &str) -> Vec<String> {
     const KEYWORDS: [&str; 6] = ["set", "alias", "export", "import", "mod", "unexport"];
     let mut out: Vec<String> = Vec::new();
+    // A `[private]` attribute applies to the next recipe; attributes may stack on several lines.
+    let mut private = false;
     for line in text.lines() {
         if line.starts_with(|c: char| c.is_whitespace() || c == '#') {
             continue;
         }
+        if let Some(attrs) = line.trim_end().strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            private |= attrs.split(',').any(|a| a.trim() == "private");
+            continue;
+        }
+        let was_private = std::mem::take(&mut private);
         let Some((head, rest)) = line.split_once(':') else { continue };
         if rest.starts_with('=') {
             continue;
         }
         let Some(name) = head.split_whitespace().next() else { continue };
+        // `@name:` is just's quiet recipe (its commands are not echoed); the name is what follows the `@`.
+        let name = name.strip_prefix('@').unwrap_or(name);
         let plain = name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
-        if name.starts_with('_') || KEYWORDS.contains(&name) || !plain {
+        if was_private || name.starts_with('_') || KEYWORDS.contains(&name) || !plain || name.is_empty() {
             continue;
         }
         if !out.iter().any(|n| n == name) {
@@ -1015,8 +1024,39 @@ mod tests {
     #[test]
     fn justfile_public_recipes_only() {
         let text = "set shell := [\"bash\"]\nalias t := test\n# comment\nbuild:\n    cargo build\n\
-                    test-all target=\"x\": build\n    echo\n_helper:\n    echo\n[private]\nfmt:\n";
-        assert_eq!(just_recipes(text), ["build", "test-all", "fmt"]);
+                    test-all target=\"x\": build\n    echo\n_helper:\n    echo\n[private]\nfmt:\nlint:\n";
+        assert_eq!(just_recipes(text), ["build", "test-all", "lint"]);
+    }
+
+    #[test]
+    fn justfile_quiet_and_private_recipes() {
+        let text = "@quiet:\n    echo\n@quiet-arg x:\n    echo\n[private]\nhidden:\n\
+                    [group('x'), private]\nhidden2:\n[private, no-cd]\nhidden3:\n\
+                    [no-cd]\n# note\n[private]\n[confirm]\nhidden4:\n\
+                    [group('private')]\nshown:\n[private]\n@hidden5:\nafter:\n";
+        assert_eq!(just_recipes(text), ["quiet", "quiet-arg", "shown", "after"]);
+    }
+
+    /// `root/App` and `root/app` are two repositories on a case-sensitive file system (Linux); Windows and macOS
+    /// treat them as one folder.
+    #[test]
+    fn scan_keeps_repos_differing_only_in_case() {
+        let base = std::env::temp_dir().join(format!("noble-scan-case-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("App/.git")).unwrap();
+        // On a case-insensitive file system this is the same folder: the test cannot run there.
+        std::fs::create_dir_all(base.join("app/.git")).unwrap();
+        let distinct = std::fs::read_dir(&base).unwrap().count() == 2;
+        if distinct {
+            for d in ["App", "app"] {
+                std::fs::write(base.join(d).join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+            }
+            let found = scan(std::slice::from_ref(&base), 2, &[], 100);
+            let mut names: Vec<&str> = found.iter().map(|p| p.name.as_str()).collect();
+            names.sort();
+            assert_eq!(names, ["App", "app"]);
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// Tasks are deduplicated and the list stops at `MAX_TASKS`.

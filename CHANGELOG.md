@@ -7,6 +7,11 @@ All notable changes to NOBLE are documented here. The format is based on
 ## [Unreleased]
 
 ### Fixed
+- Home no longer drops a repository when another one next to it has the same name in a different case (`App` and `app`)
+  on Linux, where they are two folders; Windows and macOS still treat them as one.
+- A justfile's quiet recipe (`@name:`) is listed among the project's tasks, and a recipe marked `[private]` (alone or in
+  a list such as `[group('x'), private]`, also with other attributes above it) is no longer listed, as just itself
+  hides it.
 - A quota reset time that a provider sends as `"0"`, a negative number, `"NaN"` or `"inf"` in a string is ignored like
   the same value sent as a number, instead of showing the quota as resetting now (or never).
 - Agent duel compare no longer fails with a git error (exit status 141 on Linux and macOS) when `git status` prints
