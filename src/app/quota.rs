@@ -49,13 +49,14 @@ impl App {
     }
 
     /// Arms the windows at or past `warn_at` until they reset (`check_quota_resets` notices that). A window whose reset
-    /// time moved on to a later one has ended already (a reset gives a later window), so it is noticed at once.
+    /// time moved on to a later one has ended already (a reset gives a later window), so it is noticed at once; a reset
+    /// time that only moved within `pace::SAME_WINDOW_SLACK` is the same window, rounded differently by the provider.
     pub(super) fn arm_quota_resets(&mut self, state: &ProviderState, windows: &[crate::ai::Window], now: i64) {
         let limit = self.cfg.ai.warn_at;
         for w in windows {
             let key = (state.id, w.label.clone());
             if let Some(&(name, t)) = self.quota_armed.get(&key)
-                && w.resets_at.is_some_and(|r| r > t)
+                && w.resets_at.is_some_and(|r| crate::pace::warn_due(Some(t), r))
             {
                 self.quota_armed.remove(&key);
                 self.toast(ToastLevel::Ok, reset_text(name, &w.label));
@@ -310,5 +311,26 @@ mod tests {
         // 10% an hour, 40% left: 4 hours, and the window resets in 3.
         paced_fetch(&mut app, "claude", "Claude Code", "5H", 60, t + 3 * 3600);
         assert!(app.toasts.is_empty(), "{:?}", texts(&app));
+    }
+
+    /// Providers round a window's reset time differently from one fetch to the next: a reset time that moved by a
+    /// second is the same window, so neither a "quota reset" notice nor a second usage warning comes. A reset time a
+    /// window's length later is a new window: both come.
+    #[test]
+    fn a_jittered_reset_time_is_the_same_window() {
+        let mut app = App::headless(Config::default(), (100, 30));
+        let t = now() + 3000;
+        app.handle(AppEvent::Ai(Box::new(state("claude", "Claude Code", vec![win("5H", 92, Some(t))]))));
+        assert!(texts(&app).iter().any(|s| s.contains("5h usage at 92%")), "{:?}", texts(&app));
+        app.toasts.clear();
+        for jitter in [1, -1, 59] {
+            app.handle(AppEvent::Ai(Box::new(state("claude", "Claude Code", vec![win("5H", 93, Some(t + jitter))]))));
+            assert!(texts(&app).is_empty(), "jitter {jitter}: {:?}", texts(&app));
+        }
+        let next = t + 5 * 3600;
+        app.handle(AppEvent::Ai(Box::new(state("claude", "Claude Code", vec![win("5H", 95, Some(next))]))));
+        let got = texts(&app);
+        assert!(got.iter().any(|s| s.ends_with("5h quota reset")), "{got:?}");
+        assert!(got.iter().any(|s| s.contains("5h usage at 95%")), "{got:?}");
     }
 }

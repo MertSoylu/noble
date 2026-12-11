@@ -25,6 +25,8 @@ All notable changes to NOBLE are documented here. The format is based on
 - Agent duel compare shows files with non-ASCII names (`café.txt`) by their name: `git status` is now asked for them
   unescaped like the diff already was, and an escaped name is decoded instead of turning into digits. Such a file is no
   longer missing its line count or its uncommitted mark.
+- A quota window whose reset time the provider rounds differently from one fetch to the next (a second or a minute)
+  no longer shows a false "quota reset" notice and a second "usage at N%" warning; a later window still does.
 - Home shows changed files whose names git quotes (accented or other non-ASCII letters, quotes, backslashes, tabs)
   with their real names, and a rename with a quoted name on either side shows the new name, instead of raw escapes
   such as `caf\303\251.txt`.
