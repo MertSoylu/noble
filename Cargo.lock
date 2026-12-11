@@ -772,6 +772,7 @@ version = "1.16.0"
 dependencies = [
  "anyhow",
  "arboard",
+ "aws-lc-rs",
  "crossterm",
  "dirs",
  "downcast-rs 2.0.2",
@@ -781,7 +782,6 @@ dependencies = [
  "log",
  "nix",
  "ratatui",
- "ring",
  "serde",
  "serde_ignored",
  "serde_json",

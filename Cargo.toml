@@ -26,6 +26,9 @@ path = "src/main.rs"
 anyhow = "1.0.104"
 # Wayland: data-control protocol, falling back to X11 (XWayland).
 arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control"] }
+# SHA-256 of `noble update` downloads and of the Claude Keychain entry name; already in the tree as rustls'
+# crypto provider (ureq's TLS), with the same features, so no new crate.
+aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 crossterm = "0.29.0"
 dirs = "7.0.0"
 # Trait downcasts of the vendored PTY layer (`src/pty`); already in the tree through wayland-backend, so no new crate.
@@ -37,8 +40,6 @@ itoa = "1.0.18"
 # Warnings and errors of the vendored PTY layer (`src/pty`); already in the tree, and NOBLE installs no logger.
 log = "0.4.34"
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm_0_29", "layout-cache"] }
-# SHA-256 of `noble update` downloads; already in the tree as ureq's TLS backend (rustls), so no new crate.
-ring = { version = "0.17.14", default-features = false }
 serde = { version = "1.0.229", features = ["derive"] }
 # Config typos: the keys the config structs do not read, found while `config::parse` deserializes (`config::unknown_keys`).
 serde_ignored = "0.1.14"

@@ -77,7 +77,7 @@ fn claude_file_creds(env: &Env) -> Option<Value> {
 fn claude_keychain_services(env: &Env) -> Vec<String> {
     const BASE: &str = "Claude Code-credentials";
     let suffixed = |dir: &str| {
-        let digest = ring::digest::digest(&ring::digest::SHA256, dir.as_bytes());
+        let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, dir.as_bytes());
         let hex: String = digest.as_ref()[..4].iter().map(|b| format!("{b:02x}")).collect();
         format!("{BASE}-{hex}")
     };

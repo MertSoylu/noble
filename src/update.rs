@@ -212,7 +212,7 @@ fn sha256_file(path: &Path) -> Result<String, String> {
     use std::io::Read;
     let read_err = |e: std::io::Error| format!("could not read {}: {e}", path.display());
     let mut file = std::fs::File::open(path).map_err(read_err)?;
-    let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut ctx = aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256);
     let mut buf = vec![0u8; 64 * 1024];
     loop {
         let n = file.read(&mut buf).map_err(read_err)?;
