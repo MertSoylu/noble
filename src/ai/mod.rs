@@ -384,7 +384,8 @@ pub fn run_command(mut cmd: std::process::Command, timeout: Duration) -> Result<
 
 /// Like [`run_command`], but the exit status counts: a command that fails is an `Err` carrying the first line of
 /// its stderr (or its exit status when it printed none), so a caller that changes something (`git worktree add`)
-/// can say why it did not work. Both streams are capped at 1 MiB. Background calls only, like `run_command`.
+/// can say why it did not work. Both streams are capped at 1 MiB: what comes after is read and dropped, so a long
+/// output is cut rather than turned into an error. Background calls only, like `run_command`.
 pub fn run_command_checked(mut cmd: std::process::Command, timeout: Duration) -> Result<String, String> {
     use std::io::Read;
     const CAP: u64 = 1 << 20;
@@ -398,6 +399,9 @@ pub fn run_command_checked(mut cmd: std::process::Command, timeout: Duration) ->
         std::thread::spawn(move || {
             let mut buf = Vec::new();
             let _ = (&mut pipe).take(CAP).read_to_end(&mut buf);
+            // The rest is read to the end and dropped. Closing the pipe here instead would fail the command's next
+            // write: SIGPIPE on Unix (`git status` exits with 141), a broken pipe error on Windows.
+            let _ = std::io::copy(&mut pipe, &mut std::io::sink());
             let _ = tx.send(buf);
         });
         rx
@@ -1215,5 +1219,22 @@ mod tests {
         let result = run_command(cmd, Duration::from_secs(2));
         assert_eq!(result, Err("timeout".to_string()));
         assert!(started.elapsed() < Duration::from_secs(10), "the caller waited for the pipe");
+    }
+
+    /// A command that writes more than the 1 MiB cap still succeeds: its output is cut, not turned into an error by
+    /// a pipe that was closed under it. The command differs per platform; both write 3 MB to stdout.
+    #[test]
+    fn checked_output_over_the_cap_is_cut_not_an_error() {
+        let cmd = if cfg!(windows) {
+            let mut cmd = std::process::Command::new("powershell");
+            cmd.args(["-NoProfile", "-Command", "[Console]::Out.Write('x' * 3000000)"]);
+            cmd
+        } else {
+            let mut cmd = std::process::Command::new("sh");
+            cmd.args(["-c", "i=0; while [ $i -lt 3000 ]; do printf '%01000d' 0; i=$((i+1)); done"]);
+            cmd
+        };
+        let out = run_command_checked(cmd, Duration::from_secs(30)).expect("the command succeeds");
+        assert_eq!(out.len(), 1 << 20);
     }
 }

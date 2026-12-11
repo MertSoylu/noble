@@ -7,6 +7,8 @@ All notable changes to NOBLE are documented here. The format is based on
 ## [Unreleased]
 
 ### Fixed
+- Agent duel compare no longer fails with a git error (exit status 141 on Linux and macOS) when `git status` prints
+  more than 1 MiB, as with a large untracked folder in a worktree: the list is cut at 1 MiB instead.
 - Sizes and rates just under a unit (System and Home screens) read `1.0M` and `1.0G` instead of `1024K` and `1024M`, and
   one that rounds up to 100 reads `100K` instead of `100.0K`.
 - An OSC 52 clipboard write whose base64 text is cut short by one character (a length of 4n + 1) is ignored instead of
