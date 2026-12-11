@@ -124,17 +124,20 @@ src/
                      menus), ops.rs (tabs, panes, launchers), search.rs (scrollback search, links),
                      palette.rs, settings.rs, agents.rs, live.rs (Home ports and PR), fx.rs (effects),
                      bindings.rs (key bindings), help.rs (help screen), blocks.rs (command blocks: jump,
-                     copy, send to the agent)
+                     copy, send to the agent), agent_hooks.rs (hook install state), arrange.rs (rearranging
+                     panes), focus.rs (focus mode), inbox.rs (Agent Inbox), duel.rs (agent duel), mail.rs
+                     (agent messages), quota.rs (quota warnings), reports.rs (focus and color reports)
   term/              layout.rs (pure split tree), pane.rs (PTY + vt100 + shell integration),
                      osc.rs (vt100 callbacks, OSC parsing), blocks.rs (command output ranges, agent context),
-                     link.rs (URL / file:line detection), input.rs (xterm key/mouse encoding, AltGr)
+                     link.rs (URL / file:line detection), input.rs (xterm key/mouse encoding, AltGr),
+                     integration.rs (shell scripts for cwd and prompt marks), colors.rs (palette reports)
   vt100/             the terminal emulator: vt100 0.18.1 (MIT, Jesse Luehrs; `LICENSE-MIT` stays) vendored and
                      extended with reflow (`reflow.rs`, `Grid::set_size`); owned code, it does not follow upstream
   pty/               the PTY layer: portable-pty 0.9.0 with wezterm's commit e68a8ec (MIT, Wez Furlong; `LICENSE.md`
                      stays in `pty/` and `pty/filedescriptor/`) vendored, `filedescriptor` as a submodule; every
                      difference from upstream is listed in the header of `pty/mod.rs`
   ui/                hud.rs (bounds-safe drawing primitives), bridge.rs (Home), terminal.rs,
-                     system.rs, settings.rs, overlay.rs, boot.rs
+                     system.rs, settings.rs, overlay.rs, boot.rs, inbox.rs (Agent Inbox), duel.rs (agent duel)
   ai/                providers.rs (one adapter per provider), json.rs (tolerant parsing), collector
   sensors.rs         sysinfo sampler thread
   projects.rs        repository scan and git status workers
@@ -143,6 +146,15 @@ src/
                      agent (claude.rs, codex.rs, copilot.rs, opencode.rs, antigravity.rs, cursor.rs): install,
                      uninstall, upgrade, state; resume.rs (session ids from hook payloads, resume and continue
                      command lines)
+  mail.rs            agent messages: the `noble panes` / `noble send` commands and their files
+  duel.rs            agent duel: worktrees, branches, compare and end (git work, no UI)
+  update.rs          the daily release check and `noble update`
+  doctor.rs          `noble doctor` report
+  ports.rs pr.rs     Home's listening ports · pull request and CI state (`gh`)
+  bg.rs pace.rs      Claude Code background sessions · quota pace forecast
+  outer.rs           notifications, title and progress sent to the terminal NOBLE runs in
+  termination.rs     SIGHUP/SIGTERM and the Windows console close handler → a normal shutdown
+  clipboard.rs       the system clipboard (OSC 52 without one)
   wt.rs battery.rs   Windows Terminal color schemes · battery readers
   config.rs keys.rs theme.rs util.rs event.rs
 ```

@@ -29,6 +29,7 @@ All notable changes to NOBLE are documented here. The format is based on
 
 ### Documentation
 - The README's command list names `noble panes` and `noble send`, and `noble --help` says what `update --check` does.
+- CONTRIBUTING's source tree lists every module, the agent, duel, update and terminal ones included.
 
 ## [1.16.1] - 2026-12-11
 
