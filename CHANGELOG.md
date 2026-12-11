@@ -26,6 +26,9 @@ All notable changes to NOBLE are documented here. The format is based on
   bytes as U+FFFD) instead of as an empty message, and the queued Enter is not sent to the shell when the agent exited
   right after the paste (checked with every installed shell).
 
+### Documentation
+- The README's command list names `noble panes` and `noble send`, and `noble --help` says what `update --check` does.
+
 ## [1.16.1] - 2026-12-11
 
 ### Added
