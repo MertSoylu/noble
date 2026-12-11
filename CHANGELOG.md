@@ -6,6 +6,15 @@ All notable changes to NOBLE are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+- `noble send` and `noble panes` can no longer reach a pane of another NOBLE window that has the same process id (a
+  reused id, or another system sharing the home folder, such as a container): pane numbers start at 1 in every window,
+  so such a message could land in the wrong pane. Each window now has a random token (`NOBLE_WINDOW` in its panes)
+  that is written into its pane list and into every message; a pane whose token does not match gets a clear error and
+  nothing is sent, and the window drops a message that carries another window's token.
+- `noble send` refuses a message longer than 4000 characters (or standard input over 64 KiB) with an error instead of
+  silently cutting it, and the window deletes a message file over 64 KiB unread instead of reading it whole.
+
 ## [1.16.1] - 2026-12-11
 
 ### Added

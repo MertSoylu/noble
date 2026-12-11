@@ -473,7 +473,8 @@ Enter, which submits.
   `noble send <pane> "<message>"` (or the message on standard input with `-`) hands a message to the agent in another
   pane. `<pane>` is its number or a side, `left`, `right`, `up` or `down` (the pane the focus keys would move to), so an
   agent told "message the agent on your left" runs `noble send left "…"`: NOBLE pastes it there as a new prompt, led by `[NOBLE message from pane 3 (claude)]` and a hint on how to
-  answer, and presses Enter. An agent runs these with its own shell tool. With the agent status hooks on, the agents already know: when another
+  answer, and presses Enter. A message is at most 4000 characters: a longer one is refused with an error, not cut (for
+  a long text, send the path of a file). An agent runs these with its own shell tool. With the agent status hooks on, the agents already know: when another
   agent runs in their tab, their hook hands them a short note (their pane number, the other agents and on which side
   each sits, and the two commands). Claude Code, Codex, GitHub Copilot and Antigravity get it when a session starts
   and again on the next prompt whenever the other agents change (one opens, exits or moves, a pane closes or moves to

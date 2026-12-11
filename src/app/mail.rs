@@ -41,7 +41,7 @@ impl App {
                 });
             }
         }
-        PeerList { panes }
+        PeerList { window: mail::window_token().to_string(), panes }
     }
 
     /// Writes the pane list for `noble panes` / `noble send` when it changed; with `pane_messages` off the list and
@@ -66,7 +66,7 @@ impl App {
         if !self.cfg.terminal.pane_messages {
             return;
         }
-        for msg in mail::take(&self.paths.data, std::process::id(), crate::util::unix_now()) {
+        for msg in mail::take(&self.paths.data, std::process::id(), mail::window_token(), crate::util::unix_now()) {
             self.deliver(&msg);
         }
     }

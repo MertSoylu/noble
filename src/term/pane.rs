@@ -1033,6 +1033,8 @@ impl Pane {
         cmd.env("NOBLE_PANE", id.to_string());
         // So the Claude Code hooks write the state to the right NOBLE instance.
         cmd.env("NOBLE_INSTANCE", std::process::id().to_string());
+        // The process id alone can name two windows (a reused id); `noble send` checks this token too (`crate::mail`).
+        cmd.env("NOBLE_WINDOW", crate::mail::window_token());
         for (k, v) in shell.extra_env(command) {
             cmd.env(k, v);
         }
