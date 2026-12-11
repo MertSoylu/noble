@@ -181,6 +181,38 @@ fn ending_keeps_both_branches_unless_asked() {
     assert!(left.contains(&rec.a.branch) && left.contains(&rec.b.branch), "the branches hold the work: {left:?}");
 }
 
+/// A file whose name is not ASCII is listed by that name, tracked or not, with its lines and its uncommitted mark:
+/// `git status` escapes such names unless it is asked not to, as the diff is. (A CJK name: macOS normalizes accented
+/// names, which would make the comparison depend on the file system.)
+#[test]
+fn compare_lists_files_with_non_ascii_names() {
+    if !have_git() {
+        return;
+    }
+    let tmp = TempDir::new("names");
+    let (project, data) = (tmp.0.join("project"), tmp.0.join("data"));
+    repo(&project);
+    std::fs::write(project.join("日本.txt"), "one\n").unwrap();
+    git(&project, &["add", "-A"]);
+    git(&project, &["commit", "-q", "-m", "a file with a non-ASCII name"]);
+    let rec = duel::create(&plan(&project, &data, "names1")).unwrap();
+    let a = PathBuf::from(&rec.a.worktree);
+    std::fs::write(a.join("日本.txt"), "one\ntwo\n").unwrap();
+    std::fs::write(a.join("新しい.txt"), "1\n2\n3\n").unwrap();
+    let report = duel::compare(&rec);
+    let ra = &report.a;
+    assert!(ra.error.is_none(), "{:?}", ra.error);
+    let find =
+        |name: &str| ra.files.iter().find(|f| f.path == name).unwrap_or_else(|| panic!("{name} in {:?}", ra.files));
+    let tracked = find("日本.txt");
+    assert_eq!((tracked.added, tracked.removed, tracked.uncommitted), (Some(1), Some(0), true));
+    let new = find("新しい.txt");
+    assert_eq!((new.added, new.untracked, new.uncommitted), (Some(3), true, true));
+    assert_eq!(ra.file_count, 2, "{:?}", ra.files);
+    // Ended with `force`: side A has uncommitted work.
+    assert!(duel::end(&rec, true, DeleteBranches::None).done());
+}
+
 #[test]
 fn compare_reads_a_side_whose_worktree_folder_is_gone() {
     if !have_git() {
