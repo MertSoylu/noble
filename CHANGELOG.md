@@ -23,6 +23,8 @@ All notable changes to NOBLE are documented here. The format is based on
 - Regression tests for the two agent message fixes of 1.16.0: standard input that is not UTF-8 is delivered (invalid
   bytes as U+FFFD) instead of as an empty message, and the queued Enter is not sent to the shell when the agent exited
   right after the paste (checked with every installed shell).
+- Unit tests for the focus-mode alert chip placement (`ui::alert_slot`) and Home's port list (`ports_shown`,
+  `ports_text`).
 
 ### Documentation
 - The README's command list names `noble panes` and `noble send`, and `noble --help` says what `update --check` does.
