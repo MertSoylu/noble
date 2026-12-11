@@ -531,8 +531,7 @@ pub fn parse_status(output: &str) -> GitInfo {
                 && let (Some(xy), Some(rest)) = (line.get(..2), line.get(3..))
                 && !rest.is_empty()
             {
-                let path = rest.rsplit(" -> ").next().unwrap_or(rest).trim_matches('"');
-                info.changes.push((xy.to_string(), path.to_string()));
+                info.changes.push((xy.to_string(), crate::duel::porcelain_path(xy, rest)));
             }
         }
     }
@@ -638,7 +637,12 @@ fn git_is_real(git: &Path) -> bool {
 fn git_info(path: &Path, git: &Path) -> Option<GitInfo> {
     // A non-zero exit (not a repo) prints nothing useful; `git status` on a repo always prints the branch line.
     let overrides = repo_program_overrides(path, git)?;
-    let status = git_run(path, git, &overrides, &["status", "--porcelain=v1", "-b", "--untracked-files=normal"])?;
+    let status = git_run(
+        path,
+        git,
+        &overrides,
+        &["-c", "core.quotepath=false", "status", "--porcelain=v1", "-b", "--untracked-files=normal"],
+    )?;
     if status.trim().is_empty() {
         return None;
     }
@@ -812,6 +816,13 @@ pub fn spawn(
 mod tests {
     use super::*;
 
+    #[test]
+    fn status_decodes_quoted_names() {
+        let out = "## main\n?? \"caf\\303\\251.txt\"\n M \"x\\\"\"\nR  \"old a\" -> \"new\\tb\"\nR  old -> \"n\\303\\251\"\nA  plain.txt\n";
+        let info = parse_status(out);
+        let got: Vec<_> = info.changes.iter().map(|(c, p)| (c.as_str(), p.as_str())).collect();
+        assert_eq!(got, [("??", "café.txt"), (" M", "x\""), ("R ", "new\tb"), ("R ", "né"), ("A ", "plain.txt")]);
+    }
     #[test]
     fn status_parsing() {
         let out = "## main...origin/main [ahead 2, behind 1]\n M src/a.rs\n?? new.txt\n";

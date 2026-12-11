@@ -496,28 +496,33 @@ pub fn parse_porcelain(text: &str, limit: usize) -> Vec<StatusEntry> {
             if rest.is_empty() || !code.is_ascii() || line.as_bytes().get(2) != Some(&b' ') {
                 return None;
             }
-            // A rename shows `old -> new`; the quoted forms keep a literal " -> " inside their quotes, which a
-            // plain split cannot tell apart, so only an unquoted line is split.
-            let path = if code.contains('R') || code.contains('C') {
-                if rest.starts_with('"') {
-                    unquote(rest.rsplit_once("\" -> ").map_or(rest, |(_, new)| new))
-                } else {
-                    unquote(rest.rsplit(" -> ").next().unwrap_or(rest))
-                }
-            } else {
-                unquote(rest)
-            };
+            let path = porcelain_path(code, rest);
             (!path.is_empty()).then(|| StatusEntry { code: code.to_string(), path })
         })
         .take(limit)
         .collect()
 }
 
+/// The path of a porcelain line's `rest` (after `XY `): the new one for a rename or copy, decoded with [`unquote`].
+/// A rename shows `old -> new`; the quoted forms keep a literal " -> " inside their quotes, which a plain split cannot
+/// tell apart, so a quoted line is split at the last `" -> `.
+pub(crate) fn porcelain_path(code: &str, rest: &str) -> String {
+    if code.contains('R') || code.contains('C') {
+        if rest.starts_with('"') {
+            unquote(rest.rsplit_once("\" -> ").map_or(rest, |(_, new)| new))
+        } else {
+            unquote(rest.rsplit(" -> ").next().unwrap_or(rest))
+        }
+    } else {
+        unquote(rest)
+    }
+}
+
 /// A path as git prints it: wrapped in `"` with C-style escapes when it has unusual characters: `\"`, `\\`, `\t`,
 /// `\n` and the like, and three octal digits per byte for other control bytes (and for every non-ASCII byte when
 /// `core.quotepath` is on: `caf\303\251` is `café`). The bytes are decoded as UTF-8 (invalid ones as U+FFFD). An
 /// unquoted path comes back as it is.
-fn unquote(text: &str) -> String {
+pub(crate) fn unquote(text: &str) -> String {
     let t = text.trim_end();
     let Some(inner) = t.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else { return t.to_string() };
     let bytes = inner.as_bytes();

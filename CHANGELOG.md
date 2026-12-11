@@ -7,6 +7,9 @@ All notable changes to NOBLE are documented here. The format is based on
 ## [Unreleased]
 
 ### Fixed
+- Home shows changed files whose names git quotes (accented or other non-ASCII letters, quotes, backslashes, tabs)
+  with their real names, and a rename with a quoted name on either side shows the new name, instead of raw escapes
+  such as `caf\303\251.txt`.
 - A quota reset time that a provider sends as `"0"`, a negative number, `"NaN"` or `"inf"` in a string is ignored like
   the same value sent as a number, instead of showing the quota as resetting now (or never).
 - Agent duel compare no longer fails with a git error (exit status 141 on Linux and macOS) when `git status` prints
