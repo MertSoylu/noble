@@ -7,9 +7,8 @@ All notable changes to NOBLE are documented here. The format is based on
 ## [Unreleased]
 
 ### Fixed
-- Home shows changed files whose names git quotes (accented or other non-ASCII letters, quotes, backslashes, tabs)
-  with their real names, and a rename with a quoted name on either side shows the new name, instead of raw escapes
-  such as `caf\303\251.txt`.
+- A folder opened for the first time is no longer missing from the recent list when that list is full of often used
+  folders: trimming the list kept the higher scoring old entries and dropped the new one.
 - A quota reset time that a provider sends as `"0"`, a negative number, `"NaN"` or `"inf"` in a string is ignored like
   the same value sent as a number, instead of showing the quota as resetting now (or never).
 - Agent duel compare no longer fails with a git error (exit status 141 on Linux and macOS) when `git status` prints
@@ -19,6 +18,9 @@ All notable changes to NOBLE are documented here. The format is based on
 - Agent duel compare shows files with non-ASCII names (`café.txt`) by their name: `git status` is now asked for them
   unescaped like the diff already was, and an escaped name is decoded instead of turning into digits. Such a file is no
   longer missing its line count or its uncommitted mark.
+- Home shows changed files whose names git quotes (accented or other non-ASCII letters, quotes, backslashes, tabs)
+  with their real names, and a rename with a quoted name on either side shows the new name, instead of raw escapes
+  such as `caf\303\251.txt`.
 - Sizes and rates just under a unit (System and Home screens) read `1.0M` and `1.0G` instead of `1024K` and `1024M`, and
   one that rounds up to 100 reads `100K` instead of `100.0K`.
 - An OSC 52 clipboard write whose base64 text is cut short by one character (a length of 4n + 1) is ignored instead of
@@ -38,6 +40,8 @@ All notable changes to NOBLE are documented here. The format is based on
 - Unit tests for the focus-mode alert chip placement (`ui::alert_slot`) and Home's port list (`ports_shown`,
   `ports_text`).
 - A render test whose shell cannot start reports the reason instead of failing on an `unwrap`.
+- The fuzz tests also cover the listening-port tables (`/proc/net/tcp`, `lsof`), git's `--numstat` and `--porcelain`
+  output with quoted names, `gh pr view` and `claude agents` replies, and the agents' resume session ids.
 
 ### Documentation
 - The README's command list names `noble panes` and `noble send`, and `noble --help` says what `update --check` does.
