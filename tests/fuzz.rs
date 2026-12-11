@@ -1,6 +1,7 @@
 //! Fuzz tests for the parsers that read text or JSON from outside NOBLE (git output, shell titles
 //! and OSC payloads, terminal lines, Windows Terminal settings, provider and GitHub API replies,
-//! Claude hook payloads): random and hostile input must never panic.
+//! `gh pr view` and `claude agents` output, listening-port tables, agent hook payloads): random and
+//! hostile input must never panic.
 //! Deterministic: `NOBLE_FUZZ_SEED` picks another seed, `NOBLE_FUZZ_SCALE` runs longer.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -128,10 +129,67 @@ fn text_parsers_never_panic() {
     }
 }
 
+/// Text in the shapes of the tables and lists other programs print: `/proc/net/tcp`, `lsof -F`, and git's
+/// `--numstat` and `--porcelain` output with quoted names (octal bytes and C escapes), cut anywhere.
+#[test]
+fn program_output_parsers_never_panic() {
+    const TABLE: [&str; 34] = [
+        "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n",
+        "   0: ",
+        "00000000:1F90",
+        "0100007F:FFFF",
+        "00000000000000000000000000000000:0050",
+        " 00000000:0000 ",
+        "0A",
+        "01",
+        " 00000000:00000000 00:00000000 00000000  1000        0 ",
+        "12345",
+        "18446744073709551616",
+        "p",
+        "c",
+        "n",
+        "f",
+        "P",
+        "TCP",
+        "*:",
+        "127.0.0.1:",
+        "[::1]:",
+        "8080",
+        "65536",
+        "(LISTEN)",
+        "\t",
+        "\n",
+        "-",
+        " => ",
+        "{",
+        "}",
+        "\"",
+        "\\303\\251",
+        "\\777",
+        "\\t\\n\\a\\x",
+        "?? ",
+    ];
+    let mut rng = Rng::seeded(0x7ab1_e5ee_d00d_0042);
+    for _ in 0..steps(20_000) {
+        let mut s = rng.text(&TABLE, 16);
+        if rng.below(2) == 0 {
+            s.push_str(&rng.text(&PIECES, 6));
+        }
+        let _ = noble::ports::parse_proc_net_tcp(&s);
+        let _ = noble::ports::parse_lsof(&s);
+        let _ = noble::duel::parse_numstat(&s);
+        let _ = noble::duel::parse_porcelain(&s, rng.below(8));
+        let _ = noble::duel::clean_prompt(&s);
+        let _ = noble::bg::valid_id(&s);
+        let _ = noble::bg::attach_command(&s);
+        let _ = noble::hooks::resume::valid_id(&s);
+    }
+}
+
 /// Random JSON-ish text (valid or not) through the JSONC reader and every JSON consumer.
 #[test]
 fn json_consumers_never_panic() {
-    const KEYS: [&str; 24] = [
+    const KEYS: [&str; 38] = [
         "\"five_hour\"",
         "\"seven_day\"",
         "\"utilization\"",
@@ -156,8 +214,22 @@ fn json_consumers_never_panic() {
         "\"remaining\"",
         "\"limit\"",
         "\"usage\"",
+        "\"number\"",
+        "\"url\"",
+        "\"state\"",
+        "\"isDraft\"",
+        "\"statusCheckRollup\"",
+        "\"conclusion\"",
+        "\"id\"",
+        "\"kind\"",
+        "\"startedAt\"",
+        "\"session_id\"",
+        "\"sessionId\"",
+        "\"properties\"",
+        "\"rootSessionID\"",
+        "\"conversationId\"",
     ];
-    const VALUES: [&str; 20] = [
+    const VALUES: [&str; 26] = [
         "0",
         "-1",
         "1e308",
@@ -178,6 +250,12 @@ fn json_consumers_never_panic() {
         "\"#zzz\"",
         "\"#c8c8c8\"",
         "\"v1.2.3\"",
+        "\"OPEN\"",
+        "\"MERGED\"",
+        "\"COMPLETED\"",
+        "\"background\"",
+        "\"922d0aee\"",
+        "\"../x\"",
     ];
     let mut rng = Rng::seeded(0x0bad_cafe_f00d_beef);
     let dir = std::env::temp_dir().join(format!("noble-fuzz-json-{}", std::process::id()));
@@ -202,7 +280,13 @@ fn json_consumers_never_panic() {
             let _ = noble::ai::json::window_from(&v, "5H");
             let _ = noble::ai::json::reset_at(&v, &["resets_at", "resetsAtMs"]);
             let _ = noble::update::parse_release(&v);
+            for agent in noble::hooks::Agent::ALL {
+                let _ = noble::hooks::resume::session_id(agent, &v);
+            }
         }
+        // `gh pr view --json` and `claude agents --json` replies.
+        let _ = noble::pr::parse(&text);
+        let _ = noble::bg::parse(&text);
         // Claude hook payload from stdin, then read back as the app does.
         noble::hooks::run_cli(
             noble::hooks::Agent::Claude,

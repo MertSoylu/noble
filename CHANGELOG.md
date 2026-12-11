@@ -7,11 +7,8 @@ All notable changes to NOBLE are documented here. The format is based on
 ## [Unreleased]
 
 ### Fixed
-- Home no longer drops a repository when another one next to it has the same name in a different case (`App` and `app`)
-  on Linux, where they are two folders; Windows and macOS still treat them as one.
-- A justfile's quiet recipe (`@name:`) is listed among the project's tasks, and a recipe marked `[private]` (alone or in
-  a list such as `[group('x'), private]`, also with other attributes above it) is no longer listed, as just itself
-  hides it.
+- A folder opened for the first time is no longer missing from the recent list when that list is full of often used
+  folders: trimming the list kept the higher scoring old entries and dropped the new one.
 - A quota reset time that a provider sends as `"0"`, a negative number, `"NaN"` or `"inf"` in a string is ignored like
   the same value sent as a number, instead of showing the quota as resetting now (or never).
 - Agent duel compare no longer fails with a git error (exit status 141 on Linux and macOS) when `git status` prints
@@ -25,6 +22,11 @@ All notable changes to NOBLE are documented here. The format is based on
   one that rounds up to 100 reads `100K` instead of `100.0K`.
 - An OSC 52 clipboard write whose base64 text is cut short by one character (a length of 4n + 1) is ignored instead of
   putting an invented byte (such as a NUL) on the clipboard.
+- Home no longer drops a repository when another one next to it has the same name in a different case (`App` and `app`)
+  on Linux, where they are two folders; Windows and macOS still treat them as one.
+- A justfile's quiet recipe (`@name:`) is listed among the project's tasks, and a recipe marked `[private]` (alone or in
+  a list such as `[group('x'), private]`, also with other attributes above it) is no longer listed, as just itself
+  hides it.
 - `noble send` and `noble panes` can no longer reach a pane of another NOBLE window that has the same process id (a
   reused id, or another system sharing the home folder, such as a container): pane numbers start at 1 in every window,
   so such a message could land in the wrong pane. Each window now has a random token (`NOBLE_WINDOW` in its panes)
@@ -40,6 +42,8 @@ All notable changes to NOBLE are documented here. The format is based on
 - Unit tests for the focus-mode alert chip placement (`ui::alert_slot`) and Home's port list (`ports_shown`,
   `ports_text`).
 - A render test whose shell cannot start reports the reason instead of failing on an `unwrap`.
+- The fuzz tests also cover the listening-port tables (`/proc/net/tcp`, `lsof`), git's `--numstat` and `--porcelain`
+  output with quoted names, `gh pr view` and `claude agents` replies, and the agents' resume session ids.
 
 ### Documentation
 - The README's command list names `noble panes` and `noble send`, and `noble --help` says what `update --check` does.
