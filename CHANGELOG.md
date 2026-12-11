@@ -7,6 +7,8 @@ All notable changes to NOBLE are documented here. The format is based on
 ## [Unreleased]
 
 ### Fixed
+- The quota history behind Home's graph and pace forecast keeps recording after the system clock stepped back (a time
+  sync, a resumed virtual machine); it used to stop until the clock passed the newest sample again.
 - A quota reset time that a provider sends as `"0"`, a negative number, `"NaN"` or `"inf"` in a string is ignored like
   the same value sent as a number, instead of showing the quota as resetting now (or never).
 - Agent duel compare no longer fails with a git error (exit status 141 on Linux and macOS) when `git status` prints
