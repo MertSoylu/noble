@@ -38,12 +38,17 @@ pub fn fmt_bytes(bytes: u64) -> String {
         unit += 1;
     }
     if unit == 0 {
-        format!("{bytes}B")
-    } else if value >= 100.0 {
-        format!("{value:.0}{}", UNITS[unit])
-    } else {
-        format!("{value:.1}{}", UNITS[unit])
+        return format!("{bytes}B");
     }
+    // The unit is checked against the value as it is shown: 1048575 bytes would round to "1024K", so it is "1.0M".
+    // A value that rounds to 100 or more drops its decimal, so 99.96K is "100K", not "100.0K".
+    let whole = |v: f64| v >= 99.95;
+    let shown = |v: f64| if whole(v) { v.round() } else { (v * 10.0).round() / 10.0 };
+    if shown(value) >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if whole(value) { format!("{value:.0}{}", UNITS[unit]) } else { format!("{value:.1}{}", UNITS[unit]) }
 }
 
 /// Bytes per second: "1.2M/s".
@@ -819,6 +824,16 @@ mod tests {
         assert_eq!(fmt_bytes(1536), "1.5K");
         assert_eq!(fmt_bytes(32 * 1024 * 1024 * 1024), "32.0G");
         assert_eq!(fmt_bytes(300 * 1024 * 1024), "300M");
+        // Just under a unit: the next unit, not "1024K" / "1024M".
+        assert_eq!(fmt_bytes(1024 * 1024 - 1), "1.0M");
+        assert_eq!(fmt_bytes(1024 * 1024 * 1024 - 1), "1.0G");
+        assert_eq!(fmt_bytes(1023 * 1024 + 600), "1.0M");
+        assert_eq!(fmt_bytes(1023 * 1024), "1023K");
+        assert_eq!(fmt_bytes(1023), "1023B");
+        // A value that rounds up to 100 has no decimal, like every value from 100 on.
+        assert_eq!(fmt_bytes(102_350), "100K");
+        assert_eq!(fmt_bytes(102_348), "99.9K");
+        assert_eq!(fmt_bytes(u64::MAX), "16384P");
     }
 
     #[test]
