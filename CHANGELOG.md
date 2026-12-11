@@ -6,6 +6,9 @@ All notable changes to NOBLE are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+- Homebrew: `brew install mertsoylu/tap/noble` installs the prebuilt macOS and Linux binaries (README, Install).
+
 ### Fixed
 - `noble send` and `noble panes` can no longer reach a pane of another NOBLE window that has the same process id (a
   reused id, or another system sharing the home folder, such as a container): pane numbers start at 1 in every window,
