@@ -40,6 +40,9 @@ All notable changes to NOBLE are documented here. The format is based on
   nothing is sent, and the window drops a message that carries another window's token.
 - `noble send` refuses a message longer than 4000 characters (or standard input over 64 KiB) with an error instead of
   silently cutting it, and the window deletes a message file over 64 KiB unread instead of reading it whole.
+- A `config.toml` saved with a UTF-8 byte order mark (Notepad's "UTF-8 with BOM" on Windows) no longer makes
+  Settings add a second `[general]` section and then refuse to save, and the unknown-key warning now opens at the
+  right line; the mark is kept in the file.
 
 ### Tests
 - Regression tests for the two agent message fixes of 1.16.0: standard input that is not UTF-8 is delivered (invalid
