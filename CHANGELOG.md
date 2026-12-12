@@ -39,6 +39,9 @@ All notable changes to NOBLE are documented here. The format is based on
   saved pane keeps it, and the nearest pane that did start takes it when the focused one failed.
 - A key binding written `shift+<letter>` (`shift+t`) now fires on Shift and that letter (the key that types `T`);
   it used to fire on the plain letter instead.
+- A session that could not be written (disk full, no permission) is no longer counted as saved: NOBLE tries again
+  every few seconds instead of waiting for the next tab change, and reports the failure again when it fails anew
+  after a successful save, not only once per run.
 - A terminal color scheme whose name holds a `"` or a `\` (from Windows Terminal's settings) is saved when picked in
   Settings, the scheme picker or the welcome card; it used to be refused as invalid TOML and last only that session.
 - Dragging a pane title over a tab that closed since the last frame (its shell ended) no longer crashes.

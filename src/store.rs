@@ -231,12 +231,29 @@ fn keep_aside(file: &Path, bytes: &[u8]) -> Result<(), ()> {
 
 /// Writes a store file after its read-modify-write. A write that fails (disk full, a locked file on Windows)
 /// leaves the change unsaved, and that is reported (once per run, see `notify`).
-fn save_stored<T: Serialize>(file: &Path, value: &T) {
+/// `true` when the file was written (a failure is queued as a notice, `notify`).
+fn save_stored<T: Serialize>(file: &Path, value: &T) -> bool {
     let result =
         serde_json::to_string_pretty(value).map_err(std::io::Error::from).and_then(|text| write_text(file, &text));
-    if let Err(e) = result {
-        notify(format!("{} could not be saved ({e}): this change was not saved", crate::util::tilde(file)));
+    match result {
+        Ok(()) => {
+            forget_failures(file);
+            true
+        }
+        Err(e) => {
+            notify(format!("{} could not be saved ({e}): this change was not saved", crate::util::tilde(file)));
+            false
+        }
     }
+}
+
+/// A file that can be read and written again ends its failure streak: the next failure is reported anew (`notify`
+/// reports a text once). Only the "could not be read (" / "could not be saved (" notices go; a damaged file that keeps
+/// coming back stays reported once.
+fn forget_failures(file: &Path) {
+    let shown = crate::util::tilde(file);
+    let (read, saved) = (format!("{shown} could not be read ("), format!("{shown} could not be saved ("));
+    SENT.lock().unwrap_or_else(|e| e.into_inner()).retain(|t| !t.starts_with(&read) && !t.starts_with(&saved));
 }
 
 /// One locked read-modify-write of a store file (see `UiState::modify`): the file is read again under
@@ -547,14 +564,16 @@ pub fn session_save(file: &Path, me: &str, tabs: Vec<SavedTab>, leaving: bool) {
 /// A save only under the session lock (`try_with_lock`), waiting at most `wait` for another window's. Used by the
 /// periodic save and by the panic path, which must not write without the lock (another window may be saving; a
 /// write then could drop its tabs). `false` when the lock was not taken: nothing was written, and the file keeps the
-/// tabs saved last; the caller saves again later (it must not count the tabs as saved).
+/// tabs saved last; the caller saves again later (it must not count the tabs as saved). Also `false` when the file
+/// could not be read or written (the failure is queued as a notice, once per streak): the tabs are not saved then.
 pub fn session_save_waiting(file: &Path, me: &str, tabs: Vec<SavedTab>, leaving: bool, wait: Duration) -> bool {
-    try_with_lock(file, wait, || merge_session(file, me, tabs, leaving)).is_some()
+    try_with_lock(file, wait, || merge_session(file, me, tabs, leaving)) == Some(true)
 }
 
-/// The merge itself, run under the session lock (`session_save`, `session_save_waiting`).
-fn merge_session(file: &Path, me: &str, tabs: Vec<SavedTab>, leaving: bool) {
-    let Ok(stored) = read_stored::<Session>(file) else { return };
+/// The merge itself, run under the session lock (`session_save`, `session_save_waiting`). `true` when the file now
+/// holds the tabs (or was removed because nothing is left to keep).
+fn merge_session(file: &Path, me: &str, tabs: Vec<SavedTab>, leaving: bool) -> bool {
+    let Ok(stored) = read_stored::<Session>(file) else { return false };
     let mut session = stored.unwrap_or_default();
     session.tabs.retain(|t| t.instance != me);
     session.tabs.extend(tabs.into_iter().map(|tab| SessionTab { instance: me.to_string(), tab }));
@@ -564,8 +583,9 @@ fn merge_session(file: &Path, me: &str, tabs: Vec<SavedTab>, leaving: bool) {
     session.saved_at = now();
     if session.tabs.is_empty() && session.running.is_empty() {
         let _ = std::fs::remove_file(file);
+        true
     } else {
-        save_stored(file, &session);
+        save_stored(file, &session)
     }
 }
 
@@ -1769,6 +1789,40 @@ mod tests {
         let origins: Vec<_> = load_session(&file).unwrap().tabs.into_iter().map(|t| t.tab.origin).collect();
         assert_eq!(origins, ["saved"]);
         assert!(!lock.exists(), "the lock is released");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A periodic save that could not write (the file is a folder here) does not count as saved: it returns `false`, so
+    /// the tabs stay dirty and are written once the file can be written again. The failure is reported once per
+    /// streak, and a new streak after a successful save is reported again.
+    #[test]
+    fn a_failed_session_save_is_not_a_save_and_is_reported_once_per_streak() {
+        let dir = scratch_dir("noble-store-session-failing");
+        let file = dir.join("session.json");
+        let tab = SavedTab {
+            name: None,
+            origin: "x".into(),
+            layout: SavedNode::Leaf { cwd: ".".into(), launch: None, resume: None },
+            focus: 0,
+        };
+        let wait = Duration::from_millis(300);
+        std::fs::create_dir_all(file.join("inside")).unwrap();
+        assert!(!session_save_waiting(&file, "1-1-0", vec![tab.clone()], false, wait));
+        assert!(!session_save_waiting(&file, "1-1-0", vec![tab.clone()], false, wait));
+        let notices = notices_for(&dir);
+        assert_eq!(notices.len(), 1, "once per streak: {notices:?}");
+        assert!(
+            notices[0].contains("session.json") && notices[0].ends_with("this change was not saved"),
+            "{notices:?}"
+        );
+        std::fs::remove_dir_all(&file).unwrap();
+        assert!(session_save_waiting(&file, "1-1-0", vec![tab.clone()], false, wait));
+        assert!(notices_for(&dir).is_empty());
+        // Failing again after a successful save is a new streak.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir_all(file.join("inside")).unwrap();
+        assert!(!session_save_waiting(&file, "1-1-0", vec![tab], false, wait));
+        assert_eq!(notices_for(&dir).len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
