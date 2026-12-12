@@ -533,6 +533,27 @@ fn hovered_toast_waits_for_the_pointer_to_leave() {
     assert!(app.toasts.is_empty(), "its time is up once the pointer has left");
 }
 
+/// A notification held by the pointer counts down again once the window loses focus: the pointer may leave the
+/// window without another mouse event.
+#[test]
+fn hovered_toast_is_released_when_the_window_loses_focus() {
+    use crossterm::event::{Event, MouseEventKind};
+    use noble::event::AppEvent;
+    let mut app = demo_app(110, 30);
+    app.toasts.clear();
+    app.toast(ToastLevel::Info, "hover me");
+    render(&mut app, 110, 30);
+    let id = app.toasts[0].id;
+    let rect = find_hit(&app, |h| matches!(h, noble::app::Hit::Toast(x) if *x == id)).expect("toast hit");
+    age_toasts(&mut app, 60);
+    mouse(&mut app, MouseEventKind::Moved, rect.x + 1, rect.y);
+    app.tick();
+    assert_eq!(toast_texts(&app).len(), 1, "a toast under the pointer stays");
+    app.handle(AppEvent::Input(Event::FocusLost));
+    app.tick();
+    assert!(app.toasts.is_empty(), "its time is up once the window lost focus");
+}
+
 /// The `notifications` action lists the past notifications newest first; running one copies its text.
 #[test]
 fn notifications_action_lists_past_toasts() {

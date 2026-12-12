@@ -15,6 +15,8 @@ All notable changes to NOBLE are documented here. The format is based on
   sync, a resumed virtual machine); it used to stop until the clock passed the newest sample again.
 - A paste into the command palette selects the best match again, as typing does; Enter used to run whatever item
   was selected before the paste.
+- A notification under the pointer counts down again when the window loses focus; it used to stay on screen
+  until the pointer came back and moved.
 - A quota reset time that a provider sends as `"0"`, a negative number, `"NaN"` or `"inf"` in a string is ignored like
   the same value sent as a number, instead of showing the quota as resetting now (or never).
 - A key binding written `shift+<letter>` (`shift+t`) now fires on Shift and that letter (the key that types `T`);
