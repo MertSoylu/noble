@@ -243,12 +243,13 @@ pub fn encode_key(ev: &KeyEvent, mode: KeyMode) -> Vec<u8> {
         KeyCode::Enter => with_alt(vec![b'\r']),
         KeyCode::Tab => {
             if mods.contains(KeyModifiers::SHIFT) {
-                b"\x1b[Z".to_vec()
+                // xterm sends Alt+Shift+Tab as ESC ESC [ Z.
+                with_alt(b"\x1b[Z".to_vec())
             } else {
                 with_alt(vec![b'\t'])
             }
         }
-        KeyCode::BackTab => b"\x1b[Z".to_vec(),
+        KeyCode::BackTab => with_alt(b"\x1b[Z".to_vec()),
         KeyCode::Backspace => {
             if ctrl {
                 with_alt(vec![0x08])
@@ -443,6 +444,21 @@ mod tests {
             b"\x1b[<64;1;1M"
         );
         assert_eq!(encode_mouse(&ev, 0, 0, MouseProtocolMode::None, MouseProtocolEncoding::Sgr), None);
+    }
+
+    #[test]
+    fn legacy_back_tab_keeps_alt() {
+        let d = KeyMode::default();
+        let enc = |code, mods| encode_key(&key(code, mods), d);
+        let alt_shift = KeyModifiers::ALT | KeyModifiers::SHIFT;
+        assert_eq!(enc(KeyCode::BackTab, KeyModifiers::ALT), b"\x1b\x1b[Z");
+        assert_eq!(enc(KeyCode::BackTab, alt_shift), b"\x1b\x1b[Z");
+        assert_eq!(enc(KeyCode::Tab, alt_shift), b"\x1b\x1b[Z");
+        // Unchanged: no Alt, Ctrl+Shift+Tab (xterm sends the plain back tab), Alt+Tab, Ctrl+Tab.
+        assert_eq!(enc(KeyCode::BackTab, KeyModifiers::NONE), b"\x1b[Z");
+        assert_eq!(enc(KeyCode::BackTab, KeyModifiers::CONTROL | KeyModifiers::SHIFT), b"\x1b[Z");
+        assert_eq!(enc(KeyCode::Tab, KeyModifiers::ALT), b"\x1b\t");
+        assert_eq!(enc(KeyCode::Tab, KeyModifiers::CONTROL), b"\t");
     }
 
     fn kitty() -> KeyMode {
@@ -661,10 +677,10 @@ mod tests {
             encode_key(&key(KeyCode::BackTab, KeyModifiers::CONTROL | KeyModifiers::SHIFT), w),
             records(9, 15, 9, 24)
         );
-        // Without Ctrl the back tab stays CSI Z; with Ctrl and Alt it keeps the legacy bytes too (the back tab never
-        // had an Alt prefix).
+        // Without Ctrl the back tab stays CSI Z; with Ctrl and Alt it falls back to the legacy bytes, which carry the
+        // Alt prefix like every other key.
         assert_eq!(encode_key(&key(KeyCode::BackTab, KeyModifiers::SHIFT), w), b"\x1b[Z");
-        assert_eq!(encode_key(&key(KeyCode::BackTab, KeyModifiers::CONTROL | KeyModifiers::ALT), w), b"\x1b[Z");
+        assert_eq!(encode_key(&key(KeyCode::BackTab, KeyModifiers::CONTROL | KeyModifiers::ALT), w), b"\x1b\x1b[Z");
     }
 
     /// The record is the key down followed by the key up, both with the same fields: the byte strings ConPTY
