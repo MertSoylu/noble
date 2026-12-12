@@ -9,6 +9,8 @@ All notable changes to NOBLE are documented here. The format is based on
 ### Fixed
 - A quota window whose reset time the provider rounds differently from one fetch to the next (a second or a minute)
   no longer shows a false "quota reset" notice and a second "usage at N%" warning; a later window still does.
+- Backspace and ctrl+u in the command palette select the best match again, as typing does; Enter used to run
+  whatever command had moved to the old selected row.
 - A folder opened for the first time is no longer missing from the recent list when that list is full of often used
   folders: trimming the list kept the higher scoring old entries and dropped the new one.
 - A notification that arrives while four error notifications are on screen now shows, and the oldest error
