@@ -22,6 +22,8 @@ All notable changes to NOBLE are documented here. The format is based on
 - Ctrl+click on a link written in Markdown emphasis (`**https://x.dev/a**`, `~~url~~`, `*url*`) opens the address
   without the trailing `*` or `~`, and a path written `.//a.rs` opens `a.rs` in the pane's folder instead of failing
   as the root folder's `/a.rs`.
+- An agent message file with an impossible send time (the lowest number) is dropped as too old instead of
+  overflowing the age check (a crash in debug builds, a message of any age delivered in release builds).
 - zsh with `GLOB_SUBST` set (in `.zshenv` or `/etc/zshenv`) loads the user's own startup files and keeps the history
   in the user's folder also when a folder name holds `[`, `*` or `?`: NOBLE's zsh hooks quote those paths now.
 - Turning off the Claude Code or Codex status hooks no longer rewrites (reformats, and backs up) their settings file

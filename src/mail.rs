@@ -262,7 +262,8 @@ pub fn take(data: &Path, instance: u32, window: &str, now: i64) -> Vec<Message> 
         let _ = std::fs::remove_file(&file);
         let Some(bytes) = bytes else { continue };
         let Ok(mut msg) = serde_json::from_slice::<Message>(&bytes) else { continue };
-        if msg.window != window || now - msg.sent > MAX_AGE_SECS {
+        // `saturating_sub`: a hand-written `sent` (i64::MIN) must not overflow into a fresh-looking age.
+        if msg.window != window || now.saturating_sub(msg.sent) > MAX_AGE_SECS {
             continue;
         }
         msg.text = clean_text(&msg.text);
@@ -775,6 +776,20 @@ mod tests {
     }
 
     /// `send` refuses a message over `MAX_TEXT` characters (or standard input over `MAX_INPUT_BYTES`) instead of
+    /// A message file whose send time is the lowest number is dropped as too old, not an overflow (a panic in debug
+    /// builds, a message of any age delivered in release builds).
+    #[test]
+    fn a_message_sent_at_the_lowest_time_is_too_old() {
+        let data = data_dir("age");
+        post(&data, 42, &msg("hi", i64::MIN)).unwrap();
+        // Another sender: two posts in the same millisecond from one process and pane pair share a file name.
+        post(&data, 42, &Message { from: 3, ..msg("fresh", 1_000) }).unwrap();
+        assert_eq!(std::fs::read_dir(mail_dir(&data, 42)).unwrap().count(), 2);
+        let got: Vec<String> = take(&data, 42, W, 1_000).into_iter().map(|m| m.text).collect();
+        assert_eq!(got, ["fresh"]);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
     /// cutting it, and `take` deletes a message file over `MAX_FILE_BYTES` unread.
     #[test]
     fn oversized_messages_are_refused() {
