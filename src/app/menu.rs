@@ -434,6 +434,10 @@ impl App {
     }
 
     pub fn open_in_code(&mut self, path: &Path) {
+        if !self.starts_programs() {
+            self.toast(ToastLevel::Info, format!("opening {} in VS Code", crate::util::tilde(path)));
+            return;
+        }
         let Some(code) = crate::util::which("code") else {
             self.toast(ToastLevel::Warn, "VS Code (code) is not on PATH");
             return;

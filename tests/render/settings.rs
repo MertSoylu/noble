@@ -36,6 +36,56 @@ fn more_count(text: &str, arrow: char) -> Option<usize> {
 }
 
 #[test]
+fn section_links_select_without_changing_the_setting() {
+    use noble::app::Hit;
+    let mut app = demo_app(160, 26);
+    app.open_settings();
+    for filter in ["", "a"] {
+        app.settings_filter = filter.into();
+        let sections = app.settings_sections();
+        let first = sections.iter().map(|(_, group)| group.len()).sum::<usize>() - sections.last().unwrap().1.len();
+        let noble::app::SettingItem::Setting(key) = app.settings_items()[first] else { panic!("expected a setting") };
+        let value = app.setting_value(key);
+        let text = render(&mut app, 160, 26);
+        let link = find_hit(&app, |h| *h == Hit::SettingsSection(first)).expect(&text);
+        click(&mut app, link.x + 3, link.y);
+        render(&mut app, 160, 26);
+        assert_eq!(app.settings_sel, first);
+        assert!(shown_items(&app).contains(&first));
+        assert_eq!(app.setting_value(key), value);
+        assert!(app.overlay.is_none());
+    }
+    assert!(!render(&mut app, 96, 26).contains("Jump to section"));
+    app.open_settings();
+    app.settings_sel = 0;
+    assert!(render(&mut app, 30, 8).contains("Theme"));
+    app.on_key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
+    let tiny = render(&mut app, 30, 8);
+    assert!(tiny.contains("Edit") && tiny.contains("Reload"), "{tiny}");
+}
+
+/// A narrow page has no description panel: its section links sit on the first row, and a click jumps to the
+/// section's first row (scrolled into view) without changing it.
+#[test]
+fn narrow_page_links_its_sections() {
+    use noble::app::Hit;
+    let mut app = demo_app(110, 30);
+    app.open_settings();
+    let sections = app.settings_sections();
+    let last = sections.iter().map(|(_, group)| group.len()).sum::<usize>() - sections.last().unwrap().1.len();
+    let text = render(&mut app, 110, 30);
+    assert!(text.lines().nth(2).unwrap().contains("Display"), "{text}");
+    assert!(!shown_items(&app).contains(&last), "{text}");
+    let link = find_hit(&app, |h| *h == Hit::SettingsSection(last)).expect(&text);
+    click(&mut app, link.x + 1, link.y);
+    render(&mut app, 110, 30);
+    assert_eq!(app.settings_sel, last);
+    assert!(shown_items(&app).contains(&last));
+    // Labels and values stay close: the page is at most 80 columns wide.
+    assert_eq!(noble::ui::settings_width(110), 80);
+}
+
+#[test]
 fn settings_screen_mouse_and_keys() {
     use noble::app::Hit;
     let mut app = demo_app(110, 30);

@@ -430,6 +430,8 @@ pub enum Hit {
     Tab(usize),
     TabClose(usize),
     NewTab,
+    /// Shortcuts beside the Home clock.
+    HomeAction(crate::keys::Action),
     /// "commands" chip at the right end of the status bar: opens the command palette.
     Palette,
     Pane {
@@ -468,6 +470,8 @@ pub enum Hit {
     BgSession(usize),
     AiRefresh,
     Setting(usize),
+    /// Select the section's first visible item without changing its value.
+    SettingsSection(usize),
     /// Row in the scheme selector (`scheme_options` order).
     TermScheme(usize),
     /// Row in the theme selector (`THEMES` order).
@@ -627,7 +631,7 @@ pub fn boot_due(enabled: bool, last_version: &str, version: &str) -> bool {
     enabled && last_version != version
 }
 
-pub const SLIDE_DURATION: Duration = Duration::from_millis(240);
+pub const SLIDE_DURATION: Duration = Duration::from_millis(180);
 pub const ZOOM_DURATION: Duration = Duration::from_millis(200);
 
 /// Page transition: the previous page's body slides out sideways.

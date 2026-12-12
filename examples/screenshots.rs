@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
-use ratatui::buffer::{Buffer, Cell};
+use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier};
 
 use noble::ai::{Presence, ProviderState, Status, Usage, Window};
@@ -47,7 +47,7 @@ fn main() {
     write(&out, "system", &window_svg(&snapshot(&mut app, w, h), &app, "noble — system"));
 
     // The Settings screen.
-    let (sw, sh) = (120, 40);
+    let (sw, sh) = (144, 40);
     let mut app = demo("amber", sw, sh);
     app.view = View::Settings;
     write(&out, "settings", &window_svg(&snapshot(&mut app, sw, sh), &app, "noble — settings"));
@@ -61,11 +61,12 @@ fn main() {
     // Terminals: two split panes, fake content.
     let mut app = demo("amber", w, h);
     terminals(&mut app);
-    let mut buf = snapshot(&mut app, w, h);
-    // A fake project path instead of the real (temporary) folder in the pane title.
-    let tmp = noble::util::tilde(&std::env::temp_dir());
-    replace_in(&mut buf, &format!(" {tmp} "), r" D:\dev\noble ");
-    replace_in(&mut buf, &format!(" {} ", tmp.trim_end_matches(['\\', '/'])), r" D:\dev\noble ");
+    // Substitute the path before title fitting. A truncated real path cannot be redacted reliably afterwards.
+    for pane in app.panes.values_mut() {
+        pane.parser().callbacks_mut().cwd = None;
+        pane.start_cwd = if cfg!(windows) { PathBuf::from(r"D:\dev\noble") } else { PathBuf::from("/dev/noble") };
+    }
+    let buf = snapshot(&mut app, w, h);
     write(&out, "terminals", &window_svg(&buf, &app, "noble — terminals"));
     app.panes.clear();
 
@@ -87,53 +88,6 @@ fn write(dir: &Path, name: &str, svg: &str) {
     let path = dir.join(format!("{name}.svg"));
     std::fs::write(&path, svg).expect("could not write svg");
     println!("  {} ({} KB)", path.display(), svg.len() / 1024);
-}
-
-/// Replaces text in the buffer, writing the whole replacement. A longer text takes the frame line
-/// (`─`) that follows it, a shorter one is followed by frame cells, so the rest of the row keeps its place.
-/// Written characters take the style of the first replaced cell.
-fn replace_in(buf: &mut Buffer, from: &str, to: &str) {
-    let (w, h) = (buf.area.width as usize, buf.area.height);
-    let from: Vec<char> = from.chars().collect();
-    let to: Vec<char> = to.chars().collect();
-    for y in 0..h {
-        let mut row: Vec<Cell> = (0..w as u16).map(|x| buf[(x, y)].clone()).collect();
-        let mut x = 0;
-        while x + from.len() <= row.len() {
-            let hit = from.iter().enumerate().all(|(i, c)| row[x + i].symbol().starts_with(*c));
-            if !hit {
-                x += 1;
-                continue;
-            }
-            let end = x + from.len();
-            let filler = if end < row.len() { row[end].clone() } else { row[x].clone() };
-            let written: Vec<Cell> = to
-                .iter()
-                .map(|c| {
-                    let mut cell = row[x].clone();
-                    cell.set_char(*c);
-                    cell
-                })
-                .collect();
-            let mut tail: Vec<Cell> = row[end..].to_vec();
-            if to.len() > from.len() {
-                // Take the frame cells after the old text; what is missing shifts the rest of the row right.
-                let extra = to.len() - from.len();
-                let eat = tail.iter().take_while(|c| c.symbol() == filler.symbol()).count().min(extra);
-                tail.drain(..eat);
-            } else {
-                tail.splice(0..0, std::iter::repeat_n(filler, from.len() - to.len()));
-            }
-            row.truncate(x);
-            row.extend(written.iter().cloned());
-            row.extend(tail);
-            row.truncate(w);
-            x += to.len();
-        }
-        for (x, cell) in row.into_iter().enumerate() {
-            buf[(x as u16, y)] = cell;
-        }
-    }
 }
 
 fn snapshot(app: &mut App, w: u16, h: u16) -> Buffer {

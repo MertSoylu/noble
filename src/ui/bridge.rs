@@ -10,6 +10,7 @@ use ratatui::style::{Modifier, Style};
 use super::hud;
 use crate::ai::{ProviderState, Status};
 use crate::app::{AgentState, AgentsByProject, App, Hit, ProjectAct};
+use crate::keys::Action;
 use crate::pr::{Checks, PrInfo, PrState};
 use crate::projects::Project;
 use crate::theme::Theme;
@@ -70,6 +71,7 @@ fn draw_columns(
     let hero_h = if left.height >= 20 { 5 } else { 3 };
     if hero_h == 5 {
         hero(buf, Rect::new(left.x, left.y, left.width, hero_h), app);
+        shortcuts(buf, Rect::new(right.x + 1, right.y + 1, right.width - 2, 3), app, hits);
     } else {
         hero_compact(buf, Rect::new(left.x, left.y, left.width, hero_h), app);
     }
@@ -80,7 +82,11 @@ fn draw_columns(
     let bg = app.shown_bg_sessions();
     let room = right.height.saturating_sub(hero_h + 10);
     let shown = !signed_in.is_empty() || !sessions.is_empty() || !bg.is_empty();
-    let ai_h = if shown { ai_height(app, &signed_in, sessions.len(), bg.len()).min(room + hero_h) } else { 0 };
+    let ai_h = if shown {
+        ai_height(app, &signed_in, sessions.len(), bg.len(), right_w.saturating_sub(4)).min(room + hero_h)
+    } else {
+        0
+    };
     // The right column starts under the clock: in line with the project panel on the left.
     let top = right.y + hero_h;
     let avail = right.height.saturating_sub(hero_h);
@@ -89,6 +95,34 @@ fn draw_columns(
         system_panel(buf, Rect::new(right.x, top + ai_h, right.width, avail - ai_h), app, hits);
     } else {
         system_panel(buf, Rect::new(right.x, top, right.width, avail), app, hits);
+    }
+}
+
+/// Keep common actions within reach even before the first project or agent is available.
+fn shortcuts(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit)>) {
+    let th = &app.theme;
+    // Home's own single key where it has one and no launcher holds it (as the bar used to show), else the shortcut.
+    let actions = [
+        ("+", "New terminal", Action::NewTab, Hit::NewTab, Some('t')),
+        ("◇", "Agent inbox", Action::AgentInbox, Hit::HomeAction(Action::AgentInbox), None),
+        ("?", "Keyboard reference", Action::Help, Hit::HomeAction(Action::Help), Some('?')),
+    ];
+    for (y, (icon, label, action, hit, home_key)) in (area.y..).zip(actions) {
+        let row = Rect::new(area.x, y, area.width, 1);
+        hud::set_bg_row(buf, area.x, y, area.width, th.raised);
+        let icon_style = if action == Action::NewTab { th.accent_bold() } else { th.accent2() };
+        hud::set_bg_row(buf, area.x, y, 3, th.sel_bg);
+        hud::put(buf, area.x + 1, y, icon, icon_style, 1);
+        let end = hud::put(buf, area.x + 4, y, label, th.text(), area.width - 5);
+        if !app.prefix_armed
+            && !app.bridge.filtering
+            && let Some(key) =
+                home_key.filter(|&c| app.home_key_free(c)).map(String::from).or_else(|| app.keymap.hint(action))
+            && end + 2 + (util::width(&key) as u16) < area.right()
+        {
+            hud::put_right(buf, area.right() - 1, y, &key, th.accent());
+        }
+        hits.push((row, hit));
     }
 }
 
@@ -150,6 +184,9 @@ fn hero(buf: &mut Buffer, area: Rect, app: &App) {
         tx += util::width(&small) as u16 + 1;
     }
     let tx = tx + 3;
+    for row in y..y + 3 {
+        hud::put(buf, tx - 2, row, "│", th.line(), 1);
+    }
     let w = area.right().saturating_sub(tx);
     let greet = format!("{}, ", greeting(now.hour() as u32));
     hud::put_spans(buf, tx, y, &[(&greet, th.text()), (&capitalize(&app.operator), th.accent_bold())], w);
@@ -159,7 +196,7 @@ fn hero(buf: &mut Buffer, area: Rect, app: &App) {
         buf,
         tx,
         y + 2,
-        &[(&session_line(app), th.dim()), ("  ·  ", sep), (&version_label(), Style::default().fg(th.accent_dim))],
+        &[(&session_line(app), th.accent2()), ("  ·  ", sep), (&version_label(), th.dim())],
         w,
     );
 }
@@ -190,7 +227,7 @@ fn hero_compact(buf: &mut Buffer, area: Rect, app: &App) {
             ("  ·  ", sep),
             (&date, th.dim()),
             ("  ·  ", sep),
-            (&version_label(), Style::default().fg(th.accent_dim)),
+            (&version_label(), th.dim()),
         ],
         area.right().saturating_sub(x),
     );
@@ -302,9 +339,30 @@ fn projects(buf: &mut Buffer, area: Rect, app: &App, agents: &AgentsByProject, h
     } else {
         0
     };
-    let branch_w = if w >= 48 { (w / 5).clamp(6, 18) } else { 0 };
+    let mut branch_w = if w >= 48 { (w / 5).clamp(6, 18) } else { 0 };
+    let mut status_w = status_w;
     let gaps = 1 + u16::from(status_w > 0) + u16::from(branch_w > 0);
-    let name_w = w.saturating_sub(2 + branch_w + status_w + ago_w + gaps);
+    let mut name_w = w.saturating_sub(2 + branch_w + status_w + ago_w + gaps);
+    // The name column keeps only what the longest listed name needs (with room for the pin and the agent marker);
+    // the cells it gives up go to the long git status, then to the longest branch, and the rest pads the status
+    // column, so LAST stays at the right edge. From the whole filtered list: the columns do not move while scrolling.
+    let mut status_pad = 0u16;
+    if branch_w > 0 {
+        let longest_name = vis.iter().map(|&i| util::width(&app.projects[i].name)).max().unwrap_or(0) as u16;
+        let natural = (longest_name + 4).max(util::width("PROJECT") as u16 + 1);
+        let mut spare = name_w.saturating_sub(natural);
+        name_w -= spare;
+        if status_w > 0 && status_w < 16 && spare >= 16 - status_w {
+            spare -= 16 - status_w;
+            status_w = 16;
+        }
+        let longest_branch =
+            vis.iter().filter_map(|&i| app.projects[i].branch.as_deref()).map(util::width).max().unwrap_or(0) as u16;
+        let grow = longest_branch.saturating_sub(branch_w).min(spare);
+        branch_w += grow;
+        spare -= grow;
+        if status_w > 0 { status_pad = spare } else { branch_w += spare }
+    }
     let header = list_h >= 6 && branch_w > 0;
     let rule = header && list_h >= 9;
     // If the list stays short, the selected project's card fills the space below.
@@ -339,6 +397,7 @@ fn projects(buf: &mut Buffer, area: Rect, app: &App, agents: &AgentsByProject, h
     } else {
         // Column headers above the list when there is room, dimmed.
         if header {
+            hud::set_bg_row(buf, inner.x, y, inner.width, th.raised);
             let head = th.dim().add_modifier(Modifier::BOLD);
             let mut hx = x + 1;
             hud::put(buf, hx, y, "PROJECT", head, name_w);
@@ -347,7 +406,7 @@ fn projects(buf: &mut Buffer, area: Rect, app: &App, agents: &AgentsByProject, h
             hx += branch_w + 1;
             if status_w > 0 {
                 hud::put(buf, hx, y, "STATUS", head, status_w);
-                hx += status_w + 1;
+                hx += status_w + status_pad + 1;
             }
             hud::put_right(buf, hx + ago_w, y, "LAST", head);
             y += 1;
@@ -415,7 +474,7 @@ fn projects(buf: &mut Buffer, area: Rect, app: &App, agents: &AgentsByProject, h
             }
             if status_w > 0 {
                 cx = hud::put(buf, cx, ry, " ", st(th.dim()), 1);
-                let end = cx + status_w;
+                let end = cx + status_w + status_pad;
                 for (text, color) in git_badge(p, status_w >= 16, th) {
                     cx = hud::put(buf, cx, ry, &text, st(Style::default().fg(color)), end.saturating_sub(cx));
                 }
@@ -580,7 +639,7 @@ fn search_label(buf: &mut Buffer, area: Rect, tag: &str, th: &Theme, hits: &mut 
     if start < title_end + 2 {
         return;
     }
-    hud::put_right(buf, count_start, area.top(), text, th.dim());
+    hud::put_right(buf, count_start, area.top(), text, th.accent2().bg(th.raised));
     hits.push((Rect::new(start + 1, area.top(), util::width("/ search") as u16, 1), Hit::HomeSearch));
 }
 
@@ -599,7 +658,7 @@ fn project_card(buf: &mut Buffer, area: Rect, app: &App, p: &Project, hits: &mut
     let mut y = area.y;
     // Separator: "── noble-rs · ~\Desktop\noble-rs ─────────". The name is accent bold and the folder dim, cut from the
     // left to the room left (two dashes stay at the right end). Under 8 cells for the folder: the name alone.
-    hud::hline(buf, area.x, y, area.width, "─", Style::default().fg(th.line));
+    hud::hline(buf, area.x, y, area.width, "─", th.line().bg(th.raised));
     let title_max = w.saturating_sub(2) as usize;
     let name = util::truncate(&p.name, w.saturating_sub(4) as usize);
     // " name · " and the space before the dashes take the cells beside the folder.
@@ -646,7 +705,7 @@ fn project_card(buf: &mut Buffer, area: Rect, app: &App, p: &Project, hits: &mut
         for c in g.commits.iter().take(commit_rows as usize) {
             let right = format!("{:>4}  {}", ago_ts(c.time), util::truncate(&c.author, 12));
             let right_w = util::width(&right) as u16;
-            let mut cx = hud::put(buf, x, y, &c.hash, Style::default().fg(th.accent_dim), 8);
+            let mut cx = hud::put(buf, x, y, &c.hash, th.accent2(), 8);
             cx += 1;
             let room = (x + w).saturating_sub(cx + right_w + 2);
             hud::put(buf, cx, y, &util::truncate(&c.subject, room as usize), th.text(), room);
@@ -892,7 +951,7 @@ fn footer_live_parts(app: &App, p: &Project) -> Vec<(String, Style, Option<Hit>)
 
 /// Section header: bold dim label, an optional warn count and a faint rule to the edge (as in Settings).
 fn section_header(buf: &mut Buffer, x: u16, y: u16, w: u16, label: &str, count: &str, th: &Theme) {
-    let mut cx = hud::put(buf, x, y, label, th.dim().add_modifier(Modifier::BOLD), w);
+    let mut cx = hud::put(buf, x, y, label, th.accent().add_modifier(Modifier::BOLD), w);
     if !count.is_empty() {
         cx = hud::put(buf, cx + 1, y, count, Style::default().fg(th.warn).add_modifier(Modifier::BOLD), 6);
     }
@@ -926,7 +985,8 @@ fn git_badge(p: &crate::projects::Project, wide: bool, th: &Theme) -> Vec<(Strin
     let Some(g) = p.git.as_ref() else { return vec![("…".into(), th.dim)] };
     let mut v = Vec::new();
     if g.dirty > 0 {
-        v.push((if wide { format!("● {} changed", g.dirty) } else { format!("● {}", g.dirty) }, th.warn));
+        // Uncommitted work is the normal state of a project, not a warning: the text color.
+        v.push((if wide { format!("● {} changed", g.dirty) } else { format!("● {}", g.dirty) }, th.fg));
     } else if wide && g.ahead == 0 && g.behind == 0 {
         v.push(("✓ clean".into(), th.ok));
     } else {
@@ -953,7 +1013,7 @@ fn git_summary(p: &crate::projects::Project, th: &Theme) -> Vec<(String, ratatui
         if g.untracked > 0 {
             text.push_str(&format!(" ({} new)", g.untracked));
         }
-        v.push((text, th.warn));
+        v.push((text, th.fg));
     } else {
         v.push(("clean".into(), th.ok));
     }
@@ -987,7 +1047,8 @@ const MAX_SESSION_ROWS: usize = 4;
 /// Maximum background Claude rows (`claude --bg`) shown under the session rows.
 const MAX_BG_ROWS: usize = 3;
 
-fn ai_height(app: &App, list: &[&ProviderState], sessions: usize, bg: usize) -> u16 {
+/// `w`: the panel's text width (its width less the frame and a margin on each side).
+fn ai_height(app: &App, list: &[&ProviderState], sessions: usize, bg: usize, w: u16) -> u16 {
     let mut h: u16 = 2;
     // Agent and background rows share one spacer row under the session block; the background rows have their own
     // "BACKGROUND" header row above them.
@@ -1000,7 +1061,13 @@ fn ai_height(app: &App, list: &[&ProviderState], sessions: usize, bg: usize) -> 
     }
     for p in list {
         let rows = p.usage.as_ref().map(|u| u.windows.len().min(3) as u16).unwrap_or(1).max(1);
-        let note = u16::from(matches!(p.status, Status::Error(_) | Status::Expired));
+        // The row under the bars: an expired login's hint, or an error that does not fit on the name row.
+        let has_bars = p.usage.as_ref().is_some_and(|u| !u.windows.is_empty());
+        let note = u16::from(match p.status {
+            Status::Error(_) => has_bars && !name_note(p, w).1,
+            Status::Expired => has_bars,
+            _ => false,
+        });
         let pace = pace_forecasts(app, p).len() as u16;
         h += 1 + rows + note + pace + 1;
     }
@@ -1017,14 +1084,39 @@ fn pace_forecasts(app: &App, p: &ProviderState) -> Vec<crate::pace::Forecast> {
     crate::pace::forecasts(&app.usage_history, p, crate::util::unix_now())
 }
 
-/// Age of cached quota numbers ("~5m", "~2h"); `None` while they are fresh, missing or
+/// Age of cached quota numbers ("5m", "2h"); `None` while they are fresh, missing or
 /// younger than a minute.
 fn cache_age(p: &ProviderState) -> Option<String> {
     if !p.is_stale() || p.usage.as_ref().is_none_or(|u| u.windows.is_empty()) {
         return None;
     }
     let age = ago_ts(p.fetched_at?);
-    (age != "now").then(|| format!("~{age}"))
+    (age != "now").then_some(age)
+}
+
+/// What a provider's name row says after the name about cached numbers (`w`: the panel's text width): the error that
+/// kept them from refreshing and their age ("offline · 1h ago"), or the age alone. `true` when the error is in it;
+/// an error that does not fit there takes its own row under the bars (`ai_height` counts that row).
+fn name_note(p: &ProviderState, w: u16) -> (Option<String>, bool) {
+    let has_bars = p.usage.as_ref().is_some_and(|u| !u.windows.is_empty());
+    let age = cache_age(p);
+    let spinning = p.status == Status::Loading || p.status == Status::Pending;
+    let plan_w = p.usage.as_ref().and_then(|u| u.plan.as_ref()).map_or(0, |plan| util::width(plan) + 2);
+    // The name, a space, the spinner, "· " before the note, and a cell before the plan chip.
+    let used = util::width(p.name) + 1 + if spinning { 2 } else { 0 } + 2 + 1 + plan_w;
+    let room = (w as usize).saturating_sub(used);
+    if let Status::Error(e) = &p.status
+        && has_bars
+    {
+        let full = match &age {
+            Some(a) => format!("{e} · {a} ago"),
+            None => e.clone(),
+        };
+        if util::width(&full) <= room {
+            return (Some(full), true);
+        }
+    }
+    (age.map(|a| format!("{a} ago")).filter(|t| util::width(t) <= room), false)
 }
 
 /// One line for an expired login that fits `w` cells: "expired · run claude to refresh", or without
@@ -1161,6 +1253,7 @@ fn ai_panel(
             break;
         }
         let ok = p.status == Status::Ok;
+        hud::set_bg_row(buf, inner.x, y, inner.width, th.raised);
         let name_style = th.text().add_modifier(Modifier::BOLD);
         let cx = hud::put(buf, x, y, p.name, name_style, w);
         let spinning = p.status == Status::Loading || p.status == Status::Pending;
@@ -1174,11 +1267,18 @@ fn ai_panel(
             }
             None => x + w,
         };
-        // Cached numbers ("~" below): how old they are, e.g. "~5m". Home redraws at least
-        // once a minute, so the age keeps up without extra wakeups.
-        if let Some(age) = cache_age(p) {
+        // Cached numbers ("~" below): why they did not refresh and how old they are, e.g. "· offline · 5m ago".
+        // Home redraws at least once a minute, so the age keeps up without extra wakeups.
+        let (note, error_shown) = name_note(p, w);
+        if let Some(note) = note {
             let ax = cx + if spinning { 3 } else { 1 };
-            hud::put(buf, ax, y, &age, th.dim(), plan_x.saturating_sub(ax + 1));
+            hud::put_spans(
+                buf,
+                ax,
+                y,
+                &[("· ", Style::default().fg(th.line)), (&note, th.dim())],
+                plan_x.saturating_sub(ax + 1),
+            );
         }
         y += 1;
         match &p.usage {
@@ -1212,7 +1312,7 @@ fn ai_panel(
         }
         let has_bars = p.usage.as_ref().is_some_and(|u| !u.windows.is_empty());
         let cached_note = match (&p.status, &p.usage) {
-            (Status::Error(e), Some(_)) => Some(e.clone()),
+            (Status::Error(e), Some(_)) if has_bars && !error_shown => Some(e.clone()),
             (Status::Expired, Some(_)) if has_bars => Some(expired_hint(p, w)),
             _ => None,
         };

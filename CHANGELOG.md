@@ -6,6 +6,38 @@ All notable changes to NOBLE are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+- Home: beside the large clock, rows to start a terminal, open the Agent Inbox or the keyboard reference, with their
+  keys. The status bar leaves those keys out while the rows are shown.
+- Settings: click a section to jump to its first row, in the description panel on a wide page and on the page's first
+  row on a narrower one.
+- A split tab shows each pane's number at the start of its title (`#3`), the number `noble panes` lists and
+  `noble send` takes.
+- System: the CPU graph shows the average and peak of its samples; a single-column System screen shows memory use and
+  transfer rates under the graph.
+
+### Changed
+- The project list sizes its name column to the names, so branch names and the long git status (`✓ clean`,
+  `● 3 changed`) are no longer cut while the name column has room to spare. The process list keeps CPU next to the
+  process names, and its bar takes the rest of the row.
+- Warning colors mean something again: loads, disks and quotas turn to the warning color from 75% (was 60%) and the
+  critical one from 90% (was 85%), and uncommitted changes in a project are shown in the text color instead of the
+  warning color.
+- The System screen's network graphs stay in their rate's color (download and upload), only darker toward the bottom;
+  low rates no longer fade into gray dots.
+- A provider whose quota numbers are cached says why and how old they are on its name row (`Codex · offline · 1h
+  ago`); the error no longer reads as a row of its own.
+- The battery is one line like the memory and disk gauges (`BAT ━━━━━╸── 76%  3h 12m left`) instead of a three-row
+  icon, on Home and System. A charging battery no longer redraws the screen twice a second.
+- The status bar stops pointing out the keyboard reference once it has been opened.
+- The Settings page is at most 80 columns wide below 140, so labels and values stay close.
+- Page transitions take 180 ms instead of 240 ms; pane titles, buttons and bars use the second accent color and a
+  lighter track.
+
+### Tests
+- Render tests no longer open the file manager, browser or editor: a headless app starts no program outside NOBLE
+  (clicking the demo project's "Folder" button opened Explorer's Documents for its made-up folder).
+
 ## [1.16.2] - 2026-12-12
 
 ### Fixed

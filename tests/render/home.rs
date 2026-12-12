@@ -11,6 +11,24 @@ use std::time::{Duration, Instant, SystemTime};
 
 use super::common::*;
 
+#[test]
+fn home_shortcuts_only_appear_beside_the_large_clock() {
+    use noble::app::{Hit, Overlay};
+    let mut app = demo_app(110, 30);
+    for action in [Action::Help, Action::AgentInbox] {
+        let text = render(&mut app, 110, 30);
+        let link = find_hit(&app, |h| *h == Hit::HomeAction(action)).expect(&text);
+        assert!(link.y < 6);
+        click(&mut app, link.x + 5, link.y);
+        assert!(matches!(
+            (action, app.overlay.take()),
+            (Action::Help, Some(Overlay::Help(_))) | (Action::AgentInbox, Some(Overlay::Inbox(_)))
+        ));
+    }
+    render(&mut app, 76, 24);
+    assert!(find_hit(&app, |h| matches!(h, Hit::HomeAction(_))).is_none());
+}
+
 /// The selected project's card shows its quick tasks as TASKS chips at 160x45, the hint bar gets `g run
 /// task`, and a project without tasks shows neither.
 #[test]
@@ -711,12 +729,25 @@ fn auto_add_treats_a_silent_folder_as_a_project() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
-/// Cached quota numbers ("~") carry their age on the provider's name row; fresh ones do not.
+/// The project list's name column keeps only what the names need: the long git status and the whole branch name get
+/// the rest, so neither is cut while the name column has room to spare.
+#[test]
+fn project_columns_follow_their_content() {
+    let mut app = demo_app(160, 45);
+    for (w, h) in [(160, 45), (110, 30)] {
+        let text = render(&mut app, w, h);
+        assert!(text.contains("feature/auth-refresh") && text.contains("✓ clean"), "{w}x{h}:\n{text}");
+    }
+}
+
+/// Cached quota numbers ("~") carry the error that kept them and their age on the provider's name row, so the error
+/// does not read as a row of its own; fresh ones carry neither.
 #[test]
 fn stale_quota_shows_its_age() {
     let mut app = demo_app(160, 45);
     let text = render(&mut app, 160, 45);
-    assert!(text.contains("Codex ~1h"), "{text}");
+    assert!(text.contains("Codex · offline · 1h ago"), "{text}");
+    assert!(!text.lines().any(|l| l.trim_matches(|c: char| c == '│' || c.is_whitespace()) == "offline"), "{text}");
     assert!(text.contains("~18%") && !text.contains("from 1h ago"), "{text}");
     assert!(!text.contains("Claude Code ~"), "{text}");
     for (w, h) in SIZES {
@@ -1216,7 +1247,7 @@ fn expired_login_stays_on_home_with_a_hint() {
     app.handle(expired_state("codex", "Codex", "codex login", 18));
     let text = render(&mut app, 160, 45);
     save("bridge-expired-160x45", &text);
-    assert!(text.contains("Codex ~1h"), "{text}");
+    assert!(text.contains("Codex · 1h ago"), "{text}");
     assert!(text.contains("~18%"), "{text}");
     assert!(text.contains("expired · run codex login to refresh"), "{text}");
     for (w, h) in SIZES {

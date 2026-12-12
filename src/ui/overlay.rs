@@ -818,11 +818,10 @@ pub(super) fn boxed(buf: &mut Buffer, rect: Rect, title: &str, th: &Theme, accen
     // Paint the frame with the box accent.
     for x in rect.left()..rect.right() {
         for y in [rect.top(), rect.bottom().saturating_sub(1)] {
-            if let Some(c) = buf.cell_mut((x, y)) {
-                if matches!(c.symbol(), "─" | "╭" | "╮" | "╰" | "╯") {
-                    c.set_fg(accent);
-                }
-                c.set_bg(th.raised);
+            if let Some(c) = buf.cell_mut((x, y))
+                && matches!(c.symbol(), "─" | "╭" | "╮" | "╰" | "╯")
+            {
+                c.set_fg(accent).set_bg(th.raised);
             }
         }
     }
@@ -867,19 +866,24 @@ fn palette(buf: &mut Buffer, area: Rect, app: &App, st: &crate::app::PaletteStat
     let iw = inner.width.saturating_sub(2);
     let cursor = if app.cursor_lit() { "▏" } else { " " };
     let placeholder = st.query.is_empty();
+    let count = format!("{}/{}", st.matches.len(), st.all.len());
+    let room = iw.saturating_sub(util::width(&count) as u16 + 1);
+    hud::set_bg_row(buf, inner.x, inner.y, inner.width, th.bg);
+    let query = util::truncate_left(&st.query, room.saturating_sub(3) as usize);
+    let prompt = if room >= 40 { "type a command, project, tab or theme" } else { "Search…" };
     hud::put_spans(
         buf,
         x,
         inner.y,
         &[
             ("❯ ", th.accent_bold()),
-            (if placeholder { "" } else { &st.query }, th.accent_bold()),
+            (&query, th.accent_bold()),
             (cursor, th.accent()),
-            (if placeholder { "type a command, project, tab or theme" } else { "" }, th.dim()),
+            (if placeholder { prompt } else { "" }, th.dim()),
         ],
-        iw,
+        room,
     );
-    hud::put_right(buf, x + iw, inner.y, &format!("{}/{}", st.matches.len(), st.all.len()), th.dim());
+    hud::put_right(buf, x + iw, inner.y, &count, th.accent2());
     hud::hline(buf, inner.x, inner.y + 1, inner.width, "─", th.line());
     let list_y = inner.y + 2;
     // A rule above the key hints when there is room for it.
@@ -918,7 +922,8 @@ fn palette(buf: &mut Buffer, area: Rect, app: &App, st: &crate::app::PaletteStat
             group_w,
         );
         let hint_w = util::width(&item.hint) as u16;
-        let title_w = iw.saturating_sub(2 + group_w + hint_w + 2);
+        let show_hint = hint_w > 0 && iw >= 2 + group_w + 8 + hint_w + 2;
+        let title_w = iw.saturating_sub(2 + group_w + if show_hint { hint_w + 2 } else { 0 });
         // The title as drawn (cut with "…" when it does not fit); the letters the query matched in bold accent.
         let shown = util::truncate(&item.title, title_w as usize);
         let base = if selected { th.text().add_modifier(Modifier::BOLD).bg(bgc) } else { th.text().bg(bgc) };
@@ -929,8 +934,9 @@ fn palette(buf: &mut Buffer, area: Rect, app: &App, st: &crate::app::PaletteStat
             .map(|(text, hit)| (text.as_str(), if *hit { th.accent_bold().bg(bgc) } else { base }))
             .collect();
         hud::put_spans(buf, cx, y, &spans, title_w);
-        if !item.hint.is_empty() {
-            hud::put_right(buf, x + iw, y, &item.hint, th.dim().bg(bgc));
+        if show_hint {
+            let hint = if selected { th.accent_bold() } else { th.dim() };
+            hud::put_right(buf, x + iw, y, &item.hint, hint.bg(bgc));
         }
         hits.push((Rect::new(inner.x, y, inner.width, 1), Hit::PaletteItem(row)));
     }

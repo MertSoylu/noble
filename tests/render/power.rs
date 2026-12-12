@@ -17,7 +17,7 @@ fn battery_is_shown_and_warns_when_low() {
     let mut app = demo_app(160, 45);
     let home = render(&mut app, 160, 45);
     save("bridge-battery-160x45", &home);
-    assert!(home.contains("BATTERY") && home.contains("76%") && home.contains("3h 12m left"), "{home}");
+    assert!(home.contains("BAT  ") && home.contains("76%") && home.contains("3h 12m left"), "{home}");
     // The battery sits at the very bottom of the system panel (right above its frame).
     let lines: Vec<&str> = home.lines().collect();
     let status_row = lines.iter().position(|l| l.contains("3h 12m left")).unwrap();
@@ -28,7 +28,7 @@ fn battery_is_shown_and_warns_when_low() {
     assert!(sys.contains("76%") && sys.contains("3h 12m left"), "{sys}");
     let sys_big = render(&mut app, 160, 45);
     save("system-battery-160x45", &sys_big);
-    assert!(sys_big.contains("BATTERY"), "{sys_big}");
+    assert!(sys_big.contains("BAT  "), "{sys_big}");
     // A ↯ mark while charging.
     let mut charging = app.sensors.last.clone().unwrap();
     charging.battery =
@@ -69,7 +69,7 @@ fn battery_is_shown_and_warns_when_low() {
     s.battery = None;
     desk.handle(AppEvent::Sensors(Box::new(s)));
     let text = render(&mut desk, 160, 45);
-    assert!(!text.contains("BATTERY") && !text.contains("left"), "{text}");
+    assert!(!text.contains("BAT  ") && !text.contains("left"), "{text}");
 }
 
 /// Battery friendly drawing: invisible data never wakes the screen; an idle

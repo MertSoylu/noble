@@ -140,10 +140,6 @@ impl App {
                 want(left + Duration::from_millis(5));
             }
         }
-        let charging = self.sensors.battery().is_some_and(|(b, _)| b.state == crate::battery::PowerState::Charging);
-        if charging && matches!(self.view, View::Bridge | View::System) {
-            want(Duration::from_millis(450));
-        }
         best
     }
 }

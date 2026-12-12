@@ -304,12 +304,16 @@ so these actions do nothing there.
   line shows when Claude Code has a conversation in that folder (the time its `~/.claude/projects` folder changed);
   click it to open a tab that runs `claude --continue` there. Claude Code background sessions (`claude --bg`) are listed
   in the AI usage panel under the agent sessions; a click attaches to one in a new tab (`claude attach <id>`), the same on Windows, Linux and macOS.
+  Beside the large clock, click to start a terminal, check the Agent Inbox or open the keyboard reference.
 - **Settings:** `↑↓` move · `⏎`/space change · `←` / `→` turn a switch off / on and step through values · `/` filter the rows by name
   (`⏎` keeps the filter, `esc` clears it) · click the left half of a value or right-click to step back · the wheel scrolls the page ·
   `esc` back to the page you came from. The selected setting's description shows in a panel on the right on a terminal
-  140 columns or wider, and under its row on a narrower one. Every row is also in the palette as `Setting: <name> (<value>)`.
+  140 columns or wider, and under its row on a narrower one. Click a section (in that panel, or on the page's first row
+  when it is narrower) to jump to its first matching row. Every row is also in the palette as `Setting: <name> (<value>)`.
 - **System:** `↑↓` select · `c m p n` sort by CPU / memory / pid / name (again to flip) · `/` filter (or the
   "/ Filter" button) · `K` or `del` terminate (asks first; or the "K Terminate" button) · `esc` clears the filter, then back to Home.
+  The CPU graph shows the average and peak of the visible samples when space permits. In a single column,
+  look below the graph for memory use and network transfer rates.
 - **Search:** type to find (case-insensitive) · `⏎`/`↑` older match · `↓`/`shift+⏎` newer · `esc` close.
   The newest 10,000 matches are kept (the bar then shows `10000+`).
 - **Prompts and dialogs:** single-line prompts edit at a cursor (arrows, `home`/`end`, `del`, `ctrl+a/e/u`);
@@ -473,7 +477,7 @@ Enter, which submits.
 - **Agents talk to each other:** agents in the panes of one tab can message each other. Inside a pane,
   `noble panes` lists the other panes of the tab with their agents and states (`--json` for a program), and
   `noble send <pane> "<message>"` (or the message on standard input with `-`) hands a message to the agent in another
-  pane. `<pane>` is its number or a side, `left`, `right`, `up` or `down` (the pane the focus keys would move to), so an
+  pane. `<pane>` is its number (shown as `#3` at the start of its title in a split tab) or a side, `left`, `right`, `up` or `down` (the pane the focus keys would move to), so an
   agent told "message the agent on your left" runs `noble send left "…"`: NOBLE pastes it there as a new prompt, led by `[NOBLE message from pane 3 (claude)]` and a hint on how to
   answer, and presses Enter. A message is at most 4000 characters: a longer one is refused with an error, not cut (for
   a long text, send the path of a file). An agent runs these with its own shell tool. With the agent status hooks on, the agents already know: when another

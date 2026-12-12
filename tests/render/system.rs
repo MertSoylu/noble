@@ -8,6 +8,18 @@ use std::time::Duration;
 use super::common::*;
 
 #[test]
+fn system_summarizes_the_visible_samples_and_keeps_memory_in_one_column() {
+    let mut app = demo_app(160, 45);
+    app.run(Action::System);
+    app.sensors.cpu_hist = [10.0, 20.0, 30.0].into_iter().collect();
+    assert!(render(&mut app, 160, 45).contains("avg 20%  peak 30%"));
+    let compact = render(&mut app, 76, 24);
+    assert!(compact.contains("RAM") && compact.contains("↓") && compact.contains("↑"), "{compact}");
+    let tiny = render(&mut app, 30, 8);
+    assert!(tiny.contains("Processes") && tiny.contains("PID") && tiny.contains("1000"), "{tiny}");
+}
+
+#[test]
 fn system_and_overlays_render() {
     for (w, h) in SIZES {
         let mut app = demo_app(w, h);
@@ -183,9 +195,9 @@ fn system_panel_titles_are_sentence_case() {
     }
 }
 
-/// At 150 columns the CPU bar takes its 40-cell cap and NAME the rest, and MEM ends one column in from the
-/// panel's right border. Bars fill relative to the busiest listed process: code.exe (12.4%) is full, and
-/// msedge.exe (8.1%) is 65% of the busiest, so 26 of its 40 cells.
+/// At 150 columns NAME keeps its natural width (16 for these short names) so the numbers stay next to the names, the
+/// CPU bar takes the rest, and MEM ends one column in from the panel's right border. Bars fill relative to the busiest
+/// listed process: code.exe (12.4%) is full, and msedge.exe (8.1%) is 65% of the busiest.
 #[test]
 fn process_bars_fill_relative_to_the_busiest() {
     use noble::app::{Hit, SortKey};
@@ -197,14 +209,21 @@ fn process_bars_fill_relative_to_the_busiest() {
     let mem = find_hit(&app, |h| *h == Hit::SortCol(SortKey::Mem)).expect("MEM header");
     let bar_x = cpu.right() + 1;
     let bar_w = mem.x - bar_x;
-    assert_eq!(bar_w, 40, "the CPU bar is capped at 40 cells\n{text}");
+    assert!(bar_w > 40, "the CPU bar takes the spare width\n{text}");
+    let name = find_hit(&app, |h| *h == Hit::SortCol(SortKey::Name)).expect("NAME header");
+    assert_eq!(name.width, 16, "NAME keeps its natural width\n{text}");
     let border = (0..150).rev().find(|&x| buf[(x, mem.y)].symbol() == "│").expect("the panel's right border");
     assert_eq!(mem.right() + 1, border, "MEM ends one column in from the border\n{text}");
     // Empty cells of a bar are drawn in the line color; every other bar cell is filled.
     let line = app.theme.line;
     let filled = |y: u16| (bar_x..bar_x + bar_w).filter(|&x| buf[(x, y)].fg != line).count();
     let (_, y) = find_text(&buf, "code.exe", 0).expect("code.exe row");
-    assert_eq!(filled(y), 40, "the busiest process fills its bar\n{text}");
+    assert_eq!(filled(y), bar_w as usize, "the busiest process fills its bar\n{text}");
     let (_, y) = find_text(&buf, "msedge.exe", 0).expect("msedge.exe row");
-    assert_eq!(filled(y), 26, "8.1 of the busiest 12.4 is 65% of the bar\n{text}");
+    let want = (8.1 / 12.4 * bar_w as f64).floor() as usize;
+    assert!(
+        filled(y).abs_diff(want) <= 1,
+        "8.1 of the busiest 12.4 is 65% of the bar: {} of {bar_w}\n{text}",
+        filled(y)
+    );
 }

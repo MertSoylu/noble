@@ -10,8 +10,12 @@ use crate::util;
 
 pub fn draw(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit)>) {
     let th = &app.theme;
-    if area.width < 30 || area.height < 8 {
+    if area.width < 30 || area.height < 6 {
         hud::too_small(buf, area, th);
+        return;
+    }
+    if area.height < 9 {
+        processes(buf, area, app, hits);
         return;
     }
     let area = if area.width >= 80 { Rect::new(area.x + 1, area.y, area.width - 2, area.height) } else { area };
@@ -20,15 +24,15 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit)>
     let procs_area = Rect::new(area.x, area.y + top_h, area.width, area.height - top_h);
     if area.width >= 90 {
         let cpu_w = area.width * 3 / 5;
-        cpu(buf, Rect::new(top.x, top.y, cpu_w, top.height), app);
+        cpu(buf, Rect::new(top.x, top.y, cpu_w, top.height), app, false);
         memory(buf, Rect::new(top.x + cpu_w + 1, top.y, top.width - cpu_w - 1, top.height), app);
     } else {
-        cpu(buf, top, app);
+        cpu(buf, top, app, true);
     }
     processes(buf, procs_area, app, hits);
 }
 
-fn cpu(buf: &mut Buffer, area: Rect, app: &App) {
+fn cpu(buf: &mut Buffer, area: Rect, app: &App, compact: bool) {
     let th = &app.theme;
     let s = &app.sensors;
     let tag = match &s.last {
@@ -45,17 +49,39 @@ fn cpu(buf: &mut Buffer, area: Rect, app: &App) {
     }
     let x = inner.x + 1;
     let w = inner.width.saturating_sub(2);
-    hud::put(buf, x, inner.y, &util::truncate(&s.info.cpu_brand, w as usize), th.dim(), w);
+    hud::set_bg_row(buf, inner.x, inner.y, inner.width, th.raised);
+    hud::put(buf, x, inner.y, &util::truncate(&s.info.cpu_brand, w as usize), th.text(), w);
     let Some(last) = &s.last else { return };
+    // A single-column monitor still has room for memory and transfer rates under the graph.
+    let summary = compact && inner.height >= 4;
+    if summary {
+        let y = inner.bottom() - 1;
+        let ram = format!("RAM  {} / {}", util::fmt_bytes(last.mem_used), util::fmt_bytes(last.mem_total));
+        let net = format!("↓ {}   ↑ {}", util::fmt_rate(last.rx_rate), util::fmt_rate(last.tx_rate));
+        hud::set_bg_row(buf, inner.x, y, inner.width, th.raised);
+        hud::put(buf, x, y, &ram, th.accent2(), w);
+        if util::width(&ram) + util::width(&net) + 2 <= w as usize {
+            hud::put_right(buf, x + w, y, &net, th.text());
+        }
+    }
     let cores = last.cores.len().max(1);
     let col_w: u16 = 16;
     let cols = core_columns(cores, (w / col_w).clamp(1, 8) as usize);
     let core_rows = cores.div_ceil(cols) as u16;
-    let avail = inner.height.saturating_sub(1);
+    let avail = inner.height.saturating_sub(1 + u16::from(summary));
     let core_rows = if avail >= core_rows + 3 { core_rows } else { 0 };
     let graph_h = avail.saturating_sub(core_rows + if core_rows > 0 { 1 } else { 0 });
     if graph_h > 0 {
-        let vals: Vec<f64> = s.cpu_hist.iter().map(|v| *v as f64 / 100.0).collect();
+        let start = s.cpu_hist.len().saturating_sub(usize::from(w) * 2);
+        let vals: Vec<f64> = s.cpu_hist.iter().skip(start).map(|v| *v as f64 / 100.0).collect();
+        if !vals.is_empty() {
+            let avg = vals.iter().sum::<f64>() * 100.0 / vals.len() as f64;
+            let peak = vals.iter().copied().fold(0.0, f64::max) * 100.0;
+            let stats = format!("avg {avg:.0}%  peak {peak:.0}%");
+            if util::width(&s.info.cpu_brand) + 2 + util::width(&stats) <= w as usize {
+                hud::put_right(buf, x + w, inner.y, &stats, th.accent2());
+            }
+        }
         hud::braille_area(buf, Rect::new(x, inner.y + 1, w, graph_h), &vals, th.accent_dim, th.accent);
     }
     if core_rows > 0 {
@@ -123,9 +149,9 @@ fn memory(buf: &mut Buffer, area: Rect, app: &App) {
     y += 1;
     let max = s.rx_hist.iter().chain(s.tx_hist.iter()).fold(64.0 * 1024.0, |m, v| if *v > m { *v } else { m });
     let disk_rows = last.disks.len().min(4) as u16;
-    let net_rows = bottom.saturating_sub(y + 2 + disk_rows + 1);
-    if net_rows >= 2 && y + 1 < bottom {
-        hud::put_spans(
+    let net_space = bottom.saturating_sub(y + disk_rows);
+    if net_space > 0 {
+        let end = hud::put_spans(
             buf,
             x,
             y,
@@ -138,17 +164,25 @@ fn memory(buf: &mut Buffer, area: Rect, app: &App) {
             ],
             w,
         );
-        hud::put_right(buf, x + w, y, &format!("peak {}", util::fmt_rate(max)), th.dim());
+        let peak = format!("peak {}", util::fmt_rate(max));
+        if end + 2 + util::width(&peak) as u16 <= x + w {
+            hud::put_right(buf, x + w, y, &peak, th.dim());
+        }
         y += 1;
+    }
+    if net_space >= 4 {
+        let net_rows = net_space - 2;
         let half = net_rows / 2;
         let rx: Vec<f64> = s.rx_hist.iter().map(|v| (v / max).sqrt()).collect();
         let tx: Vec<f64> = s.tx_hist.iter().map(|v| (v / max).sqrt()).collect();
-        hud::braille_area(buf, Rect::new(x, y, w, half.max(1)), &rx, th.line, th.accent2);
-        y += half.max(1);
-        if net_rows - half > 0 {
-            hud::braille_area(buf, Rect::new(x, y, w, (net_rows - half).max(1)), &tx, th.line, th.accent);
-            y += net_rows - half;
-        }
+        // Each graph stays in its rate's color, only darker toward the bottom: fading into the line color turned
+        // low rates into gray dots that matched neither label.
+        let low = |c: ratatui::style::Color| crate::theme::Theme::mix(c, th.bg, 0.4);
+        hud::braille_area(buf, Rect::new(x, y, w, half), &rx, low(th.accent2), th.accent2);
+        y += half;
+        hud::braille_area(buf, Rect::new(x, y, w, net_rows - half), &tx, low(th.accent), th.accent);
+        y += net_rows - half + 1;
+    } else if net_space >= 2 {
         y += 1;
     }
     for d in last.disks.iter().take(4) {
@@ -178,7 +212,9 @@ fn processes(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit)
         SortKey::Pid => "PID",
         SortKey::Name => "NAME",
     };
-    let tag = if app.system.filter.is_empty() {
+    let tag = if area.width < 40 {
+        format!("{total}")
+    } else if app.system.filter.is_empty() {
         format!("{total} · sort {sort_name} {arrow}")
     } else {
         format!("{}/{total} · sort {sort_name} {arrow}", procs.len())
@@ -192,33 +228,30 @@ fn processes(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit)
     let mut y = inner.y;
     if app.system.filtering || !app.system.filter.is_empty() {
         let cursor = if app.system.filtering { "▏" } else { "" };
-        hud::put_spans(
-            buf,
-            x,
-            y,
-            &[("/ ", th.accent()), (&app.system.filter, th.accent_bold()), (cursor, th.accent())],
-            w,
-        );
+        let count = format!("{} match", procs.len());
+        let room = w.saturating_sub(util::width(&count) as u16 + 2);
+        let query = util::truncate_left(&app.system.filter, room.saturating_sub(3) as usize);
+        hud::put_spans(buf, x, y, &[("/ ", th.accent()), (&query, th.accent_bold()), (cursor, th.accent())], room);
         // Match count on the right while a filter is active.
         if !app.system.filter.is_empty() {
-            hud::put_right(buf, x + w, y, &format!("{} match", procs.len()), th.dim());
+            hud::put_right(buf, x + w, y, &count, th.dim());
         }
         y += 1;
     }
-    // Columns: PID | NAME | CPU% + bar | MEM. The bar takes the spare width left after NAME's natural width (the
-    // longest listed name plus 2, at least 16), kept between 12 and 40 cells; NAME takes whatever the bar leaves.
+    // Columns: PID | NAME | CPU% + bar | MEM. NAME keeps its natural width (the longest listed name plus 2, at
+    // least 16) so the numbers stay next to the names; the bar takes all the spare width (at least 12 cells), so MEM
+    // ends at the panel's right edge. On a narrow panel NAME takes whatever the 12-cell bar leaves.
     // The longest name comes from the whole filtered list, so the columns do not move while scrolling.
-    let pid_w = 8u16;
-    let cpu_w = 7u16;
-    let mem_w = 9u16;
+    let (pid_w, cpu_w, mem_w) = if w < 36 { (7u16, 6u16, 6u16) } else { (8, 7, 9) };
     let longest = procs.iter().map(|p| util::width(&p.name)).max().unwrap_or(0);
+    let natural = (longest + 2).max(16) as u16;
     let bar_w = if w >= 70 {
-        let spare = (w as usize).saturating_sub((pid_w + cpu_w + 1 + mem_w) as usize + (longest + 2).max(16));
-        spare.clamp(12, 40) as u16
+        let spare = (w as usize).saturating_sub((pid_w + cpu_w + 1 + mem_w + natural) as usize);
+        spare.max(12) as u16
     } else {
         0
     };
-    let name_w = w.saturating_sub(pid_w + cpu_w + 1 + bar_w + mem_w);
+    let name_w = w.saturating_sub(pid_w + cpu_w + 1 + bar_w + mem_w).min(if bar_w > 0 { natural } else { u16::MAX });
     // The bars fill relative to the busiest listed process; the 5% floor keeps an idle list from showing
     // full bars for 0.1%. The colors stay by absolute load.
     let top = procs.iter().map(|p| p.cpu as f64).fold(0.0, f64::max);
@@ -234,6 +267,7 @@ fn processes(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit)
         (SortKey::Cpu, "CPU%", cpu_w, true),
     ];
     let mut cx = x;
+    hud::set_bg_row(buf, inner.x, y, inner.width, th.raised);
     for (key, label, cw, right) in cols {
         let (text, style) = header(key, label);
         let text =
@@ -249,7 +283,7 @@ fn processes(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit)
     y += 1;
 
     let rows = inner.bottom().saturating_sub(y + 1) as usize;
-    if procs.is_empty() {
+    if procs.is_empty() && rows > 0 {
         let msg = if app.sensors.last.is_none() { "sampling processes…" } else { "no process matches the filter" };
         hud::put(buf, x, y, msg, th.dim(), w);
     }
@@ -261,9 +295,17 @@ fn processes(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit)
     for (i, p) in procs.iter().enumerate().skip(offset).take(rows) {
         let ry = y + (i - offset) as u16;
         let selected = Some(i) == sel;
-        let bgc = if selected { th.sel_bg } else { th.bg };
+        let bgc = if selected {
+            th.sel_bg
+        } else if i % 2 == 1 {
+            th.raised
+        } else {
+            th.bg
+        };
+        if bgc != th.bg {
+            hud::set_bg_row(buf, inner.x, ry, inner.width, bgc);
+        }
         if selected {
-            hud::set_bg_row(buf, inner.x, ry, inner.width, th.sel_bg);
             hud::put(buf, inner.x, ry, "▌", Style::default().fg(th.accent).bg(th.sel_bg), 1);
         }
         let cpu = p.cpu as f64;

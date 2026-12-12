@@ -19,6 +19,21 @@ fn animated_app() -> App {
 }
 
 #[test]
+fn page_snapshots_follow_animation_preferences() {
+    let mut app = animated_app();
+    render(&mut app, 110, 30);
+    let first = app.last_body.as_ref().unwrap().content.as_ptr();
+    render(&mut app, 110, 30);
+    assert_eq!(first, app.last_body.as_ref().unwrap().content.as_ptr());
+    app.run(Action::Settings);
+    render(&mut app, 110, 30);
+    assert!(app.slide.is_some());
+    app.cfg.general.animations = false;
+    assert!(render(&mut app, 110, 30).contains("Transparent background"));
+    assert!(app.slide.is_none() && app.last_body.is_none());
+}
+
+#[test]
 fn page_slide_transition() {
     let mut app = animated_app();
     render(&mut app, 110, 30);

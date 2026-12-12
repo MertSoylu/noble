@@ -463,11 +463,12 @@ impl Theme {
         }
     }
 
-    /// Color by fill level: normal → warning → critical.
+    /// Color by fill level: normal → warning (from 75%) → critical (from 90%). A disk, quota or core that is merely busy
+    /// keeps the normal color, so the warning colors mean something when they show.
     pub fn level(&self, pct: f64) -> Color {
-        if pct >= 85.0 {
+        if pct >= 90.0 {
             self.crit
-        } else if pct >= 60.0 {
+        } else if pct >= 75.0 {
             self.warn
         } else {
             self.accent

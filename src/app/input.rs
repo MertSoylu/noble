@@ -1158,6 +1158,7 @@ impl App {
             Hit::Port(port) => self.open_link(crate::term::link::Link::Url(format!("http://localhost:{port}"))),
             Hit::TabClose(i) => self.request_close_tab(i),
             Hit::NewTab => self.run(Action::NewTab),
+            Hit::HomeAction(action) => self.run(action),
             Hit::Palette => self.run(Action::Palette),
             Hit::HiddenTabs => self.open_tab_list(),
             Hit::FocusAlert(i) => self.go_tab(i + 1),
@@ -1247,6 +1248,10 @@ impl App {
             // The same action as Home's `a` key.
             Hit::AddProject => self.run(Action::AddProjectFolder),
             Hit::AiRefresh => self.refresh_ai(),
+            Hit::SettingsSection(first) => {
+                self.settings_sel = first;
+                self.settings_follow = true;
+            }
             Hit::Setting(i)
                 if self.settings_items().get(i)
                     == Some(&super::SettingItem::Setting(super::SettingKey::TermColors)) =>
@@ -1384,7 +1389,7 @@ impl App {
             return 1;
         };
         // The chip is drawn right-aligned, two columns inside the row (see `ui::settings::setting_row`).
-        let w = crate::util::width(&format!("‹ {} ›", self.setting_value(key))) as u16;
+        let w = crate::util::width(&self.setting_choice(key, row.width)) as u16;
         let start = row.right().saturating_sub(2).saturating_sub(w);
         if x >= start && x < start + w / 2 { -1 } else { 1 }
     }

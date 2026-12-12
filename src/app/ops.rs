@@ -108,7 +108,12 @@ impl App {
             Action::ResizeUp => self.nudge(Dir::Col, -0.05),
             Action::ResizeDown => self.nudge(Dir::Col, 0.05),
             Action::Palette => self.open_palette(),
-            Action::Help => self.overlay = Some(Overlay::Help(HelpState::default())),
+            Action::Help => {
+                self.overlay = Some(Overlay::Help(HelpState::default()));
+                if !self.ui_state.data.help_seen {
+                    self.edit_ui_state(|d| d.help_seen = true);
+                }
+            }
             Action::Quit => self.request_quit(),
             Action::ReloadConfig => self.reload_config(true),
             Action::OpenConfig => self.open_config(),
@@ -828,7 +833,12 @@ impl App {
 
     /// Home's `T` (tasks) is free unless a shown launcher uses that key: launchers are checked first.
     pub fn tasks_key_free(&self) -> bool {
-        !self.quick_launchers().any(|(_, l)| l.key.starts_with('T'))
+        self.home_key_free('T')
+    }
+
+    /// No quick launcher holds Home's single key `c` (launchers are checked before Home's own keys).
+    pub fn home_key_free(&self, c: char) -> bool {
+        !self.quick_launchers().any(|(_, l)| l.key.starts_with(c))
     }
 
     /// Runs a quick task of the selected project (a card chip) in a new tab there.
@@ -852,7 +862,18 @@ impl App {
         self.new_tab(path, None, Some(name));
     }
 
+    /// Headless apps (tests, the screenshot example) start no program outside NOBLE: a test that clicks "Folder" or
+    /// a link would otherwise open the file manager, browser or editor on the developer's desktop (explorer.exe opens
+    /// Documents for the demo projects' made-up folders). They still answer with the same toast.
+    pub(crate) fn starts_programs(&self) -> bool {
+        self.services.is_some()
+    }
+
     pub fn open_in_file_manager(&mut self, path: &Path) {
+        if !self.starts_programs() {
+            self.toast(ToastLevel::Info, format!("opened {}", crate::util::tilde(path)));
+            return;
+        }
         // No file manager without a graphical session (SSH, console): a shell tab there instead.
         if !crate::util::has_desktop() {
             self.open_project_shell(path.to_path_buf());
@@ -915,7 +936,9 @@ impl App {
             return;
         }
         let report = Some((self.tx.clone(), format!("could not open an editor for {}", crate::util::tilde(&path))));
-        let result = if cfg!(windows) {
+        let result = if !self.starts_programs() {
+            Ok(())
+        } else if cfg!(windows) {
             crate::util::spawn_reporting(std::process::Command::new("notepad").arg(&path), report)
         } else if cfg!(target_os = "macos") {
             crate::util::spawn_reporting(std::process::Command::new("open").arg("-t").arg(&path), report)

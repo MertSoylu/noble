@@ -427,6 +427,12 @@ impl App {
         }
     }
 
+    /// Keep the arrows and at least eight label cells. Mouse hit testing uses the same width.
+    pub(crate) fn setting_choice(&self, key: SettingKey, row_width: u16) -> String {
+        let value = crate::util::truncate(&self.setting_value(key), row_width.saturating_sub(18) as usize);
+        format!("‹ {value} ›")
+    }
+
     /// The config text a Settings change is written into (`config::read_for_settings`): `None` while the file
     /// does not parse, with a toast that opens the broken line.
     fn config_text_for_settings(&mut self) -> Option<String> {
