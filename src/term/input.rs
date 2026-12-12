@@ -353,7 +353,9 @@ pub fn encode_mouse(
                     let mut buf = [0u8; 4];
                     out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
                 } else {
-                    out.push(v.min(255) as u8);
+                    // The legacy form has one byte per value. xterm sends no event when a position does not fit
+                    // (older versions clamped), so a click far right is never reported at a wrong place.
+                    out.push(u8::try_from(v).ok()?);
                 }
             }
             Some(out)
@@ -459,6 +461,27 @@ mod tests {
         assert_eq!(enc(KeyCode::BackTab, KeyModifiers::CONTROL | KeyModifiers::SHIFT), b"\x1b[Z");
         assert_eq!(enc(KeyCode::Tab, KeyModifiers::ALT), b"\x1b\t");
         assert_eq!(enc(KeyCode::Tab, KeyModifiers::CONTROL), b"\t");
+    }
+
+    #[test]
+    fn mouse_default_encoding_drops_positions_past_the_byte_limit() {
+        let ev = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 0,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        };
+        let enc = |c, r| encode_mouse(&ev, c, r, MouseProtocolMode::PressRelease, MouseProtocolEncoding::Default);
+        // 0-based 222 is the last position that fits: 222 + 1 + 32 = 255.
+        assert_eq!(enc(222, 222).unwrap(), vec![0x1b, b'[', b'M', 32, 255, 255]);
+        assert_eq!(enc(223, 0), None);
+        assert_eq!(enc(0, 223), None);
+        assert_eq!(enc(500, 500), None);
+        // SGR and UTF-8 have their own, larger limits.
+        let sgr = encode_mouse(&ev, 300, 0, MouseProtocolMode::PressRelease, MouseProtocolEncoding::Sgr).unwrap();
+        assert_eq!(sgr, b"\x1b[<0;301;1M");
+        let utf8 = encode_mouse(&ev, 300, 0, MouseProtocolMode::PressRelease, MouseProtocolEncoding::Utf8).unwrap();
+        assert_eq!(utf8, "\x1b[M \u{14d}!".as_bytes());
     }
 
     fn kitty() -> KeyMode {

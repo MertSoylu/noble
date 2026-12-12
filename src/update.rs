@@ -20,7 +20,7 @@ pub fn current() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
-/// "v1.2.3", "1.2.3-beta.1" → (1, 2, 3). The pre-release suffix is ignored.
+/// "v1.2.3", "1.2.3-beta.1" → (1, 2, 3). The pre-release suffix is left out (`is_newer` compares it).
 pub fn parse_version(s: &str) -> Option<(u64, u64, u64)> {
     let s = s.trim().trim_start_matches(['v', 'V']);
     let core = s.split(['-', '+']).next()?;
@@ -29,11 +29,37 @@ pub fn parse_version(s: &str) -> Option<(u64, u64, u64)> {
     parts.next().is_none().then_some(v)
 }
 
-/// Is `latest` newer than `current` (an unreadable version never counts as newer).
+/// Is `latest` newer than `current` (an unreadable version never counts as newer). As in semver, a pre-release comes
+/// before its release (`1.2.0-rc.1` < `1.2.0`), and two pre-releases of one version compare by their identifiers.
 pub fn is_newer(latest: &str, current: &str) -> bool {
     match (parse_version(latest), parse_version(current)) {
-        (Some(l), Some(c)) => l > c,
+        (Some(l), Some(c)) if l != c => l > c,
+        (Some(_), Some(_)) => pre_release_order(pre_release(latest), pre_release(current)).is_gt(),
         _ => false,
+    }
+}
+
+/// The pre-release part of a version ("1.2.0-rc.1+build" → "rc.1"); `None` for a release.
+fn pre_release(s: &str) -> Option<&str> {
+    let s = s.trim().split('+').next()?;
+    s.split_once('-').map(|(_, pre)| pre).filter(|pre| !pre.is_empty())
+}
+
+/// Semver's pre-release precedence: a release is above any pre-release; identifiers compare one by one, numbers
+/// numerically and below words, words by ASCII; a longer list wins when the shorter one is its prefix.
+fn pre_release_order(a: Option<&str>, b: Option<&str>) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    match (a, b) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Greater,
+        (Some(_), None) => Ordering::Less,
+        (Some(a), Some(b)) => {
+            let key = |id: &str| match id.parse::<u64>() {
+                Ok(n) if id.bytes().all(|c| c.is_ascii_digit()) => (0, n, String::new()),
+                _ => (1, 0, id.to_string()),
+            };
+            a.split('.').map(key).cmp(b.split('.').map(key))
+        }
     }
 }
 
@@ -637,6 +663,24 @@ mod tests {
         assert!(!is_newer("1.0.0", "1.0.0"));
         assert!(!is_newer("0.9.0", "1.0.0"));
         assert!(!is_newer("garbage", "1.0.0"));
+    }
+
+    /// A pre-release build is offered its release, and a later pre-release of it; a release is never offered a
+    /// pre-release of itself.
+    #[test]
+    fn pre_releases_come_before_their_release() {
+        assert!(is_newer("1.2.0", "1.2.0-rc.1"));
+        assert!(is_newer("v1.2.0", "1.2.0-beta"));
+        assert!(!is_newer("1.2.0-rc.1", "1.2.0"));
+        assert!(!is_newer("1.2.0-rc.1", "1.2.0-rc.1"));
+        assert!(is_newer("1.2.0-rc.2", "1.2.0-rc.1"));
+        assert!(is_newer("1.2.0-rc.10", "1.2.0-rc.9"), "numbers compare as numbers");
+        assert!(is_newer("1.2.0-rc", "1.2.0-beta.3"), "words compare by ASCII");
+        assert!(is_newer("1.2.0-alpha.1", "1.2.0-alpha"), "a longer list wins");
+        assert!(is_newer("1.2.0-alpha.beta", "1.2.0-alpha.1"), "a word is above a number");
+        assert!(!is_newer("1.2.0+build.5", "1.2.0"), "build metadata does not count");
+        assert!(is_newer("1.2.1-rc.1", "1.2.0"), "the numbers come first");
+        assert!(!is_newer("1.1.9", "1.2.0-rc.1"));
     }
 
     #[test]

@@ -10,8 +10,13 @@ All notable changes to NOBLE are documented here. The format is based on
 - The Settings row for focus mode shows the running mode, as prefix f leaves it: after prefix f it used to show the
   config value (Off while focus mode was on), and ← could not turn it off. Changing it there sets the mode and writes
   the value.
+- A pre-release build (`1.2.0-rc.1`) is told about its release (`1.2.0`) and about a later pre-release; the update
+  check and `noble update` used to ignore the pre-release part and call it up to date.
 - A quota window whose reset time the provider rounds differently from one fetch to the next (a second or a minute)
   no longer shows a false "quota reset" notice and a second "usage at N%" warning; a later window still does.
+- A mouse click, drag or wheel turn past column or row 223 is no longer reported at a wrong position to a program
+  that uses the legacy (X10) mouse encoding; like xterm, NOBLE sends no event there (SGR and UTF-8 reports are
+  unchanged).
 - Backspace and ctrl+u in the command palette select the best match again, as typing does; Enter used to run
   whatever command had moved to the old selected row.
 - Alt+Shift+Tab (and Alt with the back tab) reaches a program as ESC ESC [ Z, like xterm; the Alt used to be lost and
@@ -20,6 +25,8 @@ All notable changes to NOBLE are documented here. The format is based on
   folders: trimming the list kept the higher scoring old entries and dropped the new one.
 - A notification that arrives while four error notifications are on screen now shows, and the oldest error
   makes room for it; it used to be dropped before it was seen (its outer terminal notification still went out).
+- A background tab's notification no longer rings the outer terminal's bell while the NOBLE window is in front; the
+  desktop notification was already skipped then, the bell (a taskbar flash, a tab mark) was not.
 - The quota history behind Home's graph and pace forecast keeps recording after the system clock stepped back (a time
   sync, a resumed virtual machine); it used to stop until the clock passed the newest sample again.
 - A paste into the command palette selects the best match again, as typing does; Enter used to run whatever item
@@ -28,10 +35,16 @@ All notable changes to NOBLE are documented here. The format is based on
   until the pointer came back and moved.
 - A quota reset time sent as a date and time without an offset (or with a zone annotation such as
   `[Europe/Paris]`) is no longer read as midnight of that day, which showed the quota as resetting too early.
+- A duel task or a launcher argument with a `'` in it now reaches the program intact when the shell is nushell: it is quoted with double quotes, since nushell's single quotes cannot hold one.
 - A quota reset time that a provider sends as `"0"`, a negative number, `"NaN"` or `"inf"` in a string is ignored like
   the same value sent as a number, instead of showing the quota as resetting now (or never).
+- Restoring a saved split whose focused pane could not start no longer moves the focus to an unrelated pane: the
+  saved pane keeps it, and the nearest pane that did start takes it when the focused one failed.
 - A key binding written `shift+<letter>` (`shift+t`) now fires on Shift and that letter (the key that types `T`);
   it used to fire on the plain letter instead.
+- A session that could not be written (disk full, no permission) is no longer counted as saved: NOBLE tries again
+  every few seconds instead of waiting for the next tab change, and reports the failure again when it fails anew
+  after a successful save, not only once per run.
 - A terminal color scheme whose name holds a `"` or a `\` (from Windows Terminal's settings) is saved when picked in
   Settings, the scheme picker or the welcome card; it used to be refused as invalid TOML and last only that session.
 - Dragging a pane title over a tab that closed since the last frame (its shell ended) no longer crashes.
