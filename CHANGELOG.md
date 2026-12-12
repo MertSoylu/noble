@@ -98,6 +98,7 @@ All notable changes to NOBLE are documented here. The format is based on
   PSReadLine is ready was echoed but never ran on macOS CI.
 
 ### Documentation
+- The README screenshots show the current version (they still read v1.15.0).
 - The README's command list names `noble panes` and `noble send`, and `noble --help` says what `update --check` does.
 - CONTRIBUTING's source tree lists every module, the agent, duel, update and terminal ones included.
 
