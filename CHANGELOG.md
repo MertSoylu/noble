@@ -12,6 +12,9 @@ All notable changes to NOBLE are documented here. The format is based on
   the value.
 - A quota window whose reset time the provider rounds differently from one fetch to the next (a second or a minute)
   no longer shows a false "quota reset" notice and a second "usage at N%" warning; a later window still does.
+- A mouse click, drag or wheel turn past column or row 223 is no longer reported at a wrong position to a program
+  that uses the legacy (X10) mouse encoding; like xterm, NOBLE sends no event there (SGR and UTF-8 reports are
+  unchanged).
 - Backspace and ctrl+u in the command palette select the best match again, as typing does; Enter used to run
   whatever command had moved to the old selected row.
 - A folder opened for the first time is no longer missing from the recent list when that list is full of often used
