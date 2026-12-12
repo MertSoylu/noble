@@ -25,6 +25,10 @@ All notable changes to NOBLE are documented here. The format is based on
   makes room for it; it used to be dropped before it was seen (its outer terminal notification still went out).
 - The quota history behind Home's graph and pace forecast keeps recording after the system clock stepped back (a time
   sync, a resumed virtual machine); it used to stop until the clock passed the newest sample again.
+- Turning on agent status hooks works for a settings file with comments or trailing commas (a hand-edited
+  `~/.claude/settings.json`, `~/.cursor/hooks.json`, Codex, Copilot or Antigravity hooks); it used to fail with
+  "cannot parse". The file is written back as plain JSON, so its comments are not kept; the backup
+  (`*.noble-bak`) holds the original text with them.
 - A paste into the command palette selects the best match again, as typing does; Enter used to run whatever item
   was selected before the paste.
 - A notification under the pointer counts down again when the window loses focus; it used to stay on screen
