@@ -78,8 +78,10 @@ impl App {
         // Pasted text is not a command key: a pending prefix is dropped.
         self.prefix_armed = false;
         match &mut self.overlay {
+            // Like a typed character: the query changed, so the best match is selected again.
             Some(Overlay::Palette(st)) => {
                 st.query.push_str(text.lines().next().unwrap_or(""));
+                st.selected = 0;
                 st.refilter();
                 return;
             }
