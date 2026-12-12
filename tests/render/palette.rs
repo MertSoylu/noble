@@ -396,3 +396,20 @@ fn paste_reaches_every_filter() {
     paste(&mut app, "split\nignored");
     assert!(matches!(&app.overlay, Some(Overlay::Bindings(st)) if st.query == "split" && st.selected == 0));
 }
+
+/// A paste into the palette counts as typing: the best match is selected again, so Enter runs it and not the item
+/// that was selected before.
+#[test]
+fn paste_into_the_palette_selects_the_best_match() {
+    use crossterm::event::Event;
+    use noble::app::Overlay;
+    let mut app = demo_app(110, 30);
+    app.run(Action::Palette);
+    for _ in 0..5 {
+        app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    }
+    app.handle(AppEvent::Input(Event::Paste("tab".into())));
+    let Some(Overlay::Palette(st)) = &app.overlay else { panic!("the palette is open") };
+    assert!(st.matches.len() > 5, "{} matches", st.matches.len());
+    assert_eq!(st.selected, 0);
+}
