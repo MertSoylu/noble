@@ -194,7 +194,8 @@ impl App {
         if self.cfg.terminal.notify {
             self.outer_notice = Some(message.clone());
             self.toast_target(ToastLevel::Info, message, target);
-            self.outer_bell = true;
+            // Like the desktop notification: no bell while the window is known to be in front.
+            self.outer_bell = self.window_focused != Some(true);
         }
     }
 
@@ -337,6 +338,22 @@ mod tests {
         app.toasts.clear();
         app.notify(&PaneSignal { notice: Some("visible note".into()), ..signal(pane, true) });
         assert_eq!(app.toasts.last().map(|t| t.target.clone()), Some(want));
+    }
+
+    /// A background tab's notification rings the outer terminal's bell unless the window is known to be in front,
+    /// like the desktop notification (`outer_notice`, which the frame loop skips while focused).
+    #[test]
+    fn no_outer_bell_while_the_window_is_focused() {
+        let (mut app, pane) = app_with_two_tabs();
+        app.cfg.terminal.notify = true;
+        app.view = View::Term(0);
+        let notice = || PaneSignal { notice: Some("agent says hi".into()), ..signal(pane, false) };
+        for (focused, bell) in [(Some(true), false), (Some(false), true), (None, true)] {
+            app.window_focused = focused;
+            app.outer_bell = false;
+            app.notify(&notice());
+            assert_eq!(app.outer_bell, bell, "focused: {focused:?}");
+        }
     }
 
     /// A pane that is not in any tab (closed) raises nothing.
