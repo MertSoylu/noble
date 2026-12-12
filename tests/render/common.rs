@@ -361,6 +361,33 @@ pub(crate) fn pump_until(app: &mut App, what: &str, done: impl Fn(&App) -> bool)
     }
 }
 
+/// Types `line` and Enter into `pane`, then waits for `done`; when it has not happened after 5 s, Enter is sent again
+/// (the line is still in the shell's input then). pwsh prints its prompt before PSReadLine is ready, slowest on
+/// macOS: a line typed in between is echoed but its Enter can be lost, so the command never runs. The wait between
+/// tries is long so that a second Enter does not reach the program the line started.
+pub(crate) fn run_line_until(
+    app: &mut App,
+    pane: noble::term::layout::PaneId,
+    line: &str,
+    what: &str,
+    done: impl Fn(&App) -> bool,
+) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    app.panes[&pane].write(format!("{line}\r").as_bytes());
+    loop {
+        let next = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < next {
+            app.pump();
+            if done(app) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(std::time::Instant::now() < deadline, "{what} never happened\n{}", render(app, 110, 30));
+        app.panes[&pane].write(b"\r");
+    }
+}
+
 /// Presses Enter until `done` holds, sending it again every 300 ms. A key sent before a program is reading input
 /// can be lost: the cmd.exe agent's `pause` (CI, Windows) kept waiting after one Enter sent as soon as its title
 /// showed. An Enter that lands at the shell prompt only makes an empty line, so repeating it does no harm.

@@ -256,10 +256,11 @@ fn check_agent_lifecycle(shell: &str) {
     // (slowest on macOS) and drops keys typed in between: let it settle first.
     wait_idle(&mut app, pane);
     let codex = fake_agent(&app.shell, "codex");
-    app.panes[&pane].write(format!("{codex}\r").as_bytes());
     // Wait for this agent: cmd.exe's console title can lag behind for a moment (ConPTY reports it on its own
     // schedule), so the first state seen may still come from the previous program.
-    pump_until(&mut app, &format!("{shell}: second agent"), |a| a.agent_state(pane).is_some_and(|(k, _)| k == "codex"));
+    run_line_until(&mut app, pane, &codex, &format!("{shell}: second agent"), |a| {
+        a.agent_state(pane).is_some_and(|(k, _)| k == "codex")
+    });
     assert_eq!(app.agent_state(pane), Some(("codex", AgentState::Running)), "{shell}");
     // An elevated cmd.exe prefixes its title with "Administrator: ", which the tab's 16-character
     // label cuts before the program name; the pane label still carries it. Other shells show it.
@@ -964,8 +965,7 @@ fn check_agent_messages(shell: &str) {
     let plain = app.tabs[0].focus;
     assert!(a != b && b != plain);
     wait_idle(&mut app, b);
-    app.panes[&b].write(format!("{claude}\r").as_bytes());
-    pump_until(&mut app, &format!("{shell}: agent titles"), |app| {
+    run_line_until(&mut app, b, &claude, &format!("{shell}: agent titles"), |app| {
         app.panes[&a].label().contains("codex") && app.panes[&b].label().contains("Claude Code")
     });
     wait_idle(&mut app, plain);
@@ -1084,8 +1084,7 @@ fn check_enter_after_agent_exit(shell: &str) {
     app.run(Action::SplitRight);
     let b = app.tabs[0].focus;
     wait_idle(&mut app, b);
-    app.panes[&b].write(format!("{claude}\r").as_bytes());
-    pump_until(&mut app, &format!("{shell}: agent titles"), |app| {
+    run_line_until(&mut app, b, &claude, &format!("{shell}: agent titles"), |app| {
         app.panes[&a].label().contains("codex") && app.panes[&b].label().contains("Claude Code")
     });
     for id in [a, b] {

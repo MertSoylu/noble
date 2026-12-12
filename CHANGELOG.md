@@ -84,6 +84,8 @@ All notable changes to NOBLE are documented here. The format is based on
   output with quoted names, `gh pr view` and `claude agents` replies, and the agents' resume session ids.
 - The render test for a queued Enter after the agent exited repeats the Enter that ends its fake agent, as the other
   agent tests do: one sent before cmd.exe's `pause` reads input could be lost on Windows CI.
+- The agent tests that start a fake agent with a typed line send Enter again when pwsh lost it: a line typed before
+  PSReadLine is ready was echoed but never ran on macOS CI.
 
 ### Documentation
 - The README's command list names `noble panes` and `noble send`, and `noble --help` says what `update --check` does.
