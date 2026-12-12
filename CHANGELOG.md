@@ -33,6 +33,7 @@ All notable changes to NOBLE are documented here. The format is based on
   until the pointer came back and moved.
 - A quota reset time sent as a date and time without an offset (or with a zone annotation such as
   `[Europe/Paris]`) is no longer read as midnight of that day, which showed the quota as resetting too early.
+- A duel task or a launcher argument with a `'` in it now reaches the program intact when the shell is nushell: it is quoted with double quotes, since nushell's single quotes cannot hold one.
 - A quota reset time that a provider sends as `"0"`, a negative number, `"NaN"` or `"inf"` in a string is ignored like
   the same value sent as a number, instead of showing the quota as resetting now (or never).
 - Restoring a saved split whose focused pane could not start no longer moves the focus to an unrelated pane: the
