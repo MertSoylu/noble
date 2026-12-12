@@ -38,8 +38,11 @@ pub fn reset_at(v: &Value, keys: &[&str]) -> Option<i64> {
                 {
                     return Some(t.as_second());
                 }
-                // A bare date is midnight UTC.
-                if let Ok(d) = s.parse::<jiff::civil::Date>() {
+                // A bare date is midnight UTC. jiff's date parser also takes a date and time and drops the time, so only a
+                // string that is nothing but a date gets here: an instant with no offset is not taken as midnight.
+                if s.len() == 10
+                    && let Ok(d) = s.parse::<jiff::civil::Date>()
+                {
                     return d.to_zoned(jiff::tz::TimeZone::UTC).ok().map(|z| z.timestamp().as_second());
                 }
                 // A number in a string counts like a number: only a positive, finite one is a time ("0", "-5", "NaN"
@@ -210,6 +213,19 @@ mod tests {
         assert_eq!(w.used, 90);
         assert!(window_from(&json!({"unlimited": true, "entitlement": 0}), "P").is_none());
         assert!(window_from(&json!({"foo": 1}), "P").is_none());
+    }
+
+    /// A date with a time but no offset, or with a zone annotation, is not a known instant: it is skipped (the next key
+    /// is tried), never read as midnight of that day. A bare date is midnight UTC.
+    #[test]
+    fn reset_at_keeps_the_time_of_day_or_skips_it() {
+        let keys = ["a", "b"];
+        let midnight = "2026-09-22T00:00:00Z".parse::<jiff::Timestamp>().unwrap().as_second();
+        assert_eq!(reset_at(&json!({ "a": "2026-09-22" }), &keys), Some(midnight));
+        for s in ["2026-09-22T18:00:00", "2026-09-22 18:00:00", "2026-09-22T18:00:00+02:00[Europe/Paris]"] {
+            assert_eq!(reset_at(&json!({ "a": s }), &keys), None, "{s}");
+            assert_eq!(reset_at(&json!({ "a": s, "b": 1_779_459_394 }), &keys), Some(1_779_459_394), "{s}");
+        }
     }
 
     #[test]
