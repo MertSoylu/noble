@@ -10,6 +10,8 @@ All notable changes to NOBLE are documented here. The format is based on
 - The Settings row for focus mode shows the running mode, as prefix f leaves it: after prefix f it used to show the
   config value (Off while focus mode was on), and ← could not turn it off. Changing it there sets the mode and writes
   the value.
+- A pre-release build (`1.2.0-rc.1`) is told about its release (`1.2.0`) and about a later pre-release; the update
+  check and `noble update` used to ignore the pre-release part and call it up to date.
 - A quota window whose reset time the provider rounds differently from one fetch to the next (a second or a minute)
   no longer shows a false "quota reset" notice and a second "usage at N%" warning; a later window still does.
 - A mouse click, drag or wheel turn past column or row 223 is no longer reported at a wrong position to a program
