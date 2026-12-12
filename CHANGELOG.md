@@ -27,6 +27,9 @@ All notable changes to NOBLE are documented here. The format is based on
   desktop notification was already skipped then, the bell (a taskbar flash, a tab mark) was not.
 - The quota history behind Home's graph and pace forecast keeps recording after the system clock stepped back (a time
   sync, a resumed virtual machine); it used to stop until the clock passed the newest sample again.
+- Settings no longer refuses to save, or writes a key in the wrong place, when `config.toml` has a multi-line array
+  whose continuation line starts with `[` (for example `x = [` then `[1],`): such a line was read as a table
+  header.
 - A paste into the command palette selects the best match again, as typing does; Enter used to run whatever item
   was selected before the paste.
 - A notification under the pointer counts down again when the window loses focus; it used to stay on screen
