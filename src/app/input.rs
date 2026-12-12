@@ -70,6 +70,11 @@ impl App {
                 self.window_focused = Some(false);
                 self.focus_top_since = None;
                 self.update_link_hover(None, KeyModifiers::NONE);
+                // The pointer may leave the window without another mouse event: a held notification counts down again.
+                let now = Instant::now();
+                for t in self.toasts.iter_mut() {
+                    t.set_hovered(false, now);
+                }
             }
         }
     }
