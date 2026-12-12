@@ -1403,7 +1403,17 @@ impl App {
         self.warn_pace(state, now);
         for w in &usage.windows {
             let key = (state.id.to_string(), w.label.clone(), w.resets_at);
-            if w.used < limit || self.quota_warned.contains(&key) {
+            // Once per window: a reset time within `pace::SAME_WINDOW_SLACK` of one already warned for is that window,
+            // only rounded differently by the provider.
+            let warned = self.quota_warned.iter().any(|(id, label, at)| {
+                *id == key.0
+                    && *label == key.1
+                    && match (*at, key.2) {
+                        (Some(at), Some(r)) => !crate::pace::warn_due(Some(at), r),
+                        (at, r) => at == r,
+                    }
+            });
+            if w.used < limit || warned {
                 continue;
             }
             self.quota_warned.insert(key);

@@ -7,6 +7,8 @@ All notable changes to NOBLE are documented here. The format is based on
 ## [Unreleased]
 
 ### Fixed
+- A quota window whose reset time the provider rounds differently from one fetch to the next (a second or a minute)
+  no longer shows a false "quota reset" notice and a second "usage at N%" warning; a later window still does.
 - A folder opened for the first time is no longer missing from the recent list when that list is full of often used
   folders: trimming the list kept the higher scoring old entries and dropped the new one.
 - The quota history behind Home's graph and pace forecast keeps recording after the system clock stepped back (a time
