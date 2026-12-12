@@ -1165,3 +1165,25 @@ fn write_panes(app: &mut App, sgr: &str, glyphs: &str) {
         app.panes[&id].parser().process(bytes.as_bytes());
     }
 }
+
+/// Only the second quick click on a cell is a double click: the third click selects a line and the fourth starts the
+/// streak over, so neither opens the tab rename prompt again.
+#[test]
+fn third_and_fourth_quick_clicks_are_not_double_clicks() {
+    use noble::app::{Hit, Overlay};
+    let mut app = demo_app(110, 30);
+    app.new_tab(std::env::temp_dir(), None, Some("one".into()));
+    render(&mut app, 110, 30);
+    let tab = find_hit(&app, |h| *h == Hit::Tab(0)).unwrap();
+    let (x, y) = (tab.x + 2, tab.y);
+    click(&mut app, x, y);
+    assert!(app.overlay.is_none(), "a single click opened the rename prompt");
+    click(&mut app, x, y);
+    assert!(matches!(app.overlay, Some(Overlay::Prompt(_))), "a double click did not open the rename prompt");
+    for n in [3, 4] {
+        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(app.overlay.is_none());
+        click(&mut app, x, y);
+        assert!(app.overlay.is_none(), "click number {n} counted as a double click");
+    }
+}

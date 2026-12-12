@@ -243,6 +243,11 @@ impl ShellSpec {
     fn quote(&self, word: &str) -> String {
         match self.kind() {
             ShellKind::Fish => format!("'{}'", word.replace('\\', r"\\").replace('\'', r"\'")),
+            // Nushell's single quotes have no escape at all, so a `'` would end them: its double quotes take `\"` and
+            // `\\`, and a plain (not `$"…"`) double-quoted string interpolates nothing.
+            ShellKind::Posix if self.label().eq_ignore_ascii_case("nu") => {
+                format!("\"{}\"", word.replace('\\', r"\\").replace('"', "\\\""))
+            }
             _ => format!("'{}'", word.replace('\'', r"'\''")),
         }
     }
@@ -2242,6 +2247,13 @@ mod tests {
         }
         let fish = ShellSpec::new("/usr/bin/fish", vec![]);
         assert_eq!(fish.quote_arg(r"a\b'c $(x) ü").as_deref(), Some(r"'a\\b\'c $(x) ü'"));
+        // Nushell: double quotes with `\"` and `\\`, since its single quotes cannot hold a `'`.
+        for program in ["nu", "/usr/local/bin/nu"] {
+            let nu = ShellSpec::new(program, vec![]);
+            assert_eq!(nu.quote_arg("it's").as_deref(), Some(r#""it's""#), "{program}");
+            assert_eq!(nu.quote_arg(r#"a\b"c $x (ls) ü"#).as_deref(), Some(r#""a\\b\"c $x (ls) ü""#), "{program}");
+            assert_eq!(nu.command_with_arg("claude", "fix 'it'").as_deref(), Some(r#"claude "fix 'it'""#));
+        }
 
         let bash = ShellSpec::new("bash", vec![]);
         assert_eq!(bash.command_with_arg("vim +3", "/tmp/a b;c").as_deref(), Some("vim +3 '/tmp/a b;c'"));

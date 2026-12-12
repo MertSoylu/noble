@@ -828,6 +828,16 @@ fn bracket_depth(line: &str, mut depth: usize) -> usize {
     depth
 }
 
+/// Brackets a line opens and leaves open (`x = [` gives 1): what the next lines continue. Comments, blank and
+/// header lines open none (a header starting a line is never a continuation).
+fn value_depth(line: &str) -> usize {
+    let t = line.trim();
+    if t.is_empty() || t.starts_with('#') || t.starts_with('[') {
+        return 0;
+    }
+    bracket_depth(strip_value(t), 0)
+}
+
 /// The delimiter of the multi-line string (`"""` or `'''`) still open after `line`, given the one open before it.
 /// Quotes of single-line strings and comments are skipped, so a `"""` inside them does not count.
 fn multiline_after(line: &str, open: Option<&'static str>) -> Option<&'static str> {
@@ -930,12 +940,19 @@ pub fn set_value(text: &str, section: &str, key: &str, value_toml: &str) -> Stri
     let mut section_seen = false;
     let mut done = false;
     let mut string_open: Option<&'static str> = None;
+    // Brackets of a multi-line array still open: its lines are values, so `[1],` is no header.
+    let mut depth = 0;
     let mut lines = text.lines();
     while let Some(line) = lines.next() {
         let trimmed = line.trim();
         let inside_string = string_open.is_some();
         string_open = multiline_after(line, string_open);
         if inside_string {
+            out.push(line.to_string());
+            continue;
+        }
+        if depth > 0 {
+            depth = bracket_depth(line, depth);
             out.push(line.to_string());
             continue;
         }
@@ -975,6 +992,7 @@ pub fn set_value(text: &str, section: &str, key: &str, value_toml: &str) -> Stri
             }
             continue;
         }
+        depth = value_depth(line);
         out.push(line.to_string());
     }
     if !done {
@@ -1612,6 +1630,32 @@ providers = [\"claude\", \"gemini\"]
         let out = checked_theme(text).unwrap();
         assert_eq!(theme_of(&out), "ice");
         assert!(!out.contains("[x]") && out.contains("operator"), "{out}");
+    }
+
+    /// A continuation line of a multi-line array that starts with `[` is a value, not a header: the key goes
+    /// into its own section, once, and the file still parses.
+    #[test]
+    fn set_value_ignores_nested_array_lines() {
+        let nested = "[general]\nx = [\n  [1],\n  [2]\n]\ntheme = \"amber\"\n";
+        let out = checked_theme(nested).unwrap();
+        assert_eq!(theme_of(&out), "ice");
+        assert_eq!(out.matches("theme").count(), 1, "{out}");
+        // The key is missing from the section that follows the array: it is added to that section.
+        let text = "[general]\nx = [\n  [1],\n  [2]\n]\n\n[other]\ny = 1\n";
+        let out = checked_theme(text).unwrap();
+        assert_eq!(theme_of(&out), "ice");
+        assert_eq!(out.matches("theme").count(), 1, "{out}");
+        assert!(out.find("theme").unwrap() < out.find("[other]").unwrap(), "{out}");
+        // An array of strings whose element line starts with `[`, and a header-looking line after it.
+        let text = "[general]\ntheme = \"amber\"\nnotes = [\n  \"[a]\",\n  [\"b\"],\n]\n[other]\ny = 1\n";
+        let out = checked_theme(text).unwrap();
+        assert_eq!(theme_of(&out), "ice");
+        assert_eq!(out.matches("theme").count(), 1, "{out}");
+        // The replaced value is itself a nested array.
+        let text = "[general]\ntheme = [\n  [1],\n]\n[other]\ny = 1\n";
+        let out = checked_theme(text).unwrap();
+        assert_eq!(theme_of(&out), "ice");
+        assert!(!out.contains("[1]"), "{out}");
     }
 
     /// The check refuses a result that does not hold the value, whatever the reason.

@@ -19,28 +19,45 @@ All notable changes to NOBLE are documented here. The format is based on
   unchanged).
 - Backspace and ctrl+u in the command palette select the best match again, as typing does; Enter used to run
   whatever command had moved to the old selected row.
+- Alt+Shift+Tab (and Alt with the back tab) reaches a program as ESC ESC [ Z, like xterm; the Alt used to be lost and
+  the program saw a plain Shift+Tab. Kitty and Windows console modes are unchanged.
 - A folder opened for the first time is no longer missing from the recent list when that list is full of often used
   folders: trimming the list kept the higher scoring old entries and dropped the new one.
+- Only the second quick click on a spot is a double click: a third or fourth click in a row no longer renames the
+  tab, opens the project or starts the key capture again (the fourth click used to count as a double click after the
+  streak had started over).
 - A notification that arrives while four error notifications are on screen now shows, and the oldest error
   makes room for it; it used to be dropped before it was seen (its outer terminal notification still went out).
+- A background tab's notification no longer rings the outer terminal's bell while the NOBLE window is in front; the
+  desktop notification was already skipped then, the bell (a taskbar flash, a tab mark) was not.
 - The quota history behind Home's graph and pace forecast keeps recording after the system clock stepped back (a time
   sync, a resumed virtual machine); it used to stop until the clock passed the newest sample again.
+- Settings no longer refuses to save, or writes a key in the wrong place, when `config.toml` has a multi-line array
+  whose continuation line starts with `[` (for example `x = [` then `[1],`): such a line was read as a table
+  header.
 - Turning on agent status hooks works for a settings file with comments or trailing commas (a hand-edited
   `~/.claude/settings.json`, `~/.cursor/hooks.json`, Codex, Copilot or Antigravity hooks); it used to fail with
   "cannot parse". The file is written back as plain JSON, so its comments are not kept; the backup
   (`*.noble-bak`) holds the original text with them.
 - A paste into the command palette selects the best match again, as typing does; Enter used to run whatever item
   was selected before the paste.
+- Agent status hooks whose command runs a `noble.cmd`, `noble.bat` or `noble.ps1` wrapper are recognised as NOBLE's, so
+  uninstall and upgrade take them away instead of leaving them next to a new entry; a command that only runs another
+  program with a path ending in `noble` (`python /opt/noble hook stop`) is no longer taken for NOBLE's.
 - A notification under the pointer counts down again when the window loses focus; it used to stay on screen
   until the pointer came back and moved.
 - A quota reset time sent as a date and time without an offset (or with a zone annotation such as
   `[Europe/Paris]`) is no longer read as midnight of that day, which showed the quota as resetting too early.
+- A duel task or a launcher argument with a `'` in it now reaches the program intact when the shell is nushell: it is quoted with double quotes, since nushell's single quotes cannot hold one.
 - A quota reset time that a provider sends as `"0"`, a negative number, `"NaN"` or `"inf"` in a string is ignored like
   the same value sent as a number, instead of showing the quota as resetting now (or never).
 - Restoring a saved split whose focused pane could not start no longer moves the focus to an unrelated pane: the
   saved pane keeps it, and the nearest pane that did start takes it when the focused one failed.
 - A key binding written `shift+<letter>` (`shift+t`) now fires on Shift and that letter (the key that types `T`);
   it used to fire on the plain letter instead.
+- A session that could not be written (disk full, no permission) is no longer counted as saved: NOBLE tries again
+  every few seconds instead of waiting for the next tab change, and reports the failure again when it fails anew
+  after a successful save, not only once per run.
 - A terminal color scheme whose name holds a `"` or a `\` (from Windows Terminal's settings) is saved when picked in
   Settings, the scheme picker or the welcome card; it used to be refused as invalid TOML and last only that session.
 - Dragging a pane title over a tab that closed since the last frame (its shell ended) no longer crashes.
@@ -88,6 +105,8 @@ All notable changes to NOBLE are documented here. The format is based on
   right line; the mark is kept in the file.
 
 ### Tests
+- The welcome card's narrowest-cut test no longer depends on the machine's shell: with zsh, `auto (zsh)` fit and the
+  test failed locally.
 - Regression tests for the two agent message fixes of 1.16.0: standard input that is not UTF-8 is delivered (invalid
   bytes as U+FFFD) instead of as an empty message, and the queued Enter is not sent to the shell when the agent exited
   right after the paste (checked with every installed shell).
@@ -102,6 +121,7 @@ All notable changes to NOBLE are documented here. The format is based on
   PSReadLine is ready was echoed but never ran on macOS CI.
 
 ### Documentation
+- The README screenshots show the current version (they still read v1.15.0).
 - The README's command list names `noble panes` and `noble send`, and `noble --help` says what `update --check` does.
 - CONTRIBUTING's source tree lists every module, the agent, duel, update and terminal ones included.
 
