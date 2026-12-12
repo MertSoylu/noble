@@ -1134,7 +1134,8 @@ impl App {
         }
     }
 
-    /// Rebuilds a saved layout. A pane whose directory is gone, did not answer the probe in time
+    /// Rebuilds a saved layout; `started` gets one entry per saved leaf in layout order (whether its pane started).
+    /// A pane whose directory is gone, did not answer the probe in time
     /// (`usable`) or cannot be entered starts in home instead; such directories go to `unavailable`.
     fn build_node(
         &mut self,
@@ -1142,6 +1143,7 @@ impl App {
         size: (u16, u16),
         usable: &HashSet<PathBuf>,
         unavailable: &mut Vec<String>,
+        started: &mut Vec<bool>,
     ) -> Option<Node> {
         let (rows, cols) = size;
         match n {
@@ -1162,7 +1164,10 @@ impl App {
                 let id = match usable.contains(&path).then(|| self.try_spawn_pane(&path, command, rows, cols)) {
                     Some(Ok(id)) => id,
                     _ => {
-                        let id = self.spawn_pane(&home(), command, rows, cols)?;
+                        let Some(id) = self.spawn_pane(&home(), command, rows, cols) else {
+                            started.push(false);
+                            return None;
+                        };
                         if !unavailable.contains(cwd) {
                             unavailable.push(cwd.clone());
                         }
@@ -1176,11 +1181,12 @@ impl App {
                 if let Some(r) = resume {
                     self.agent_resume.insert(id, r.clone());
                 }
+                started.push(true);
                 Some(Node::Leaf(id))
             }
             SavedNode::Split { dir, ratio, a, b } => {
-                let a = self.build_node(a, size, usable, unavailable);
-                let b = self.build_node(b, size, usable, unavailable);
+                let a = self.build_node(a, size, usable, unavailable, started);
+                let b = self.build_node(b, size, usable, unavailable, started);
                 match (a, b) {
                     (Some(a), Some(b)) => {
                         Some(Node::Split { dir: *dir, ratio: *ratio, a: Box::new(a), b: Box::new(b) })
@@ -1221,12 +1227,13 @@ impl App {
         let mut opened = 0;
         let mut failed = Vec::new();
         for t in saved {
-            let Some(root) = self.build_node(&t.layout, size, &usable, &mut unavailable) else {
+            let mut started = Vec::new();
+            let Some(root) = self.build_node(&t.layout, size, &usable, &mut unavailable, &mut started) else {
                 failed.push(t.clone());
                 continue;
             };
             let leaves = root.leaves();
-            let focus = leaves.get(t.focus).copied().unwrap_or(leaves[0]);
+            let focus = leaves[restored_focus(t.focus, &started).min(leaves.len() - 1)];
             let mut tab = Tab::new(focus, t.origin.clone());
             tab.root = root;
             tab.name = t.name.clone();
@@ -1249,6 +1256,21 @@ impl App {
             self.view = View::Term(before);
             self.toast(ToastLevel::Ok, format!("workspace '{}' · {opened} tabs", ws.name));
         }
+    }
+}
+
+/// The index, among the panes that started, of the pane a restored tab focuses. `saved` indexes the saved leaves and
+/// `started` says which of them started (a split with a failed leaf collapses, so the started panes are numbered
+/// without the gaps). The saved pane keeps the focus; when it failed (or the index is out of range) the nearest pane
+/// that started after it takes it, else the nearest before it.
+fn restored_focus(saved: usize, started: &[bool]) -> usize {
+    let rank = |i: usize| started[..i].iter().filter(|s| **s).count();
+    if started.get(saved) == Some(&true) {
+        return rank(saved);
+    }
+    match started.iter().skip(saved).position(|s| *s) {
+        Some(d) => rank(saved + d),
+        None => rank(started.len()).saturating_sub(1),
     }
 }
 
@@ -1292,7 +1314,26 @@ fn workspace_suggestion(names: &[&str]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::workspace_suggestion;
+    use super::{restored_focus, workspace_suggestion};
+
+    /// The saved focus follows its pane when another leaf of the split failed to start.
+    #[test]
+    fn restored_focus_follows_the_saved_pane() {
+        assert_eq!(restored_focus(0, &[true, true, true]), 0);
+        // The first leaf failed: the saved third leaf is now the second started pane.
+        assert_eq!(restored_focus(2, &[false, true, true]), 1);
+        assert_eq!(restored_focus(1, &[true, true, false]), 1);
+    }
+
+    /// When the focused leaf is the one that failed, the nearest started pane after it (else before) takes the focus.
+    #[test]
+    fn restored_focus_falls_back_to_a_neighbour() {
+        assert_eq!(restored_focus(1, &[true, false, true]), 1);
+        assert_eq!(restored_focus(0, &[false, true]), 0);
+        assert_eq!(restored_focus(2, &[true, true, false]), 1);
+        assert_eq!(restored_focus(9, &[true, true]), 1);
+        assert_eq!(restored_focus(0, &[false]), 0);
+    }
 
     /// The suggested workspace name is made of whole tab names and never ends in an ellipsis.
     #[test]
