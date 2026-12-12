@@ -365,7 +365,8 @@ impl App {
             SettingKey::Osc52Write => c.terminal.osc52_write,
             SettingKey::TabFollowsCwd => c.terminal.tab_follows_cwd,
             SettingKey::DimInactive => c.terminal.dim_inactive,
-            SettingKey::FocusMode => c.terminal.focus_mode,
+            // The running flag: prefix f toggles it for the run, so the row shows what the screen does.
+            SettingKey::FocusMode => self.focus_mode,
             SettingKey::ShellFirst => c.keys.shell_first,
             SettingKey::Notify => c.terminal.notify,
             SettingKey::AiEnabled => c.ai.enabled,
@@ -584,7 +585,8 @@ impl App {
                         ("terminal", "dim_inactive", c.terminal.dim_inactive.to_string())
                     }
                     SettingKey::FocusMode => {
-                        c.terminal.focus_mode ^= true;
+                        // From the running flag (prefix f may have changed it since the file was read).
+                        c.terminal.focus_mode = !self.focus_mode;
                         ("terminal", "focus_mode", c.terminal.focus_mode.to_string())
                     }
                     // Opens its popup (handled above).
@@ -655,7 +657,7 @@ impl App {
                     }
                 };
                 self.apply_config(c);
-                // The Settings row sets the running flag too (prefix f may have changed it since the file was read).
+                // The Settings row sets the running flag too: `apply_config` moves it only when the file's value changed.
                 if key == SettingKey::FocusMode {
                     self.focus_mode = self.cfg.terminal.focus_mode;
                 }

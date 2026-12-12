@@ -7,6 +7,9 @@ All notable changes to NOBLE are documented here. The format is based on
 ## [Unreleased]
 
 ### Fixed
+- The Settings row for focus mode shows the running mode, as prefix f leaves it: after prefix f it used to show the
+  config value (Off while focus mode was on), and ← could not turn it off. Changing it there sets the mode and writes
+  the value.
 - A quota window whose reset time the provider rounds differently from one fetch to the next (a second or a minute)
   no longer shows a false "quota reset" notice and a second "usage at N%" warning; a later window still does.
 - Backspace and ctrl+u in the command palette select the best match again, as typing does; Enter used to run

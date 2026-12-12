@@ -550,6 +550,36 @@ fn settings_row_and_config_reload_drive_the_flag() {
     assert!(!app.focus_mode, "an unchanged file does not undo the toggle");
 }
 
+/// prefix f leads: after it the Settings row shows the running flag, ← and → turn that flag off and on (writing the
+/// value too), and prefix f afterwards still toggles from what the screen shows.
+#[test]
+fn settings_row_follows_prefix_f() {
+    let mut app = demo_app(110, 30);
+    app.new_tab(std::env::temp_dir(), None, Some("prefix".into()));
+    app.run(Action::FocusMode);
+    assert!(app.focus_mode && !app.cfg.terminal.focus_mode);
+    app.open_settings();
+    let key = SettingKey::FocusMode;
+    assert!(app.setting_on(key), "the row shows the running flag");
+    app.settings_sel = app.settings_items().iter().position(|i| *i == SettingItem::Setting(key)).expect("row");
+    let text = render(&mut app, 110, 30);
+    let row = text.lines().find(|l| l.contains("Focus mode")).unwrap_or_default();
+    assert!(row.contains("On"), "{row}");
+
+    // → on a switch that is on changes nothing; ← turns it off.
+    app.on_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    assert!(app.focus_mode && !app.cfg.terminal.focus_mode, "→ keeps it on and writes nothing");
+    app.on_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+    assert!(!app.focus_mode && !app.setting_on(key), "← turns focus mode off");
+    assert!(!app.cfg.terminal.focus_mode);
+    app.on_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    assert!(app.focus_mode && app.cfg.terminal.focus_mode, "→ turns it on and writes the value");
+
+    // prefix f toggles from the running flag, and the row follows it.
+    app.run(Action::FocusMode);
+    assert!(!app.focus_mode && !app.setting_on(key));
+}
+
 #[test]
 fn focus_mode_draws_at_every_size() {
     for (w, h) in SIZES {
