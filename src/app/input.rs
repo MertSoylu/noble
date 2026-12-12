@@ -321,11 +321,13 @@ impl App {
                 }
                 KeyCode::Backspace => {
                     st.query.pop();
+                    st.selected = 0;
                     st.refilter();
                     true
                 }
                 KeyCode::Char('u') if ctrl => {
                     st.query.clear();
+                    st.selected = 0;
                     st.refilter();
                     true
                 }

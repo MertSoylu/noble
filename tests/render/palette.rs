@@ -413,3 +413,29 @@ fn paste_into_the_palette_selects_the_best_match() {
     assert!(st.matches.len() > 5, "{} matches", st.matches.len());
     assert_eq!(st.selected, 0);
 }
+
+/// Deleting from the query (Backspace, ctrl+u) changes the matches like typing does: the best match is selected
+/// again, not whatever item now sits where the old selection was.
+#[test]
+fn deleting_from_the_palette_query_selects_the_best_match() {
+    use noble::app::Overlay;
+    let mut app = demo_app(110, 30);
+    let key = |app: &mut App, code: KeyCode, mods: KeyModifiers| app.on_key(KeyEvent::new(code, mods));
+    let selected = |app: &App| match &app.overlay {
+        Some(Overlay::Palette(st)) => st.selected,
+        _ => panic!("the palette is open"),
+    };
+    app.run(Action::Palette);
+    for (code, mods) in [(KeyCode::Backspace, KeyModifiers::NONE), (KeyCode::Char('u'), KeyModifiers::CONTROL)] {
+        for c in "sp".chars() {
+            key(&mut app, KeyCode::Char(c), KeyModifiers::NONE);
+        }
+        for _ in 0..3 {
+            key(&mut app, KeyCode::Down, KeyModifiers::NONE);
+        }
+        assert_eq!(selected(&app), 3);
+        key(&mut app, code, mods);
+        assert_eq!(selected(&app), 0, "after {code:?}");
+        key(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL);
+    }
+}
