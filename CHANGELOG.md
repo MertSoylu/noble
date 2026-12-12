@@ -21,6 +21,9 @@ All notable changes to NOBLE are documented here. The format is based on
   whatever command had moved to the old selected row.
 - A folder opened for the first time is no longer missing from the recent list when that list is full of often used
   folders: trimming the list kept the higher scoring old entries and dropped the new one.
+- Only the second quick click on a spot is a double click: a third or fourth click in a row no longer renames the
+  tab, opens the project or starts the key capture again (the fourth click used to count as a double click after the
+  streak had started over).
 - A notification that arrives while four error notifications are on screen now shows, and the oldest error
   makes room for it; it used to be dropped before it was seen (its outer terminal notification still went out).
 - A background tab's notification no longer rings the outer terminal's bell while the NOBLE window is in front; the
