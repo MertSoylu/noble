@@ -35,6 +35,9 @@ All notable changes to NOBLE are documented here. The format is based on
   header.
 - A paste into the command palette selects the best match again, as typing does; Enter used to run whatever item
   was selected before the paste.
+- Agent status hooks whose command runs a `noble.cmd`, `noble.bat` or `noble.ps1` wrapper are recognised as NOBLE's, so
+  uninstall and upgrade take them away instead of leaving them next to a new entry; a command that only runs another
+  program with a path ending in `noble` (`python /opt/noble hook stop`) is no longer taken for NOBLE's.
 - A notification under the pointer counts down again when the window loses focus; it used to stay on screen
   until the pointer came back and moved.
 - A quota reset time sent as a date and time without an offset (or with a zone annotation such as

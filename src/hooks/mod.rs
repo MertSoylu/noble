@@ -336,7 +336,7 @@ pub(crate) fn is_noble_command(command: &str) -> bool {
 
 /// The base of NOBLE's hook command `<base> hook <arg> [--agent <id>]` (the `--agent` part is left out for
 /// Claude): `<arg>` is one of [`HOOK_ARGS`] and `<base>` is `noble`, `noble-dev` or a (possibly quoted) path to a
-/// `noble` executable. `None` for any other command.
+/// `noble` executable or wrapper script (`noble.exe`, `.cmd`, `.bat`, `.ps1`). `None` for any other command.
 pub(crate) fn noble_base(command: &str) -> Option<String> {
     // The last " hook " is ours: the executable's path may contain one too (`/opt/my hook tools/noble`).
     let (base, rest) = command.rsplit_once(MARKER)?;
@@ -354,9 +354,21 @@ pub(crate) fn noble_base(command: &str) -> Option<String> {
         return None;
     }
     let base = base.trim();
-    let name = base.trim_matches(['"', '\'']);
+    // The program is one word: a quoted path (spaces allowed) or an unquoted one without whitespace, after
+    // PowerShell's call operator when there is one. `python /opt/noble hook stop` runs another program.
+    let program = base.strip_prefix("& ").unwrap_or(base).trim_start();
+    let quote = program.chars().next().filter(|c| matches!(c, '"' | '\''));
+    let one_word = match quote {
+        Some(q) => program.len() > 1 && program.ends_with(q),
+        None => !program.is_empty() && !program.contains(char::is_whitespace),
+    };
+    if !one_word {
+        return None;
+    }
+    let name = program.trim_matches(['"', '\'']);
     let file = name.rsplit(['/', '\\']).next().unwrap_or(name).to_lowercase();
-    let stem = file.strip_suffix(".exe").unwrap_or(&file);
+    // `noble.exe` is the binary; `.cmd`, `.bat` and `.ps1` are the wrappers some installs put on PATH instead.
+    let stem = [".exe", ".cmd", ".bat", ".ps1"].iter().find_map(|ext| file.strip_suffix(ext)).unwrap_or(&file);
     (stem == "noble" || stem == "noble-dev").then(|| base.to_string())
 }
 
@@ -942,6 +954,18 @@ mod tests {
             "C:/Users/MERTSO~1/.cargo/bin/noble.exe hook session-end",
             "\"/opt/my hook tools/noble\" hook notification",
             "& \"C:/Users/me/.cargo/bin/noble.exe\" hook session-end --agent copilot",
+            // Wrapper scripts named noble, with any directory, quoted or not.
+            "noble.cmd hook stop",
+            "noble.bat hook stop --agent codex",
+            "noble.ps1 hook prompt",
+            "C:/tools/noble.cmd hook stop",
+            "\"C:/my tools/noble.BAT\" hook stop",
+            "\"C:/my tools/noble.ps1\" hook stop --agent copilot",
+            "& \"C:/my tools/noble.ps1\" hook stop --agent copilot",
+            "'/opt/my tools/noble' hook stop",
+            "'/o/it'\\''s/noble' hook stop",
+            "/usr/local/bin/noble hook stop",
+            "\"C:/tools/noble-dev.cmd\" hook stop",
         ] {
             assert!(is_noble_command(ok), "{ok}");
         }
@@ -956,6 +980,16 @@ mod tests {
             "echo noble hook stop; rm -rf ~",
             "python noble.py hook stop",
             "noble stop",
+            "noble-foo hook stop",
+            "xnoble hook stop",
+            "/usr/bin/xnoble hook stop",
+            "noble.txt hook stop",
+            "noble.cmd.old hook stop",
+            "python /opt/noble hook stop",
+            "node \"C:/tools/noble.cmd\" hook stop",
+            "\"C:/tools/noble.cmd hook stop",
+            "/opt/my tools/noble hook stop",
+            "foo.cmd noble hook stop",
         ] {
             assert!(!is_noble_command(bad), "{bad}");
         }
