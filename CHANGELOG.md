@@ -18,6 +18,8 @@ All notable changes to NOBLE are documented here. The format is based on
   folders: trimming the list kept the higher scoring old entries and dropped the new one.
 - A notification that arrives while four error notifications are on screen now shows, and the oldest error
   makes room for it; it used to be dropped before it was seen (its outer terminal notification still went out).
+- A background tab's notification no longer rings the outer terminal's bell while the NOBLE window is in front; the
+  desktop notification was already skipped then, the bell (a taskbar flash, a tab mark) was not.
 - The quota history behind Home's graph and pace forecast keeps recording after the system clock stepped back (a time
   sync, a resumed virtual machine); it used to stop until the clock passed the newest sample again.
 - A paste into the command palette selects the best match again, as typing does; Enter used to run whatever item
