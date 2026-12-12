@@ -749,86 +749,161 @@ pub fn spawn(
                 .into_iter()
                 .filter(|d| cfg.providers.iter().any(|p| p.eq_ignore_ascii_case(d.id)))
                 .collect();
-            let (res_tx, res_rx) = mpsc::channel::<(usize, Result<Usage, String>)>();
-            let mut pending = 0;
-            for (i, def) in defs.iter().enumerate() {
-                let env = Env::new(home.clone());
-                let presence = (def.detect)(&env);
-                let cached = cache.get(def.id);
-                let mut state = ProviderState {
-                    id: def.id,
-                    name: def.name,
-                    login_hint: def.login_hint,
-                    presence,
-                    status: match presence {
-                        Presence::Ready => Status::Loading,
-                        Presence::NoLogin => Status::SignIn,
-                        Presence::NotInstalled => Status::Pending,
-                    },
-                    usage: cached.map(|c| c.usage.clone()),
-                    fetched_at: cached.map(|c| c.fetched_at),
-                };
-                if presence != Presence::Ready {
-                    state.usage = None;
-                }
-                if tx.send(AppEvent::Ai(Box::new(state))).is_err() {
-                    return;
-                }
-                if presence == Presence::Ready {
-                    pending += 1;
-                    let fetch = def.fetch;
-                    let res_tx = res_tx.clone();
-                    std::thread::spawn(move || {
-                        let _ = res_tx.send((i, fetch(&env)));
-                    });
-                }
-            }
-            drop(res_tx);
-            let deadline = Instant::now() + Duration::from_secs(30);
-            while pending > 0 {
-                let left = deadline.saturating_duration_since(Instant::now());
-                let Ok((i, result)) = res_rx.recv_timeout(left) else { break };
-                pending -= 1;
-                let def = &defs[i];
-                let now = crate::util::unix_now();
-                let cached = cache.get(def.id).cloned();
-                let state = match result {
-                    Ok(usage) => {
-                        cache.insert(def.id.to_string(), CacheEntry { usage: usage.clone(), fetched_at: now });
-                        ProviderState {
-                            id: def.id,
-                            name: def.name,
-                            login_hint: def.login_hint,
-                            presence: Presence::Ready,
-                            status: Status::Ok,
-                            usage: Some(usage),
-                            fetched_at: Some(now),
-                        }
-                    }
-                    Err(e) => ProviderState {
-                        id: def.id,
-                        name: def.name,
-                        login_hint: def.login_hint,
-                        presence: Presence::Ready,
-                        // "no plan": signed in but no metered plan → hidden from the panel;
-                        // an expired login stays visible with its cached numbers.
-                        status: failure_status(e),
-                        usage: cached.as_ref().map(|c| c.usage.clone()),
-                        fetched_at: cached.map(|c| c.fetched_at),
-                    },
-                };
-                if tx.send(AppEvent::Ai(Box::new(state))).is_err() {
-                    return;
-                }
+            if !fetch_all(&defs, &home, &mut cache, &tx, FETCH_WAIT) {
+                return;
             }
             save_cache(&cache_file, &cache);
         }
     });
 }
 
+/// How long one round waits for the providers' answers.
+const FETCH_WAIT: Duration = Duration::from_secs(30);
+
+/// One round: sends each provider's state (Loading while its fetch runs), then its answer as it comes, and
+/// updates `cache`. A provider that has not answered within `wait` gets a "timeout" failure, so it shows its cached
+/// numbers as stale instead of loading until the next round. `false` when the app is gone.
+fn fetch_all(
+    defs: &[providers::ProviderDef],
+    home: &Path,
+    cache: &mut HashMap<String, CacheEntry>,
+    tx: &Tx,
+    wait: Duration,
+) -> bool {
+    let (res_tx, res_rx) = mpsc::channel::<(usize, Result<Usage, String>)>();
+    let mut pending = 0;
+    let mut answered = vec![true; defs.len()];
+    for (i, def) in defs.iter().enumerate() {
+        let env = Env::new(home.to_path_buf());
+        let presence = (def.detect)(&env);
+        let cached = cache.get(def.id);
+        let mut state = ProviderState {
+            id: def.id,
+            name: def.name,
+            login_hint: def.login_hint,
+            presence,
+            status: match presence {
+                Presence::Ready => Status::Loading,
+                Presence::NoLogin => Status::SignIn,
+                Presence::NotInstalled => Status::Pending,
+            },
+            usage: cached.map(|c| c.usage.clone()),
+            fetched_at: cached.map(|c| c.fetched_at),
+        };
+        if presence != Presence::Ready {
+            state.usage = None;
+        }
+        if tx.send(AppEvent::Ai(Box::new(state))).is_err() {
+            return false;
+        }
+        if presence == Presence::Ready {
+            pending += 1;
+            answered[i] = false;
+            let fetch = def.fetch;
+            let res_tx = res_tx.clone();
+            std::thread::spawn(move || {
+                let _ = res_tx.send((i, fetch(&env)));
+            });
+        }
+    }
+    drop(res_tx);
+    let deadline = Instant::now() + wait;
+    while pending > 0 {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let Ok((i, result)) = res_rx.recv_timeout(left) else { break };
+        pending -= 1;
+        answered[i] = true;
+        let def = &defs[i];
+        let now = crate::util::unix_now();
+        let cached = cache.get(def.id).cloned();
+        let state = match result {
+            Ok(usage) => {
+                cache.insert(def.id.to_string(), CacheEntry { usage: usage.clone(), fetched_at: now });
+                ProviderState {
+                    id: def.id,
+                    name: def.name,
+                    login_hint: def.login_hint,
+                    presence: Presence::Ready,
+                    status: Status::Ok,
+                    usage: Some(usage),
+                    fetched_at: Some(now),
+                }
+            }
+            Err(e) => ProviderState {
+                id: def.id,
+                name: def.name,
+                login_hint: def.login_hint,
+                presence: Presence::Ready,
+                // "no plan": signed in but no metered plan → hidden from the panel;
+                // an expired login stays visible with its cached numbers.
+                status: failure_status(e),
+                usage: cached.as_ref().map(|c| c.usage.clone()),
+                fetched_at: cached.map(|c| c.fetched_at),
+            },
+        };
+        if tx.send(AppEvent::Ai(Box::new(state))).is_err() {
+            return false;
+        }
+    }
+    // A fetch still running is left to finish on its own; its answer goes nowhere.
+    for (def, _) in defs.iter().zip(&answered).filter(|(_, done)| !**done) {
+        let cached = cache.get(def.id);
+        let state = ProviderState {
+            id: def.id,
+            name: def.name,
+            login_hint: def.login_hint,
+            presence: Presence::Ready,
+            status: failure_status("timeout".into()),
+            usage: cached.map(|c| c.usage.clone()),
+            fetched_at: cached.map(|c| c.fetched_at),
+        };
+        if tx.send(AppEvent::Ai(Box::new(state))).is_err() {
+            return false;
+        }
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A provider that does not answer in time is reported as failed ("timeout") at the end of the round, not left
+    /// loading until the next one; the others are reported as they answer.
+    #[test]
+    fn a_provider_that_does_not_answer_in_time_times_out() {
+        fn ready(_: &Env) -> Presence {
+            Presence::Ready
+        }
+        fn slow(_: &Env) -> Result<Usage, String> {
+            std::thread::sleep(Duration::from_secs(3));
+            Err("late".into())
+        }
+        fn quick(_: &Env) -> Result<Usage, String> {
+            Err("offline".into())
+        }
+        let def = |id, fetch| providers::ProviderDef { id, name: id, login_hint: "", detect: ready, fetch };
+        let defs = [def("slow", slow as fn(&Env) -> _), def("quick", quick)];
+        let (tx, rx) = mpsc::channel();
+        let home = std::env::temp_dir();
+        assert!(fetch_all(&defs, &home, &mut HashMap::new(), &tx, Duration::from_millis(300)));
+        let states: Vec<_> = rx
+            .try_iter()
+            .filter_map(|e| match e {
+                AppEvent::Ai(s) => Some((s.id, s.status)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            states,
+            [
+                ("slow", Status::Loading),
+                ("quick", Status::Loading),
+                ("quick", Status::Error("offline".into())),
+                ("slow", Status::Error("timeout".into())),
+            ]
+        );
+    }
 
     #[test]
     fn agent_detection() {
