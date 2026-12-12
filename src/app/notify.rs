@@ -34,10 +34,11 @@ impl App {
             hover_from: None,
             target,
         });
-        // At most four on screen: the oldest one that leaves by itself goes first (a sticky error only
-        // when nothing else is left).
+        // At most four on screen: the oldest earlier one that leaves by itself goes first (a sticky error only
+        // when nothing else is left). The new one is never the one dropped: it has not been seen yet.
         if self.toasts.len() > 4 {
-            let oldest = self.toasts.iter().position(|t| t.life.is_some()).unwrap_or(0);
+            let earlier = &self.toasts[..self.toasts.len() - 1];
+            let oldest = earlier.iter().position(|t| t.life.is_some()).unwrap_or(0);
             self.toasts.remove(oldest);
         }
     }
@@ -273,6 +274,22 @@ fn update_command(shell: &ShellSpec, exe: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Four sticky errors on screen: a new notification still shows, and the oldest error makes room for it.
+    #[test]
+    fn a_new_toast_shows_over_four_sticky_errors() {
+        let mut app = App::headless(Config::default(), (120, 30));
+        for i in 0..4 {
+            app.toast(ToastLevel::Error, format!("error {i}"));
+        }
+        app.toast(ToastLevel::Info, "agent done");
+        let texts: Vec<_> = app.toasts.iter().map(|t| t.text.as_str()).collect();
+        assert_eq!(texts, ["error 1", "error 2", "error 3", "agent done"]);
+        // With one that leaves by itself among them, that one goes rather than an error.
+        app.toast(ToastLevel::Error, "error 4");
+        let texts: Vec<_> = app.toasts.iter().map(|t| t.text.as_str()).collect();
+        assert_eq!(texts, ["error 1", "error 2", "error 3", "error 4"]);
+    }
 
     /// A headless app with two tabs of one shell pane each; the second tab's pane is returned too.
     fn app_with_two_tabs() -> (App, PaneId) {
