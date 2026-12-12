@@ -25,7 +25,8 @@ pub fn draw(
     let th = &app.theme;
     // During the fullscreen animation the normal layout stays visible behind it.
     let anim = app.zoom_anim.as_ref().filter(|z| tab.root.contains(z.pane));
-    app.fx.observe_focus(tab.id, tab.focus, &tab.panes());
+    let pane_ids = tab.panes();
+    app.fx.observe_focus(tab.id, tab.focus, &pane_ids);
     // A pane just split off unfolds from the divider.
     let split = app.fx.progress(crate::app::fx::Fx::Split(tab.focus)).map(|t| tab.root.growing(tab.focus, t as f32));
     let (rects, dividers) = if tab.zoomed && anim.is_none() {
@@ -33,7 +34,7 @@ pub fn draw(
     } else {
         split.as_ref().unwrap_or(&tab.root).layout(area)
     };
-    let multi = tab.panes().len() > 1;
+    let multi = pane_ids.len() > 1;
     let hover = app.hover.filter(|_| app.overlay.is_none());
     let ctx = FrameCtx { multi, zoomed: tab.zoomed, on_battery: app.on_battery(), hover: None };
     let t = &app.cfg.terminal;
@@ -477,6 +478,11 @@ fn pane_frame(
     if !lock.is_empty() {
         lead.push((lock.to_string(), title_style));
     }
+    // In a split the pane's number tells same-looking panes apart; it is the number `noble panes` lists and
+    // `noble send` takes.
+    if ctx.multi {
+        lead.push((format!("#{} ", pane.id), Style::default().fg(th.accent2).add_modifier(Modifier::BOLD)));
+    }
     let has_agent = agent.is_some();
     let (label, state) = match agent {
         Some((b, working)) => {
@@ -527,7 +533,7 @@ fn pane_frame(
         title.extend(state);
     }
     if fit.cwd > 0 {
-        title.push((format!(" · {}", util::truncate_left(&cwd, fit.cwd)), title_style));
+        title.push((format!(" · {}", util::truncate_left(&cwd, fit.cwd)), if focused { th.text() } else { th.dim() }));
     }
     // The lock alone keeps no space after it.
     if let Some((t, _)) = title.last_mut() {
@@ -536,7 +542,14 @@ fn pane_frame(
     let title_w = spans_width(&title) as u16;
     let line = if focused { Style::default().fg(th.accent_dim) } else { th.line() };
     if title_w > 0 {
-        let x = hud::put(buf, rect.x + 1, y, " ", line, 1);
+        // Keep the active shell easy to spot in a grid, even on a shared divider.
+        let bg = if focused { th.sel_bg } else { th.raised };
+        hud::set_bg_row(buf, rect.x + 1, y, title_w + 2, bg);
+        let x = if focused && ctx.multi {
+            hud::put(buf, rect.x + 1, y, "▌", th.accent(), 1)
+        } else {
+            hud::put(buf, rect.x + 1, y, " ", line, 1)
+        };
         let spans: Vec<(&str, Style)> = title.iter().map(|(t, s)| (t.as_str(), *s)).collect();
         let x = hud::put_spans(buf, x, y, &spans, title_w);
         hud::put(buf, x, y, " ", line, 1);
@@ -563,6 +576,7 @@ fn pane_frame(
         let cx = end - 1 - (2 * n + 3);
         left = cx;
         if focused || ctx.hover == Some(pane.id) {
+            hud::set_bg_row(buf, cx + 1, y, 2 * n + 1, th.raised);
             let glyph_style = if focused { th.accent() } else { th.dim() };
             for (i, b) in buttons.iter().enumerate() {
                 let bx = cx + 1 + 2 * i as u16;
@@ -578,13 +592,33 @@ fn pane_frame(
     }
     // The chips between the title and the buttons, each followed by a line cell: tag, then badge.
     if fit.tag {
-        left = hud::put_right(buf, left.saturating_sub(1), y, &format!(" {tag} "), Style::default().fg(th.accent2));
+        left = hud::put_right(
+            buf,
+            left.saturating_sub(1),
+            y,
+            &format!(" {tag} "),
+            th.accent2().bg(th.sel_bg).add_modifier(Modifier::BOLD),
+        );
     }
     if fit.badge
         && let Some(spans) = badge
     {
         let w = spans_width(&spans) as u16 + 2;
         let x = left.saturating_sub(1).saturating_sub(w);
+        // Spend only spare divider cells on a meter. The path, controls and result hit keep their positions.
+        if let Some((Progress { percent: Some(pct), state }, _)) = progress
+            && x.saturating_sub(rect.x + title_w + 4) >= 10
+        {
+            let color = match state {
+                ProgressState::Paused => th.warn,
+                ProgressState::Error => th.crit,
+                _ => th.accent2,
+            };
+            let filled = (u16::from(pct) + 5) / 10;
+            hud::hline(buf, x - 10, y, 10, "━", th.line().bg(th.raised));
+            hud::hline(buf, x - 10, y, filled, "━", Style::default().fg(color));
+        }
+        hud::set_bg_row(buf, x, y, w, th.raised);
         let pad = (" ", spans[0].1);
         let spans: Vec<(&str, Style)> =
             [pad].into_iter().chain(spans.iter().map(|(t, s)| (t.as_str(), *s))).chain([pad]).collect();
@@ -932,7 +966,11 @@ fn search_bar(buf: &mut Buffer, inner: Rect, s: &SearchState, th: &Theme) {
     // The counter, then " │ " and the hint.
     let right_w = count_w + if wide { hint_w + 3 } else { 0 };
     let bg = th.raised;
-    let x = hud::put(buf, inner.x + 1, y, "find ", th.dim().bg(bg), inner.width);
+    let x = if inner.width >= right_w + 9 {
+        hud::put(buf, inner.x, y, " find ", th.chip(), inner.width)
+    } else {
+        hud::put(buf, inner.x, y, "/", th.accent_bold(), 1)
+    };
     let room = inner.right().saturating_sub(x + right_w + 2);
     let query = util::truncate_left(&s.query, room.saturating_sub(1) as usize);
     let x = hud::put(buf, x, y, &query, th.accent_bold().bg(bg), room);

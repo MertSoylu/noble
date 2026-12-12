@@ -141,7 +141,9 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &App, ms: f64) {
             let glyph = BLOCKS[pick(seed, i, 100 + (ms / 50.0) as u64, BLOCKS.len())];
             hud::put(buf, c.x, c.y, glyph, Style::default().fg(th.accent_dim), 1);
         } else {
-            let color = Theme::mix(th.accent2, th.accent, (ms - lock) / FLASH);
+            // Let the flash settle into a two-tone wordmark from left to right.
+            let ink = Theme::mix(th.accent, th.accent2, c.order * c.order);
+            let color = Theme::mix(th.fg, ink, (ms - lock) / FLASH);
             let mut tmp = [0u8; 4];
             hud::put(buf, c.x, c.y, c.ch.encode_utf8(&mut tmp), Style::default().fg(color), 1);
         }

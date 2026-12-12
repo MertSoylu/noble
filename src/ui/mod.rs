@@ -42,7 +42,8 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     app.size = (area.width, area.height);
     app.sync_layout();
     app.fx.set_enabled(app.anim_on());
-    let mut hits: Vec<(Rect, Hit)> = Vec::new();
+    let mut hits = std::mem::take(&mut app.hits);
+    hits.clear();
     let buf = f.buffer_mut();
     hud::clear(buf, area, &app.theme);
 
@@ -74,7 +75,6 @@ pub fn draw(f: &mut Frame, app: &mut App) {
             None
         }
         View::Settings => {
-            settings::sync_scroll(app, body);
             settings::draw(buf, body, app, &mut hits);
             None
         }
@@ -130,20 +130,31 @@ fn view_order(v: View) -> usize {
 /// Starts the transition and applies the scroll when the page changed. `true` when there is none.
 fn slide(buf: &mut Buffer, body: Rect, app: &mut App) -> bool {
     let body = body.intersection(buf.area);
-    let current = buf_region(buf, body);
-    if let (Some(prev), Some(from)) = (app.drawn_view, app.last_body.take())
-        && prev != app.view
-        && app.anim_on()
-        && from.area == body
-    {
-        let dir = if view_order(app.view) > view_order(prev) { 1 } else { -1 };
-        app.slide = Some(crate::app::Slide { from, dir, started: std::time::Instant::now() });
-    }
-    if app.drawn_view.is_some_and(|prev| prev != app.view) {
+    let previous = app.drawn_view.replace(app.view).filter(|&prev| prev != app.view);
+    if previous.is_some() {
         app.tip_turn += 1;
     }
-    app.drawn_view = Some(app.view);
-    app.last_body = Some(current.clone());
+    if !app.anim_on() {
+        app.last_body = None;
+        app.slide = None;
+        return true;
+    }
+    if let Some(prev) = previous {
+        let dir = if view_order(app.view) > view_order(prev) { 1 } else { -1 };
+        app.slide = app.last_body.take().filter(|b| b.area == body).map(|from| crate::app::Slide {
+            from,
+            dir,
+            started: std::time::Instant::now(),
+        });
+    }
+    // Keep one unshifted frame for the next transition. Reuse its storage during PTY output.
+    let current = app.last_body.get_or_insert_with(|| Buffer::empty(body));
+    current.resize(body);
+    // App::body spans the full width, including in focus mode.
+    let start = usize::from(body.y.saturating_sub(buf.area.y)) * usize::from(buf.area.width);
+    for (dst, src) in current.content.iter_mut().zip(buf.content.iter().skip(start)) {
+        dst.clone_from(src);
+    }
     let Some(sl) = &app.slide else { return true };
     if sl.from.area != body {
         app.slide = None;
@@ -158,7 +169,7 @@ fn slide(buf: &mut Buffer, body: Rect, app: &mut App) -> bool {
             let col = (x - body.x) as i32;
             let new_col = col - shift;
             let (src, sc) =
-                if (0..w).contains(&new_col) { (&current, new_col) } else { (&sl.from, new_col + sl.dir * w) };
+                if (0..w).contains(&new_col) { (&*current, new_col) } else { (&sl.from, new_col + sl.dir * w) };
             if (0..w).contains(&sc)
                 && let (Some(from), Some(to)) = (src.cell((body.x + sc as u16, y)), buf.cell_mut((x, y)))
             {
@@ -167,18 +178,6 @@ fn slide(buf: &mut Buffer, body: Rect, app: &mut App) -> bool {
         }
     }
     false
-}
-
-fn buf_region(buf: &Buffer, area: Rect) -> Buffer {
-    let mut out = Buffer::empty(area);
-    for y in area.top()..area.bottom() {
-        for x in area.left()..area.right() {
-            if let (Some(src), Some(dst)) = (buf.cell((x, y)), out.cell_mut((x, y))) {
-                *dst = src.clone();
-            }
-        }
-    }
-    out
 }
 
 /// Highlights the clickable item under the mouse: background on rows and buttons,
@@ -263,17 +262,16 @@ fn hover(buf: &mut Buffer, app: &App, hits: &[(Rect, Hit)]) {
     }
 }
 
-/// Height of the battery block: a 3-row icon when there is room, one row otherwise; 0 without a battery.
+/// Height of the battery line: one row when there is room; 0 without a battery.
 pub(crate) fn battery_rows(app: &App, avail: u16) -> u16 {
     match app.sensors.battery() {
-        Some(_) if avail >= 16 => 3,
         Some(_) if avail >= 6 => 1,
         _ => 0,
     }
 }
 
-/// Battery block: icon on the left, percentage and time left on the right. While
-/// charging a shimmer slides inside the icon and ↯ shows next to the percentage.
+/// Battery line, drawn like the RAM and disk gauges: "BAT  ━━━━━╸───  76%  3h 12m left". While charging ↯ follows
+/// the percentage. The bar is left out when it would be shorter than 6 cells; the status is cut last.
 pub(crate) fn battery_block(buf: &mut Buffer, area: Rect, app: &App) {
     use crate::battery::PowerState;
     let Some((b, eta)) = app.sensors.battery() else { return };
@@ -282,39 +280,23 @@ pub(crate) fn battery_block(buf: &mut Buffer, area: Rect, app: &App) {
     }
     let th = &app.theme;
     let color = battery_color(b, th);
-    let charging = b.state == PowerState::Charging;
     let pct = format!("{:.0}%", b.percent);
-    let bolt = if charging { " ↯" } else { "" };
-    let status = crate::battery::short(b, eta);
-    let tall = area.height >= 3;
-    let text_w = if tall {
-        [util::width(&status), util::width(&pct) + 2, 7].into_iter().max().unwrap_or(7) as u16
+    let bolt = if b.state == PowerState::Charging { " ↯" } else { "" };
+    let status = format!("  {}", crate::battery::short(b, eta));
+    let (x, y, w) = (area.x, area.y, area.width);
+    hud::put(buf, x, y, "BAT", th.dim().add_modifier(Modifier::BOLD), 5);
+    let text_w = (util::width(&pct) + util::width(bolt) + util::width(&status)) as u16;
+    let bar_w = w.saturating_sub(5 + text_w + 1);
+    let tx = if bar_w >= 6 {
+        hud::bar(buf, x + 5, y, bar_w, b.percent as f64, color, th);
+        x + 5 + bar_w + 1
     } else {
-        (util::width(&pct) + util::width(bolt) + 1 + util::width(&status)) as u16
-    }
-    .min(area.width / 2);
-    let icon_w = area.width.saturating_sub(text_w + 2).min(30);
-    // The shimmer slides through the fill from left to right and pauses briefly at the end.
-    let cells = icon_w.saturating_sub(3);
-    let filled = (b.percent as f64 / 100.0 * cells as f64).floor() as u16;
-    let shimmer = (charging && filled > 1).then(|| {
-        // Slow step: an idle screen must not change every frame and burn CPU.
-        let step = (app.started.elapsed().as_millis() / 450) as u16;
-        step % (filled + 4)
-    });
-    hud::battery_icon(buf, Rect::new(area.x, area.y, icon_w, area.height.min(3)), b.percent as f64, color, th, shimmer);
-    let tx = area.x + icon_w + 2;
-    let room = area.right().saturating_sub(tx);
+        x + 5
+    };
     let pct_style = Style::default().fg(color).add_modifier(Modifier::BOLD);
     let bolt_style = Style::default().fg(th.accent2).add_modifier(Modifier::BOLD);
-    if tall {
-        hud::put(buf, tx, area.y, "BATTERY", th.dim(), room);
-        hud::put_spans(buf, tx, area.y + 1, &[(&pct, pct_style), (bolt, bolt_style)], room);
-        hud::put(buf, tx, area.y + 2, &util::truncate(&status, room as usize), th.dim(), room);
-    } else {
-        let status = format!(" {status}");
-        hud::put_spans(buf, tx, area.y, &[(&pct, pct_style), (bolt, bolt_style), (&status, th.dim())], room);
-    }
+    let room = area.right().saturating_sub(tx);
+    hud::put_spans(buf, tx, y, &[(&pct, pct_style), (bolt, bolt_style), (&status, th.dim())], room);
 }
 
 /// Battery color: accent2 while charging, warning → critical as it drains on battery.
@@ -436,19 +418,19 @@ fn top_bar(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit)>)
     let th = &app.theme;
     hud::fill(buf, area, Style::default().bg(th.raised));
     let y = area.y;
-    // Home shows the big clock already, so the top strip leaves its space to the tabs.
-    let clock = if app.view == View::Bridge { String::new() } else { format!(" {} ", clock_text(app, false)) };
+    // Home has its own clock. On very narrow screens give the active tab priority.
+    let clock = if app.view == View::Bridge || (area.width < 40 && !app.tabs.is_empty()) {
+        String::new()
+    } else {
+        format!(" {} ", clock_text(app, false))
+    };
     let compact = area.width < 80;
     let settings_label = if compact { " ⚙ " } else { " ⚙ Settings " };
     let right_w = util::width(&clock) as u16 + util::width(settings_label) as u16 + 1;
     let limit = area.right().saturating_sub(right_w);
 
     let tab_style = |active: bool| {
-        if active {
-            Style::default().fg(th.accent).bg(th.bg).add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(th.dim).bg(th.raised)
-        }
+        if active { th.accent_bold().bg(th.sel_bg) } else { Style::default().fg(th.dim).bg(th.raised) }
     };
     let brand = if app.dev { " NOBLE dev " } else { " NOBLE " };
     let mut x = hud::put(buf, area.x, y, brand, th.chip(), limit);
@@ -554,7 +536,7 @@ fn top_bar(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit)>)
             .raw(crate::app::fx::Fx::TabFlash(id))
             .map_or(0.0, |t| (1.0 - t) * (0.5 + 0.5 * (std::f64::consts::TAU * 2.0 * t).cos()));
         let mark_color = c.mark.and_then(|(_, s)| s.fg).unwrap_or(th.accent2);
-        let bg = if c.active { th.bg } else { crate::theme::Theme::mix(th.raised, mark_color, 0.4 * flash) };
+        let bg = if c.active { th.sel_bg } else { crate::theme::Theme::mix(th.raised, mark_color, 0.4 * flash) };
         let base = tab_style(c.active).bg(bg);
         let start = x;
         x = hud::put(buf, x, y, &" ".repeat(c.lead() as usize), base, c.lead().min(room(x)));
@@ -607,7 +589,7 @@ fn top_bar(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit)>)
         }
     }
     let start = x;
-    x = hud::put(buf, x, y, " + ", Style::default().fg(th.accent).bg(th.raised), limit.saturating_sub(x));
+    x = hud::put(buf, x, y, " + ", th.accent2().bg(th.sel_bg).add_modifier(Modifier::BOLD), limit.saturating_sub(x));
     if x > start {
         hits.push((Rect::new(start, y, x - start, 1), Hit::NewTab));
     }
@@ -679,7 +661,9 @@ fn prefix_hints(app: &App) -> Vec<(String, String)> {
 }
 
 /// A few short hints for the context.
-fn hints(app: &App) -> Vec<(String, String)> {
+/// `shortcuts`: Home shows its shortcut rows beside the clock (new terminal, keyboard reference), so the bar leaves
+/// those keys out.
+fn hints(app: &App, shortcuts: bool) -> Vec<(String, String)> {
     let h = |k: &str, v: &str| (k.to_string(), v.to_string());
     if app.prefix_armed {
         return prefix_hints(app);
@@ -707,6 +691,9 @@ fn hints(app: &App) -> Vec<(String, String)> {
                 v.insert(2, h("T", "run task"));
             }
             // A kept filter (after Enter, with no match) has no other way out: "esc clear" comes first.
+            if shortcuts {
+                v.retain(|(k, _)| k != "?" && k != "t");
+            }
             if !app.bridge.filter.is_empty() {
                 v.insert(0, h("esc", "clear"));
             }
@@ -830,13 +817,13 @@ fn tips(app: &App) -> Vec<String> {
 }
 
 /// The tip for the current screen (`None`: tips off, or none for this screen). It moves on with each
-/// screen change, not with the clock. Until the prefix key has been used once, the first tip is how
-/// to reach it, with the configured key.
-fn current_tip(app: &App) -> Option<String> {
+/// screen change, not with the clock. Until the prefix key has been used or the keyboard reference opened once, the
+/// first tip is how to reach it, with the configured key; not beside Home's shortcut to the reference (`shortcuts`).
+fn current_tip(app: &App, shortcuts: bool) -> Option<String> {
     if !app.cfg.general.show_tips || app.view == View::Settings {
         return None;
     }
-    if !app.ui_state.data.prefix_used {
+    if !app.ui_state.data.prefix_used && !app.ui_state.data.help_seen && !shortcuts {
         return Some(format!("press {}, then ? for all keys", app.keymap.prefix));
     }
     let tips = tips(app);
@@ -927,9 +914,9 @@ fn status_bar(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit
     let limit = if show_right { edge.saturating_sub(right_w + 2) } else { edge };
     if show_right {
         let start = edge.saturating_sub(right_w);
-        let key_span = (key.as_str(), Style::default().fg(th.accent).bg(th.raised).add_modifier(Modifier::BOLD));
+        let key_span = (key.as_str(), th.accent_bold().bg(th.sel_bg));
         let spans: &[(&str, Style)] =
-            if wide { &[key_span, (" commands ", th.dim().bg(th.raised))] } else { &[key_span] };
+            if wide { &[key_span, (" commands ", th.text().bg(th.sel_bg))] } else { &[key_span] };
         hud::put_spans(buf, start, y, spans, right_w);
         // The chip opens the palette, like its shortcut.
         hits.push((Rect::new(start, y, right_w, 1), Hit::Palette));
@@ -943,8 +930,10 @@ fn status_bar(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit
         x = hud::put(buf, x, y, &format!(" {}  ", app.keymap.prefix), th.dim().bg(th.raised), limit.saturating_sub(x));
     }
     let hover = if armed { None } else { pane_button_hint(app, hits) };
+    // Home's shortcut rows are drawn before this bar, so their hit targets tell whether they are on screen.
+    let shortcuts = hits.iter().any(|(_, h)| *h == Hit::HomeAction(Action::Help));
     let pane_button = hover.is_some();
-    let list = hover.map_or_else(|| hints(app), |h| vec![h]);
+    let list = hover.map_or_else(|| hints(app, shortcuts), |h| vec![h]);
     let key_color = if armed { th.warn } else { th.accent };
     let sep = "  ·  ";
     let sep_w = util::width(sep) as u16;
@@ -969,13 +958,13 @@ fn status_bar(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit
     // The tip shows only in the space left after the hints, with a gap on both sides.
     if !armed
         && !pane_button
-        && let Some(tip) = current_tip(app)
+        && let Some(tip) = current_tip(app, shortcuts)
     {
         let tip = format!("tip: {tip}");
         let tip_w = util::width(&tip) as u16;
         let right = limit.saturating_sub(1);
         if x + tip_w + 4 <= right {
-            hud::put_right(buf, right, y, &tip, Style::default().fg(th.accent_dim).bg(th.raised));
+            hud::put_right(buf, right, y, &tip, th.dim().bg(th.raised));
         }
     }
 }

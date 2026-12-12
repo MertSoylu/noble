@@ -812,6 +812,8 @@ pub struct UiStateData {
     pub welcomed: bool,
     /// The prefix key was pressed at least once: the status bar stops pointing it out.
     pub prefix_used: bool,
+    /// The keyboard reference was opened at least once: the status bar stops pointing to it as well.
+    pub help_seen: bool,
     pub pins: Vec<String>,
     /// Projects removed from the list: the scan skips these paths.
     pub hidden: Vec<String>,

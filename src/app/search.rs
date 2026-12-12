@@ -374,7 +374,9 @@ impl App {
                 }
             }
         }
-        match link::open(&target) {
+        // A headless app (a test) hands nothing to the desktop (`starts_programs`).
+        let opened = if self.starts_programs() { link::open(&target) } else { Ok(()) };
+        match opened {
             Ok(()) => self.toast(ToastLevel::Info, format!("opening {}", crate::util::truncate(&label, 60))),
             // A program behind a link (its text may say something else) is never run: the path is copied.
             Err(link::OpenError::Program) => {

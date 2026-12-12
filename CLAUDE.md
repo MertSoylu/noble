@@ -269,7 +269,8 @@ keys and the config schema, and `CONTRIBUTING.md` for the contributor guide.
   title the terminal had is pushed at start (`SAVE_TITLE`, XTWINOPS 22) and `exit_sequences` clears the report and
   pops it on exit (XTWINOPS 23), from `restore_terminal` on every exit path.
 - **Child processes:** GUI programs (browser, editor, file manager) start through `util::spawn_detached`
-  (null stdio, reaper thread on Unix, without `NOBLE_INSTANCE` / `NOBLE_PANE`); background git goes through `projects::git_run` (no optional locks,
+  (null stdio, reaper thread on Unix, without `NOBLE_INSTANCE` / `NOBLE_PANE`; a headless app starts none of them,
+  `App::starts_programs`, so a test never opens a window on the desktop); background git goes through `projects::git_run` (no optional locks,
   no prompts, timeout via `ai::run_command`, which kills the whole tree on every exit; `App::shutdown` ends the
   commands still running with `ai::kill_background_children`, which also closes the registry so none starts after
   it). The codex RPC child (`ai::stdio_rpc`) starts the same way (`ai::spawn_tracked`: group, registry, `Tracked`

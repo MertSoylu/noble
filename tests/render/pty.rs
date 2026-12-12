@@ -45,7 +45,13 @@ fn real_terminal_session() {
     assert_eq!(app.tabs[0].panes().len(), 3);
     std::thread::sleep(Duration::from_millis(800));
     app.pump();
-    save("terminal-split-110x30", &render(&mut app, 110, 30));
+    let split = render(&mut app, 110, 30);
+    save("terminal-split-110x30", &split);
+    // A split numbers its panes in their titles (the numbers `noble send` takes); a lone pane did not.
+    for id in app.tabs[0].panes() {
+        assert!(split.contains(&format!("#{id} ")), "pane {id}:\n{split}");
+        assert!(!text.contains(&format!("#{id} ")), "{text}");
+    }
     app.run(Action::Zoom);
     assert!(app.tabs[0].zoomed);
     save("terminal-zoom-110x30", &render(&mut app, 110, 30));

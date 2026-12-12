@@ -16,11 +16,16 @@ fn status_bar_shows_tips_when_wide() {
     assert!(!narrow.lines().last().unwrap().contains("tip: "));
 }
 
-/// Until the prefix key is used once, the tip points it out (with the configured key).
+/// Until the prefix key is used once, the tip points it out (with the configured key). Home's shortcut rows already
+/// offer the keyboard reference, so beside them the tip moves on to the others.
 #[test]
 fn status_bar_points_out_the_prefix_until_used() {
     let mut app = demo_app(200, 40);
     let want = format!("tip: press {}, then ? for all keys", app.keymap.prefix);
+    let home = render(&mut app, 200, 40);
+    let last = home.lines().last().unwrap();
+    assert!(home.contains("Keyboard reference") && last.contains("tip: ") && !last.contains(&want), "{home}");
+    app.run(Action::System);
     let text = render(&mut app, 200, 40);
     save("status-prefix-tip-200x40", &text);
     assert!(text.lines().last().unwrap().contains(&want), "{text}");
@@ -30,6 +35,16 @@ fn status_bar_points_out_the_prefix_until_used() {
     app.on_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL));
     assert!(app.ui_state.data.prefix_used);
     app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    let text = render(&mut app, 200, 40);
+    let last = text.lines().last().unwrap();
+    assert!(last.contains("tip: ") && !last.contains(&want), "{text}");
+
+    // Opening the keyboard reference also ends it, whatever opened it.
+    let mut app = demo_app(200, 40);
+    app.run(Action::System);
+    app.run(Action::Help);
+    assert!(app.ui_state.data.help_seen);
+    app.overlay = None;
     let text = render(&mut app, 200, 40);
     let last = text.lines().last().unwrap();
     assert!(last.contains("tip: ") && !last.contains(&want), "{text}");
@@ -144,12 +159,14 @@ fn shell_key_notice_shows_once_per_key() {
     );
 }
 
-/// "? keys" is the first hint on Home, so it is the last to go when the bar is narrow.
+/// "? keys" is the first hint on Home, so it is the last to go when the bar is narrow. Where Home shows its shortcut
+/// rows (keyboard reference, new terminal) the bar leaves those keys to them.
 #[test]
 fn status_bar_keeps_help_longest() {
     let mut app = demo_app(120, 30);
     let wide = render(&mut app, 120, 30);
-    assert!(wide.lines().last().unwrap().contains("? keys"), "{wide}");
+    let last = wide.lines().last().unwrap();
+    assert!(wide.contains("Keyboard reference") && !last.contains("? keys") && !last.contains("t terminal"), "{wide}");
     for w in [70u16, 56, 50] {
         let text = render(&mut app, w, 24);
         let last = text.lines().last().unwrap();
