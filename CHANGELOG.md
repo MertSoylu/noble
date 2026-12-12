@@ -26,6 +26,8 @@ All notable changes to NOBLE are documented here. The format is based on
 - Dragging a pane title over a tab that closed since the last frame (its shell ended) no longer crashes.
 - Agent duel compare no longer fails with a git error (exit status 141 on Linux and macOS) when `git status` prints
   more than 1 MiB, as with a large untracked folder in a worktree: the list is cut at 1 MiB instead.
+- An AI provider that does not answer within 30 s shows its cached numbers as stale (`~`) instead of loading until the
+  next refresh; while it loaded, Home kept redrawing its spinner.
 - Ctrl+click on a link written in Markdown emphasis (`**https://x.dev/a**`, `~~url~~`, `*url*`) opens the address
   without the trailing `*` or `~`, and a path written `.//a.rs` opens `a.rs` in the pane's folder instead of failing
   as the root folder's `/a.rs`.
