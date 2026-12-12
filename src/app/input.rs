@@ -1034,15 +1034,18 @@ impl App {
         let (x, y) = (m.column, m.row);
         // Only left clicks count towards a double click: a right click before a left click is not one.
         let left = btn == MouseButton::Left;
-        let double = left
+        let quick = left
             && self
                 .last_click
                 .is_some_and(|(t, lx, ly)| t.elapsed() < Duration::from_millis(450) && lx == x && ly == y);
         if left {
             self.last_click = Some((Instant::now(), x, y));
             // 1 → 2 → 3 → back to 1 while the clicks keep coming quickly on the same cell.
-            self.click_streak = if double { self.click_streak % 3 + 1 } else { 1 };
+            self.click_streak = if quick { self.click_streak % 3 + 1 } else { 1 };
         }
+        // A double click is the second click of a streak: the third (a line selection in a pane) and the fourth
+        // (the streak starts over) must not run a double-click action again (zoom, rename, open).
+        let double = quick && self.click_streak == 2;
         // A click ends a pending prefix (the next key is a plain key again).
         self.prefix_armed = false;
         // A click ends the keyboard focus on a project's quick actions.
