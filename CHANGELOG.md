@@ -19,6 +19,8 @@ All notable changes to NOBLE are documented here. The format is based on
   unchanged).
 - Backspace and ctrl+u in the command palette select the best match again, as typing does; Enter used to run
   whatever command had moved to the old selected row.
+- Alt+Shift+Tab (and Alt with the back tab) reaches a program as ESC ESC [ Z, like xterm; the Alt used to be lost and
+  the program saw a plain Shift+Tab. Kitty and Windows console modes are unchanged.
 - A folder opened for the first time is no longer missing from the recent list when that list is full of often used
   folders: trimming the list kept the higher scoring old entries and dropped the new one.
 - Only the second quick click on a spot is a double click: a third or fourth click in a row no longer renames the
