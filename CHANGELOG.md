@@ -31,6 +31,8 @@ All notable changes to NOBLE are documented here. The format is based on
   `[Europe/Paris]`) is no longer read as midnight of that day, which showed the quota as resetting too early.
 - A quota reset time that a provider sends as `"0"`, a negative number, `"NaN"` or `"inf"` in a string is ignored like
   the same value sent as a number, instead of showing the quota as resetting now (or never).
+- Restoring a saved split whose focused pane could not start no longer moves the focus to an unrelated pane: the
+  saved pane keeps it, and the nearest pane that did start takes it when the focused one failed.
 - A key binding written `shift+<letter>` (`shift+t`) now fires on Shift and that letter (the key that types `T`);
   it used to fire on the plain letter instead.
 - A terminal color scheme whose name holds a `"` or a `\` (from Windows Terminal's settings) is saved when picked in
