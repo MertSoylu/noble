@@ -268,6 +268,8 @@ fn welcome_card_cuts_text_at_word_boundaries() {
     let Some(noble::app::Overlay::Welcome(w)) = &mut app.overlay else { panic!("no welcome card") };
     w.shells = vec![String::new(), "bash".into(), "zsh".into()];
     w.shell = 0;
+    // "auto (…)" names this machine's shell: a fixed one keeps the 30×8 cut the same everywhere ("auto (zsh)" fits).
+    app.shell = noble::term::pane::ShellSpec::new("bash", vec![]);
     // Nine launchers show as "c  x  e  …" (10 columns), so the texts keep 48 columns: each one is whole.
     let text = render(&mut app, 120, 34);
     save("welcome-cut-120x34", &text);

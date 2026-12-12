@@ -84,6 +84,8 @@ All notable changes to NOBLE are documented here. The format is based on
   right line; the mark is kept in the file.
 
 ### Tests
+- The welcome card's narrowest-cut test no longer depends on the machine's shell: with zsh, `auto (zsh)` fit and the
+  test failed locally.
 - Regression tests for the two agent message fixes of 1.16.0: standard input that is not UTF-8 is delivered (invalid
   bytes as U+FFFD) instead of as an empty message, and the queued Enter is not sent to the shell when the agent exited
   right after the paste (checked with every installed shell).
