@@ -6,6 +6,8 @@ All notable changes to NOBLE are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.16.2] - 2026-12-12
+
 ### Fixed
 - The Settings row for focus mode shows the running mode, as prefix f leaves it: after prefix f it used to show the
   config value (Off while focus mode was on), and ← could not turn it off. Changing it there sets the mode and writes
@@ -1199,7 +1201,8 @@ First public release.
 - `install.cmd` installs the working tree as `noble-dev`, next to a stable `noble`.
 - `cargo run --example screenshots` regenerates the README images.
 
-[Unreleased]: https://github.com/MertSoylu/noble/compare/v1.16.1...HEAD
+[Unreleased]: https://github.com/MertSoylu/noble/compare/v1.16.2...HEAD
+[1.16.2]: https://github.com/MertSoylu/noble/compare/v1.16.1...v1.16.2
 [1.16.1]: https://github.com/MertSoylu/noble/compare/v1.16.0...v1.16.1
 [1.16.0]: https://github.com/MertSoylu/noble/compare/v1.15.0...v1.16.0
 [1.15.0]: https://github.com/MertSoylu/noble/compare/v1.14.2...v1.15.0

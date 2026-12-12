@@ -1,6 +1,6 @@
 [package]
 name = "noble"
-version = "1.16.1"
+version = "1.16.2"
 edition = "2024"
 rust-version = "1.95"
 description = "NOBLE — HUD terminal workspace for AI coding agents: run Claude Code, Codex, Copilot and OpenCode side by side with live agent status, quota tracking and agent-to-agent messages"
