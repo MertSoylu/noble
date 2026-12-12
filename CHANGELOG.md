@@ -19,6 +19,7 @@ All notable changes to NOBLE are documented here. The format is based on
   the same value sent as a number, instead of showing the quota as resetting now (or never).
 - A key binding written `shift+<letter>` (`shift+t`) now fires on Shift and that letter (the key that types `T`);
   it used to fire on the plain letter instead.
+- Dragging a pane title over a tab that closed since the last frame (its shell ended) no longer crashes.
 - Agent duel compare no longer fails with a git error (exit status 141 on Linux and macOS) when `git status` prints
   more than 1 MiB, as with a large untracked folder in a worktree: the list is cut at 1 MiB instead.
 - Ctrl+click on a link written in Markdown emphasis (`**https://x.dev/a**`, `~~url~~`, `*url*`) opens the address

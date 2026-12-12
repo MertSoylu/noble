@@ -140,7 +140,8 @@ impl App {
     pub fn drop_at(&self, pane: PaneId, x: u16, y: u16) -> Option<PaneDrop> {
         let ti = self.tab_of(pane)?;
         match self.hit_at(x, y) {
-            Some(Hit::Tab(i)) => return (i != ti).then(|| PaneDrop::Tab(self.tabs[i].id)),
+            // The hit list is from the last frame: a tab that closed since then is no drop target.
+            Some(Hit::Tab(i)) => return self.tabs.get(i).filter(|_| i != ti).map(|t| PaneDrop::Tab(t.id)),
             Some(Hit::NewTab) => return (self.tabs[ti].panes().len() > 1).then_some(PaneDrop::NewTab),
             _ => {}
         }

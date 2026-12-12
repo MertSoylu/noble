@@ -831,3 +831,37 @@ fn right_click_is_not_part_of_a_double_click() {
     click(&mut app, second.x + 1, second.y);
     assert!(app.overlay.is_none(), "a right click then a left click is not a double click");
 }
+
+#[test]
+fn pane_drag_over_a_tab_that_closed_since_the_last_frame() {
+    use crossterm::event::{MouseButton, MouseEventKind};
+    use noble::app::Hit;
+    let (w, h) = (120, 32);
+    let mut app = demo_app(w, h);
+    for name in ["a", "b"] {
+        let want = app.tabs.len() + 1;
+        for _ in 0..5 {
+            app.new_tab(std::env::temp_dir(), None, Some(name.into()));
+            if app.tabs.len() == want {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        assert_eq!(app.tabs.len(), want, "the {name} tab did not start: {:?}", toast_texts(&app));
+    }
+    app.go_tab(1);
+    app.run(Action::SplitRight);
+    render(&mut app, w, h);
+    let pane = app.tabs[0].focus;
+    let title = find_hit(&app, |h| *h == Hit::PaneTitle(pane)).expect("pane title");
+    let tab = find_hit(&app, |h| *h == Hit::Tab(1)).expect("second tab");
+    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), title.x + 3, title.y);
+    mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), title.x + 10, title.y + 3);
+    // The second tab's shell ends before the next frame: the hit list still names it.
+    app.close_pane(app.tabs[1].focus);
+    assert_eq!(app.tabs.len(), 1);
+    mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), tab.x + 1, tab.y);
+    mouse(&mut app, MouseEventKind::Up(MouseButton::Left), tab.x + 1, tab.y);
+    assert_eq!(app.tabs.len(), 1);
+    assert_eq!(app.tabs[0].panes().len(), 2, "the dragged pane stays where it was");
+}
