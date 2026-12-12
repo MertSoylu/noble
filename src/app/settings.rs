@@ -226,6 +226,11 @@ pub fn shell_options() -> Vec<String> {
     v
 }
 
+/// A TOML string for `s`: a terminal color scheme name comes from Windows Terminal's settings and may hold `"` or `\`.
+fn toml_string(s: &str) -> String {
+    toml::Value::String(s.to_string()).to_string()
+}
+
 fn cycle<T: PartialEq + Clone>(options: &[T], current: &T, dir: i32) -> T {
     let i = options.iter().position(|o| o == current).unwrap_or(0) as i32;
     options[(i + dir).rem_euclid(options.len() as i32) as usize].clone()
@@ -592,7 +597,7 @@ impl App {
                             .cloned()
                             .unwrap_or_default();
                         c.terminal.colors = cycle(&names, &cur, dir);
-                        ("terminal", "colors", format!("\"{}\"", c.terminal.colors))
+                        ("terminal", "colors", toml_string(&c.terminal.colors))
                     }
                     SettingKey::Notify => {
                         c.terminal.notify ^= true;
@@ -777,7 +782,7 @@ impl App {
                 && let Some(name) = w.schemes.get(w.colors)
             {
                 c.terminal.colors = name.clone();
-                edits.push(("terminal", "colors", format!("\"{name}\"")));
+                edits.push(("terminal", "colors", toml_string(name)));
             }
             if let Some(shell) = w.shells.get(w.shell)
                 && *shell != c.terminal.shell
@@ -1037,7 +1042,7 @@ impl App {
         let mut c = self.cfg.clone();
         c.terminal.colors = name.to_string();
         self.apply_config(c);
-        self.persist("terminal", "colors", &format!("\"{name}\""));
+        self.persist("terminal", "colors", &toml_string(name));
         if let Some(i) = self.settings_items().iter().position(|it| *it == SettingItem::Setting(SettingKey::TermColors))
         {
             self.settings_sel = i;
@@ -1136,6 +1141,23 @@ impl App {
                 self.settings_sel = 0;
             }
             _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A scheme name with a quote or a backslash is saved, and reads back as the same name.
+    #[test]
+    fn scheme_names_are_written_as_toml_strings() {
+        for name in ["One Half Dark", "My \"Best\" Scheme", "C:\\dark", "it's"] {
+            let text = "[terminal]\ncolors = \"\"\n";
+            let saved = crate::config::set_value_checked(text, "terminal", "colors", &toml_string(name))
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            let read: toml::Value = toml::from_str(&saved).unwrap();
+            assert_eq!(read["terminal"]["colors"].as_str(), Some(name), "{saved}");
         }
     }
 }
