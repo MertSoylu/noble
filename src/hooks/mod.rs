@@ -470,12 +470,19 @@ pub(crate) fn plain_message(input: &Value) -> Option<Option<String>> {
     Some(field(input, "message").filter(|m| !m.is_empty()).map(|m| crate::util::truncate(m, 120)))
 }
 
+/// The JSON of a settings file. Agents read their files as JSONC too, and people edit them by hand, so comments and
+/// trailing commas are accepted (a strict parse comes first, which leaves a plain file untouched). A file that was
+/// JSONC is written back as plain JSON (`write_settings`), after its backup.
+fn parse_json(text: &str) -> Result<Value, serde_json::Error> {
+    let text = crate::util::strip_bom(text);
+    serde_json::from_str(text).or_else(|e| serde_json::from_str(&crate::util::strip_jsonc(text)).map_err(|_| e))
+}
+
 /// Reads a JSON settings file of an agent; a missing or empty file is an empty object.
 fn read_settings(path: &Path) -> Result<Value, String> {
     match std::fs::read_to_string(path) {
         Ok(text) if crate::util::strip_bom(&text).trim().is_empty() => Ok(json!({})),
-        Ok(text) => serde_json::from_str(crate::util::strip_bom(&text))
-            .map_err(|e| format!("cannot parse {}: {e}", path.display())),
+        Ok(text) => parse_json(&text).map_err(|e| format!("cannot parse {}: {e}", path.display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({})),
         Err(e) => Err(format!("cannot read {}: {e}", path.display())),
     }
@@ -502,11 +509,11 @@ fn write_settings(path: &Path, value: &Value) -> Result<(), String> {
 }
 
 /// Is the backup there and usable: it exists and is empty (an empty settings file was backed up) or holds
-/// JSON. A missing backup, or one cut short by a plain copy that was interrupted, is not.
+/// JSON (comments allowed). A missing backup, or one cut short by a plain copy that was interrupted, is not.
 fn backup_is_intact(backup: &Path) -> bool {
     std::fs::read_to_string(backup).is_ok_and(|text| {
-        let text = crate::util::strip_bom(&text);
-        text.trim().is_empty() || serde_json::from_str::<Value>(text).is_ok()
+        // A backup of a hand-edited file holds its comments: it counts as long as it reads as JSONC.
+        text.trim().is_empty() || parse_json(&text).is_ok()
     })
 }
 

@@ -157,70 +157,7 @@ fn scheme_from(v: &Value) -> Option<TermScheme> {
     })
 }
 
-/// JSONC → JSON: drops `//` and `/* */` comments and trailing commas
-/// (without touching the inside of strings).
-pub fn strip_jsonc(text: &str) -> String {
-    // Comments go first; then a second pass keeps only whitespace after a comma.
-    strip_pass(&strip_pass(text, true), false)
-}
-
-fn strip_pass(text: &str, comments: bool) -> String {
-    let chars: Vec<char> = text.chars().collect();
-    let mut out = String::with_capacity(text.len());
-    let mut i = 0;
-    let mut in_str = false;
-    while i < chars.len() {
-        let c = chars[i];
-        if in_str {
-            out.push(c);
-            if c == '\\' && i + 1 < chars.len() {
-                out.push(chars[i + 1]);
-                i += 2;
-                continue;
-            }
-            if c == '"' {
-                in_str = false;
-            }
-            i += 1;
-            continue;
-        }
-        match (c, chars.get(i + 1)) {
-            ('"', _) => {
-                in_str = true;
-                out.push(c);
-                i += 1;
-            }
-            ('/', Some('/')) if comments => {
-                while i < chars.len() && chars[i] != '\n' {
-                    i += 1;
-                }
-            }
-            ('/', Some('*')) if comments => {
-                i += 2;
-                while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
-                    i += 1;
-                }
-                i += 2;
-            }
-            (',', _) if !comments => {
-                // The comma is redundant when the next meaningful character closes.
-                let mut j = i + 1;
-                while j < chars.len() && chars[j].is_whitespace() {
-                    j += 1;
-                }
-                if !matches!(chars.get(j), Some('}' | ']')) {
-                    out.push(c);
-                }
-                i += 1;
-            }
-            _ => {
-                out.push(c);
-                i += 1;
-            }
-        }
-    }
-    out
-}
+pub use crate::util::strip_jsonc;
 
 #[cfg(test)]
 mod tests {

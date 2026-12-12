@@ -202,6 +202,24 @@ mod tests {
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
     }
 
+    /// `hooks.json` with comments and a trailing comma is read; the backup keeps the original text.
+    #[test]
+    fn install_reads_a_file_with_comments_and_trailing_commas() {
+        let dir = temp("jsonc");
+        let file = dir.join("hooks.json");
+        let original = "{\n  // mine\n  \"version\": 1,\n  \"hooks\": {\n    \"stop\": [ { \"command\": \"say done\" }, ], /* x */\n  },\n}\n";
+        std::fs::write(&file, original).unwrap();
+        install(&file, "noble").unwrap();
+        assert_eq!(installed_state(&file), Ok(true));
+        let v = read(&file);
+        assert_eq!(v["hooks"]["stop"][0]["command"], "say done", "the user's hook is kept");
+        assert_eq!(std::fs::read_to_string(dir.join("hooks.json.noble-bak")).unwrap(), original);
+        uninstall(&file).unwrap();
+        assert_eq!(installed_state(&file), Ok(false));
+        assert_eq!(read(&file)["hooks"]["stop"][0]["command"], "say done");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     const CONVERSATION: &str = "5f0c1a2b-9d3e-4c7a-8b1f-0e2d3c4b5a69";
 
     #[test]

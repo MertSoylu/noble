@@ -35,6 +35,10 @@ All notable changes to NOBLE are documented here. The format is based on
 - Settings no longer refuses to save, or writes a key in the wrong place, when `config.toml` has a multi-line array
   whose continuation line starts with `[` (for example `x = [` then `[1],`): such a line was read as a table
   header.
+- Turning on agent status hooks works for a settings file with comments or trailing commas (a hand-edited
+  `~/.claude/settings.json`, `~/.cursor/hooks.json`, Codex, Copilot or Antigravity hooks); it used to fail with
+  "cannot parse". The file is written back as plain JSON, so its comments are not kept; the backup
+  (`*.noble-bak`) holds the original text with them.
 - A paste into the command palette selects the best match again, as typing does; Enter used to run whatever item
   was selected before the paste.
 - Agent status hooks whose command runs a `noble.cmd`, `noble.bat` or `noble.ps1` wrapper are recognised as NOBLE's, so

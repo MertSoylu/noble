@@ -180,6 +180,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A settings file with comments and a trailing comma (hand-edited, JSONC) is read: NOBLE's hooks go in, the
+    /// user's settings stay, the file is then plain JSON and the backup holds the original text, comments included.
+    #[test]
+    fn install_reads_a_file_with_comments_and_trailing_commas() {
+        let dir = temp("jsonc");
+        let file = dir.join("settings.json");
+        let original = "{\n  // my model\n  \"model\": \"opus\", /* keep */\n  \"url\": \"http://x//y\",\n}\n";
+        std::fs::write(&file, original).unwrap();
+        install(&file, "noble").unwrap();
+        assert!(is_installed(&file));
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(v["model"], "opus");
+        assert_eq!(v["url"], "http://x//y");
+        assert_eq!(std::fs::read_to_string(dir.join("settings.json.noble-bak")).unwrap(), original);
+        // The backup stays the original although it is not plain JSON: a second write does not replace it.
+        uninstall(&file).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("settings.json.noble-bak")).unwrap(), original);
+        assert!(!is_installed(&file));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn install_keeps_other_settings_and_is_idempotent() {
         let dir = temp("install");
