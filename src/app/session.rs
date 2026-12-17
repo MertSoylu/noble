@@ -163,6 +163,8 @@ impl App {
             }
         }
         self.panes.clear();
+        // Closing a pane does not wait for its shell; this waits once for all of them (Unix, bounded; Windows: none).
+        crate::pty::finish_closing();
         // Windows: lets the console-close handler return (the process ends then); on Unix nothing waits for it.
         crate::termination::finished();
     }

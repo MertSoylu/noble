@@ -451,26 +451,71 @@ impl PaneChild {
         if std::mem::replace(&mut self.closed, true) {
             return Ok(());
         }
+        // Unix: SIGHUP now, and SIGKILL after `HANGUP_GRACE` from a thread of its own, so the caller (the main
+        // thread, when a pane closes) never waits for the shell. Windows: TerminateProcess, which does not wait either.
         #[cfg(unix)]
         {
-            let (mutex, done) = &*self.child;
-            let slot = mutex.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(pid) = slot.as_ref().and_then(|child| child.process_id()) else { return Ok(()) };
-            // SAFETY: the sole reaper needs this lock; the direct child's PID remains reserved.
-            if unsafe { libc::kill(pid as libc::pid_t, libc::SIGHUP) } != 0 {
-                return Err(std::io::Error::last_os_error());
+            let pid = {
+                let slot = self.child.0.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(pid) = slot.as_ref().and_then(|child| child.process_id()) else { return Ok(()) };
+                // SAFETY: the sole reaper needs this lock; the direct child's PID remains reserved.
+                if unsafe { libc::kill(pid as libc::pid_t, libc::SIGHUP) } != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                pid
+            };
+            let child = self.child.clone();
+            let thread = std::thread::Builder::new().name("pty-close".into());
+            match thread.spawn(move || {
+                let _ = kill_after_grace(pid, &child);
+            }) {
+                Ok(handle) => {
+                    let mut closing = CLOSING.lock().unwrap_or_else(|e| e.into_inner());
+                    closing.retain(|handle| !handle.is_finished());
+                    closing.push(handle);
+                    Ok(())
+                }
+                // No thread to spare: wait here, as the child must not outlive its pane.
+                Err(_) => kill_after_grace(pid, &self.child),
             }
-            let (slot, _) = done
-                .wait_timeout_while(slot, std::time::Duration::from_millis(200), |child| child.is_some())
-                .unwrap_or_else(|e| e.into_inner());
-            // SAFETY: the lock was reacquired and the waiter has not reaped this child.
-            if slot.is_some() && unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) } != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
         }
         #[cfg(windows)]
         self.killer.kill()
+    }
+}
+
+/// How long a pane's shell has after SIGHUP before it gets SIGKILL (Unix).
+#[cfg(unix)]
+const HANGUP_GRACE: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// The `pty-close` threads still waiting to escalate a closed pane's SIGHUP (Unix).
+#[cfg(unix)]
+static CLOSING: std::sync::Mutex<Vec<std::thread::JoinHandle<()>>> = std::sync::Mutex::new(Vec::new());
+
+/// SIGKILL for a closed pane's child that is still running `HANGUP_GRACE` after its SIGHUP.
+#[cfg(unix)]
+fn kill_after_grace(pid: u32, child: &PaneWait) -> IoResult<()> {
+    let (mutex, done) = child;
+    let slot = mutex.lock().unwrap_or_else(|e| e.into_inner());
+    let (slot, _) =
+        done.wait_timeout_while(slot, HANGUP_GRACE, |child| child.is_some()).unwrap_or_else(|e| e.into_inner());
+    // SAFETY: the lock is held and the waiter has not reaped this child, so the PID is still ours.
+    if slot.is_some() && unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Waits for the closed panes' children to be ended, at most about `HANGUP_GRACE` in all since the closes run side by
+/// side. Called at shutdown, after the panes are dropped, so a shell that ignores SIGHUP does not outlive NOBLE.
+/// Windows: nothing waits, `close` already called TerminateProcess.
+pub fn finish_closing() {
+    #[cfg(unix)]
+    {
+        let pending = std::mem::take(&mut *CLOSING.lock().unwrap_or_else(|e| e.into_inner()));
+        for handle in pending {
+            let _ = handle.join();
+        }
     }
 }
 
@@ -533,7 +578,11 @@ fn closing_pane_terminates_child_that_ignores_hangup() {
     let (tx, rx) = std::sync::mpsc::channel();
     let control = PaneChild::watch(Box::new(child), "test-pane-wait".into(), move || tx.send(()).unwrap()).unwrap();
     assert!(matches!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
+    let start = std::time::Instant::now();
     drop(control);
+    // The close does not wait for the shell (the main thread closes panes); SIGKILL follows on its own thread.
+    assert!(start.elapsed() < HANGUP_GRACE / 2, "closing waited {:?}", start.elapsed());
+    finish_closing();
     rx.recv_timeout(Duration::from_secs(3)).expect("the stubborn shell was reaped");
 }
 
