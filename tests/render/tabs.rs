@@ -71,7 +71,7 @@ fn context_menus_on_tabs_and_panes() {
     assert_eq!(app.tabs[0].panes().len(), 2);
     // Tab menu: pick "Close tab" with the keyboard.
     render(&mut app, 110, 30);
-    let tab = find_hit(&app, |h| *h == Hit::Tab(0)).unwrap();
+    let tab = find_hit(&app, |h| *h == Hit::Tab(app.tabs[0].id)).unwrap();
     mouse(&mut app, MouseEventKind::Down(MouseButton::Right), tab.x + 1, tab.y);
     save("menu-tab-110x30", &render(&mut app, 110, 30));
     let n = match &app.overlay {
@@ -128,8 +128,8 @@ fn tabs_drag_and_rename() {
     app.new_tab(std::env::temp_dir(), None, Some("first".into()));
     app.new_tab(std::env::temp_dir(), None, Some("second".into()));
     render(&mut app, 110, 30);
-    let t0 = find_hit(&app, |h| *h == Hit::Tab(0)).unwrap();
-    let t1 = find_hit(&app, |h| *h == Hit::Tab(1)).unwrap();
+    let t0 = find_hit(&app, |h| *h == Hit::Tab(app.tabs[0].id)).unwrap();
+    let t1 = find_hit(&app, |h| *h == Hit::Tab(app.tabs[1].id)).unwrap();
     mouse(&mut app, MouseEventKind::Down(MouseButton::Left), t0.x + 1, t0.y);
     mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), t1.x + 2, t1.y);
     mouse(&mut app, MouseEventKind::Up(MouseButton::Left), t1.x + 2, t1.y);
@@ -137,7 +137,7 @@ fn tabs_drag_and_rename() {
     assert_eq!(app.tabs[1].origin, "first");
     assert_eq!(app.view, View::Term(1), "the dragged tab stays active");
     render(&mut app, 110, 30);
-    let active = find_hit(&app, |h| *h == Hit::Tab(1)).unwrap();
+    let active = find_hit(&app, |h| *h == Hit::Tab(app.tabs[1].id)).unwrap();
     click(&mut app, active.x + 1, active.y);
     click(&mut app, active.x + 1, active.y);
     assert!(matches!(app.overlay, Some(Overlay::Prompt(_))), "double-click renames");
@@ -149,8 +149,8 @@ fn tabs_drag_and_rename() {
     app.new_tab(std::env::temp_dir(), None, Some("a".into()));
     app.new_tab(std::env::temp_dir(), None, Some("a-much-longer-tab".into()));
     render(&mut app, 110, 30);
-    let short = find_hit(&app, |h| *h == Hit::Tab(0)).unwrap();
-    let long = find_hit(&app, |h| *h == Hit::Tab(1)).unwrap();
+    let short = find_hit(&app, |h| *h == Hit::Tab(app.tabs[0].id)).unwrap();
+    let long = find_hit(&app, |h| *h == Hit::Tab(app.tabs[1].id)).unwrap();
     let drag = |app: &mut App, x: u16| mouse(app, MouseEventKind::Drag(MouseButton::Left), x, short.y);
     mouse(&mut app, MouseEventKind::Down(MouseButton::Left), short.x + 1, short.y);
     drag(&mut app, long.x + 1);
@@ -486,7 +486,7 @@ fn active_tab_stays_in_the_strip() {
             for (r, _) in app.hits.iter().filter(|(r, _)| r.y == 0) {
                 assert!(r.right() <= w, "{w}x{h}: {r:?}");
             }
-            let tab = find_hit(&app, |h| *h == Hit::Tab(active)).expect("active tab hit");
+            let tab = find_hit(&app, |h| *h == Hit::Tab(app.tabs[active].id)).expect("active tab hit");
             assert!(tab.right() <= w);
             if active == 8 {
                 // Tabs before the window: a left chip that opens the palette.
@@ -628,7 +628,7 @@ fn tab_strip_split_count_and_active_edges() {
     assert_eq!(buf[(end, 0)].fg, app.theme.accent);
     assert!(end > bar);
     // Hover still highlights a tab, and clicks land on the right tab.
-    let r = find_hit(&app, |h| *h == Hit::Tab(0)).unwrap();
+    let r = find_hit(&app, |h| *h == Hit::Tab(app.tabs[0].id)).unwrap();
     app.hover = Some((r.x + 1, 0));
     let (_, buf) = render_buf(&mut app, 120, 30);
     assert_eq!(buf[(r.x + 1, 0)].bg, app.theme.hover());
@@ -718,9 +718,10 @@ fn tab_close_button_shows_on_active_and_hovered_tab() {
     save("tabs-close-hover-120x30", &text);
     let top = text.lines().next().unwrap().to_string();
     assert!(top.contains("▌second ×▐") && top.matches('×').count() == 1, "{top}");
-    let first = find_hit(&app, |h| *h == Hit::Tab(0)).expect("first tab hit");
-    let second = find_hit(&app, |h| *h == Hit::Tab(1)).expect("second tab hit");
-    let close = find_hit(&app, |h| *h == Hit::TabClose(0)).expect("the blank close cell is a click target");
+    let first = find_hit(&app, |h| *h == Hit::Tab(app.tabs[0].id)).expect("first tab hit");
+    let second = find_hit(&app, |h| *h == Hit::Tab(app.tabs[1].id)).expect("second tab hit");
+    let close =
+        find_hit(&app, |h| *h == Hit::TabClose(app.tabs[0].id)).expect("the blank close cell is a click target");
     assert_eq!(cells_text(&buf, close), " ", "{top}");
 
     // The pointer moves onto the first tab: the move redraws, its × shows and nothing else changes.
@@ -736,8 +737,8 @@ fn tab_close_button_shows_on_active_and_hovered_tab() {
     let top = text.lines().next().unwrap().to_string();
     assert_eq!(top.matches('×').count(), 2, "{top}");
     assert_eq!(cells_text(&buf, close), "×", "{top}");
-    assert_eq!(find_hit(&app, |h| *h == Hit::Tab(0)), Some(first), "the hovered tab keeps its width");
-    assert_eq!(find_hit(&app, |h| *h == Hit::Tab(1)), Some(second), "the active tab keeps its width");
+    assert_eq!(find_hit(&app, |h| *h == Hit::Tab(app.tabs[0].id)), Some(first), "the hovered tab keeps its width");
+    assert_eq!(find_hit(&app, |h| *h == Hit::Tab(app.tabs[1].id)), Some(second), "the active tab keeps its width");
 
     // The pointer on the close cell itself keeps the hovered tab's "×" shown (it is part of the tab's hover).
     let moved = app.handle(AppEvent::Input(Event::Mouse(MouseEvent {
@@ -752,7 +753,7 @@ fn tab_close_button_shows_on_active_and_hovered_tab() {
     let top = text.lines().next().unwrap().to_string();
     assert_eq!(cells_text(&buf, close), "×", "the close cell keeps its × under the pointer: {top}");
     assert_eq!(top.matches('×').count(), 2, "{top}");
-    assert_eq!(find_hit(&app, |h| *h == Hit::Tab(0)), Some(first), "the hovered tab keeps its width");
+    assert_eq!(find_hit(&app, |h| *h == Hit::Tab(app.tabs[0].id)), Some(first), "the hovered tab keeps its width");
 
     // The pointer leaves the top bar: the inactive tab's close cell is blank again.
     let moved = app.handle(AppEvent::Input(Event::Mouse(MouseEvent {
@@ -785,7 +786,7 @@ fn other_mouse_buttons_press_no_buttons() {
     named_tab(&mut app, "second");
     render(&mut app, 120, 30);
     let tabs = app.tabs.len();
-    let close = find_hit(&app, |h| *h == Hit::TabClose(0)).expect("close cell");
+    let close = find_hit(&app, |h| *h == Hit::TabClose(app.tabs[0].id)).expect("close cell");
     for button in [MouseButton::Right, MouseButton::Middle] {
         for kind in [MouseEventKind::Down(button), MouseEventKind::Up(button)] {
             mouse(&mut app, kind, close.x, close.y);
@@ -824,7 +825,7 @@ fn right_click_is_not_part_of_a_double_click() {
     named_tab(&mut app, "first");
     named_tab(&mut app, "second");
     render(&mut app, 120, 30);
-    let second = find_hit(&app, |h| *h == Hit::Tab(1)).expect("second tab");
+    let second = find_hit(&app, |h| *h == Hit::Tab(app.tabs[1].id)).expect("second tab");
     // The active tab: a double click would open the rename prompt. The right click opens the tab menu first.
     mouse(&mut app, MouseEventKind::Down(MouseButton::Right), second.x + 1, second.y);
     app.overlay = None;
@@ -854,7 +855,7 @@ fn pane_drag_over_a_tab_that_closed_since_the_last_frame() {
     render(&mut app, w, h);
     let pane = app.tabs[0].focus;
     let title = find_hit(&app, |h| *h == Hit::PaneTitle(pane)).expect("pane title");
-    let tab = find_hit(&app, |h| *h == Hit::Tab(1)).expect("second tab");
+    let tab = find_hit(&app, |h| *h == Hit::Tab(app.tabs[1].id)).expect("second tab");
     mouse(&mut app, MouseEventKind::Down(MouseButton::Left), title.x + 3, title.y);
     mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), title.x + 10, title.y + 3);
     // The second tab's shell ends before the next frame: the hit list still names it.
@@ -864,4 +865,27 @@ fn pane_drag_over_a_tab_that_closed_since_the_last_frame() {
     mouse(&mut app, MouseEventKind::Up(MouseButton::Left), tab.x + 1, tab.y);
     assert_eq!(app.tabs.len(), 1);
     assert_eq!(app.tabs[0].panes().len(), 2, "the dragged pane stays where it was");
+}
+
+#[test]
+fn stale_tab_close_hits_do_not_close_the_next_tab() {
+    use crossterm::event::{MouseButton, MouseEventKind};
+    use noble::app::Hit;
+    let mut app = demo_app(120, 30);
+    for name in ["a", "b", "c"] {
+        named_tab(&mut app, name);
+    }
+    app.go_tab(2);
+    render(&mut app, 120, 30);
+    let b = app.tabs[1].id;
+    let c = app.tabs[2].id;
+    let tab = find_hit(&app, |h| *h == Hit::Tab(b)).expect("B's tab");
+    let close = find_hit(&app, |h| *h == Hit::TabClose(b)).expect("B's close button");
+    app.handle(AppEvent::PtyExit(app.tabs[1].focus));
+    mouse(&mut app, MouseEventKind::Down(MouseButton::Middle), tab.x + 1, tab.y);
+    assert_eq!(app.tabs.len(), 2, "middle click on B must not close C");
+    click(&mut app, close.x, close.y);
+    assert_eq!(app.tabs.len(), 2, "B's close button must not close C");
+    assert_eq!(app.tabs[1].id, c);
+    assert!(app.overlay.is_none());
 }

@@ -41,7 +41,7 @@ pub const MAX_FILE_BYTES: u64 = 64 * 1024;
 /// A message file older than this is dropped unread: the agent that sent it has long moved on.
 pub const MAX_AGE_SECS: i64 = 120;
 
-/// At most this many message files are taken in one poll; the rest wait for the next.
+/// At most this many message files are inspected in one poll; the rest wait for the next.
 pub const MAX_PER_POLL: usize = 16;
 
 /// One pane as `noble panes` lists it.
@@ -159,7 +159,13 @@ pub fn mail_dir(data: &Path, instance: u32) -> PathBuf {
 
 /// Writes the pane list of window `instance`.
 pub fn write_peers(data: &Path, instance: u32, peers: &PeerList) {
-    crate::store::write_json(&peers_file(data, instance), peers);
+    let _ = try_write_peers(data, instance, peers);
+}
+
+/// Like [`write_peers`], but tells the window whether it should retry after a failed publication.
+pub(crate) fn try_write_peers(data: &Path, instance: u32, peers: &PeerList) -> std::io::Result<()> {
+    let json = serde_json::to_string_pretty(peers).map_err(std::io::Error::other)?;
+    crate::store::write_text(&peers_file(data, instance), &json)
 }
 
 pub fn read_peers(data: &Path, instance: u32) -> Option<PeerList> {
@@ -243,11 +249,31 @@ pub fn post(data: &Path, instance: u32, msg: &Message) -> std::io::Result<()> {
     crate::store::write_bytes(&dir.join(name), json)
 }
 
-/// Takes the messages waiting in window `instance`'s folder, oldest first: every file read is deleted, one that is
-/// larger than `MAX_FILE_BYTES`, does not parse, is older than `MAX_AGE_SECS` (by `now`) or was sent from another
-/// window (its token is not `window`: the earlier owner of a reused process id) is dropped. At most `MAX_PER_POLL`
-/// are taken.
+/// Takes at most the oldest eligible message per pane in this window's mailbox.
 pub fn take(data: &Path, instance: u32, window: &str, now: i64) -> Vec<Message> {
+    take_ready(data, instance, window, now, |_| false)
+}
+
+/// Takes at most one message per ready pane. A pane awaiting Enter from a previous paste is not ready, and
+/// later messages for each pane stay queued so they cannot be pasted into the previous prompt.
+pub(crate) fn take_ready(
+    data: &Path,
+    instance: u32,
+    window: &str,
+    now: i64,
+    awaiting_enter: impl Fn(PaneId) -> bool,
+) -> Vec<Message> {
+    take_ready_with(data, instance, window, now, awaiting_enter, |file| std::fs::remove_file(file))
+}
+
+fn take_ready_with(
+    data: &Path,
+    instance: u32,
+    window: &str,
+    now: i64,
+    awaiting_enter: impl Fn(PaneId) -> bool,
+    remove: impl Fn(&Path) -> std::io::Result<()>,
+) -> Vec<Message> {
     let Ok(entries) = std::fs::read_dir(mail_dir(data, instance)) else { return Vec::new() };
     let mut files: Vec<PathBuf> = entries
         .flatten()
@@ -257,34 +283,43 @@ pub fn take(data: &Path, instance: u32, window: &str, now: i64) -> Vec<Message> 
     // The name starts with the time in milliseconds: sorting by name delivers in order (same width until 2286).
     files.sort();
     let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for file in files.into_iter().take(MAX_PER_POLL) {
-        let bytes = read_capped(&file);
-        let _ = std::fs::remove_file(&file);
-        let Some(bytes) = bytes else { continue };
-        let Ok(mut msg) = serde_json::from_slice::<Message>(&bytes) else { continue };
+        // Keep a file on a transient read failure. An oversized or invalid file, in contrast, cannot be delivered.
+        let Ok(bytes) = read_capped(&file) else { continue };
+        let message = bytes.and_then(|bytes| serde_json::from_slice::<Message>(&bytes).ok());
+        let Some(mut msg) = message else {
+            let _ = remove(&file);
+            continue;
+        };
         // `saturating_sub`: a hand-written `sent` (i64::MIN) must not overflow into a fresh-looking age.
-        if msg.window != window || now.saturating_sub(msg.sent) > MAX_AGE_SECS {
+        msg.text = clean_text(&msg.text);
+        if msg.window != window || now.saturating_sub(msg.sent) > MAX_AGE_SECS || msg.text.is_empty() {
+            let _ = remove(&file);
             continue;
         }
-        msg.text = clean_text(&msg.text);
-        if !msg.text.is_empty() {
+        if awaiting_enter(msg.to) || !seen.insert(msg.to) {
+            continue;
+        }
+        // Treat deletion as claiming the message: another reader or a transient failure must not cause duplicates.
+        if remove(&file).is_ok() {
             out.push(msg);
         }
     }
     out
 }
 
-/// A message file's bytes, or `None` when it cannot be read or is larger than `MAX_FILE_BYTES` (checked before and
-/// while reading, so a file that grows is not read whole either).
-fn read_capped(file: &Path) -> Option<Vec<u8>> {
+/// A message file's bytes, or `None` when it is larger than `MAX_FILE_BYTES` (checked before and while reading,
+/// so a file that grows is not read whole either). Return I/O errors separately so the next poll can retry.
+fn read_capped(file: &Path) -> std::io::Result<Option<Vec<u8>>> {
     use std::io::Read;
-    let f = std::fs::File::open(file).ok()?;
-    if f.metadata().ok()?.len() > MAX_FILE_BYTES {
-        return None;
+    let f = std::fs::File::open(file)?;
+    if f.metadata()?.len() > MAX_FILE_BYTES {
+        return Ok(None);
     }
     let mut bytes = Vec::new();
-    f.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes).ok()?;
-    (bytes.len() as u64 <= MAX_FILE_BYTES).then_some(bytes)
+    f.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)?;
+    Ok((bytes.len() as u64 <= MAX_FILE_BYTES).then_some(bytes))
 }
 
 /// The name this program is run by (`noble`, or `noble-dev` for the dev build): the commands an agent is told about.
@@ -421,7 +456,7 @@ pub fn run_cli(argv: &[String]) -> i32 {
         return 1;
     };
     let ids = PaneIds { instance: env("NOBLE_INSTANCE"), window: env("NOBLE_WINDOW"), pane: env("NOBLE_PANE") };
-    match cli(argv, &paths.data, ids, || read_input(std::io::stdin()), crate::util::unix_now()) {
+    match cli_with_clock(argv, &paths.data, ids, || read_input(std::io::stdin()), crate::util::unix_now) {
         Ok(out) => {
             println!("{out}");
             0
@@ -450,6 +485,16 @@ pub fn cli(
     ids: PaneIds,
     stdin: impl FnOnce() -> Result<String, String>,
     now: i64,
+) -> Result<String, String> {
+    cli_with_clock(argv, data, ids, stdin, || now)
+}
+
+fn cli_with_clock(
+    argv: &[String],
+    data: &Path,
+    ids: PaneIds,
+    stdin: impl FnOnce() -> Result<String, String>,
+    now: impl FnOnce() -> i64,
 ) -> Result<String, String> {
     let cmd = argv.first().map(String::as_str).unwrap_or("");
     let name = cli_name();
@@ -516,9 +561,10 @@ pub fn cli(
                      text, write it to a file and send its path)"
                 ));
             }
-            let msg = Message { window, from: me, to, text, sent: now };
+            // For a piped message, reading stdin can take much longer than the message's queue lifetime.
+            let msg = Message { window, from: me, to, text, sent: now() };
             post(data, instance, &msg).map_err(|e| format!("could not queue the message: {e}"))?;
-            Ok(format!("sent to {}; it arrives there as a new prompt", pane_name(to, peer.agent.as_deref())))
+            Ok(format!("queued for {}", pane_name(to, peer.agent.as_deref())))
         }
         _ => Err(format!("unknown command '{cmd}'")),
     }
@@ -675,6 +721,65 @@ mod tests {
         let got = take(&data, 42, W, 500);
         assert_eq!(got.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["new"]);
         assert_eq!(std::fs::read_dir(mail_dir(&data, 42)).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn only_one_message_per_pane_can_be_pasted_before_enter() {
+        let data = data_dir("serialize");
+        let dir = mail_dir(&data, 42);
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = msg("first", 1_000);
+        let second = msg("second", 1_000);
+        let elsewhere = Message { to: 3, ..msg("elsewhere", 1_000) };
+        for (name, message) in [("1.json", &first), ("2.json", &second), ("3.json", &elsewhere)] {
+            std::fs::write(dir.join(name), serde_json::to_vec(message).unwrap()).unwrap();
+        }
+        assert_eq!(take(&data, 42, W, 1_000), [first, elsewhere]);
+        assert!(take_ready(&data, 42, W, 1_000, |pane| pane == 2).is_empty());
+        assert_eq!(take(&data, 42, W, 1_001), [second]);
+        assert!(take(&data, 42, W, 1_001).is_empty());
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_message_that_cannot_be_claimed_is_not_delivered_twice() {
+        let data = data_dir("claim");
+        let message = msg("queued", 1_000);
+        post(&data, 42, &message).unwrap();
+        let failed_remove = |_: &Path| Err(std::io::ErrorKind::PermissionDenied.into());
+        assert!(take_ready_with(&data, 42, W, 1_000, |_| false, failed_remove).is_empty());
+        assert_eq!(take(&data, 42, W, 1_001), [message]);
+        assert!(take(&data, 42, W, 1_002).is_empty());
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn peer_publication_reports_only_successful_writes() {
+        let data = data_dir("peer-publication");
+        let path = peers_file(&data, 42);
+        std::fs::create_dir_all(&path).unwrap();
+        let peers = list(vec![peer(1, 7, Some("claude"))]);
+        assert!(try_write_peers(&data, 42, &peers).is_err());
+        std::fs::remove_dir(&path).unwrap();
+        try_write_peers(&data, 42, &peers).unwrap();
+        assert_eq!(read_peers(&data, 42), Some(peers));
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn slow_standard_input_does_not_use_up_the_queue_lifetime() {
+        let data = data_dir("stdin-age");
+        write_peers(&data, 42, &list(vec![peer(1, 7, Some("claude")), peer(2, 7, Some("codex"))]));
+        let argv = ["send", "2", "-"].map(str::to_string);
+        let clock = std::cell::Cell::new(1_000);
+        let read = || {
+            clock.set(clock.get() + MAX_AGE_SECS + 1);
+            Ok("slow input".to_string())
+        };
+        let result = cli_with_clock(&argv, &data, ids("1"), read, || clock.get()).unwrap();
+        assert!(result.starts_with("queued for"));
+        assert_eq!(take(&data, 42, W, clock.get()), [msg("slow input", clock.get())]);
         let _ = std::fs::remove_dir_all(&data);
     }
 

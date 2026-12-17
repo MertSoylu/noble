@@ -57,7 +57,10 @@ fn cpu(buf: &mut Buffer, area: Rect, app: &App, compact: bool) {
     if summary {
         let y = inner.bottom() - 1;
         let ram = format!("RAM  {} / {}", util::fmt_bytes(last.mem_used), util::fmt_bytes(last.mem_total));
-        let net = format!("↓ {}   ↑ {}", util::fmt_rate(last.rx_rate), util::fmt_rate(last.tx_rate));
+        let net = match last.network_rates {
+            Some((rx, tx)) => format!("↓ {}   ↑ {}", util::fmt_rate(rx), util::fmt_rate(tx)),
+            None => "Network unavailable".into(),
+        };
         hud::set_bg_row(buf, inner.x, y, inner.width, th.raised);
         hud::put(buf, x, y, &ram, th.accent2(), w);
         if util::width(&ram) + util::width(&net) + 2 <= w as usize {
@@ -151,26 +154,30 @@ fn memory(buf: &mut Buffer, area: Rect, app: &App) {
     let disk_rows = last.disks.len().min(4) as u16;
     let net_space = bottom.saturating_sub(y + disk_rows);
     if net_space > 0 {
-        let end = hud::put_spans(
-            buf,
-            x,
-            y,
-            // Each rate takes the color of its graph below: download accent2, upload accent.
-            &[
-                ("↓ ", Style::default().fg(th.accent2)),
-                (&util::fmt_rate(last.rx_rate), Style::default().fg(th.accent2)),
-                ("   ↑ ", Style::default().fg(th.accent)),
-                (&util::fmt_rate(last.tx_rate), Style::default().fg(th.accent)),
-            ],
-            w,
-        );
-        let peak = format!("peak {}", util::fmt_rate(max));
-        if end + 2 + util::width(&peak) as u16 <= x + w {
-            hud::put_right(buf, x + w, y, &peak, th.dim());
+        if let Some((rx, tx)) = last.network_rates {
+            let end = hud::put_spans(
+                buf,
+                x,
+                y,
+                // Each rate takes the color of its graph below: download accent2, upload accent.
+                &[
+                    ("↓ ", Style::default().fg(th.accent2)),
+                    (&util::fmt_rate(rx), Style::default().fg(th.accent2)),
+                    ("   ↑ ", Style::default().fg(th.accent)),
+                    (&util::fmt_rate(tx), Style::default().fg(th.accent)),
+                ],
+                w,
+            );
+            let peak = format!("peak {}", util::fmt_rate(max));
+            if end + 2 + util::width(&peak) as u16 <= x + w {
+                hud::put_right(buf, x + w, y, &peak, th.dim());
+            }
+        } else {
+            hud::put(buf, x, y, "Network unavailable", th.dim(), w);
         }
         y += 1;
     }
-    if net_space >= 4 {
+    if net_space >= 4 && last.network_rates.is_some() {
         let net_rows = net_space - 2;
         let half = net_rows / 2;
         let rx: Vec<f64> = s.rx_hist.iter().map(|v| (v / max).sqrt()).collect();

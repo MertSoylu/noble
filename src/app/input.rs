@@ -118,6 +118,9 @@ impl App {
             None => {}
         }
         let line = text.lines().next().unwrap_or("");
+        if self.search_paste(line) {
+            return;
+        }
         if let Some(id) = self.focused_pane().filter(|id| self.panes.contains_key(id)) {
             self.paste_into(id, text.to_string());
         } else if self.view == View::Bridge && self.bridge.filtering {
@@ -1010,6 +1013,19 @@ impl App {
             MouseEventKind::Up(_) => self.mouse_up(&m),
             MouseEventKind::ScrollUp => self.mouse_wheel(&m, 1),
             MouseEventKind::ScrollDown => self.mouse_wheel(&m, -1),
+            MouseEventKind::ScrollLeft | MouseEventKind::ScrollRight => {
+                if self.overlay.is_none() {
+                    let hit = match self.hit_at(m.column, m.row) {
+                        Some(Hit::ScrollLive(pane) | Hit::ScrollTrack { pane, .. }) => {
+                            self.pane_under(m.column, m.row, pane)
+                        }
+                        hit => hit,
+                    };
+                    if let Some(Hit::Pane { pane, inner }) = hit {
+                        self.forward_mouse(pane, inner, &m);
+                    }
+                }
+            }
             MouseEventKind::Moved => {
                 // Moving without a button: the release was lost (e.g. outside the window), end a divider
                 // drag so the deferred PTY resize happens.
@@ -1026,7 +1042,6 @@ impl App {
                     self.forward_mouse(pane, inner, &m);
                 }
             }
-            _ => {}
         }
     }
 
@@ -1061,7 +1076,12 @@ impl App {
         // Right click: context menu for a tab, a pane title and a project.
         if btn == MouseButton::Right && self.overlay.is_none() {
             match &hit {
-                Hit::Tab(i) => return self.open_tab_menu(*i, x, y + 1),
+                Hit::Tab(id) => {
+                    if let Some(i) = self.tab_index(*id) {
+                        self.open_tab_menu(i, x, y + 1);
+                    }
+                    return;
+                }
                 Hit::PaneTitle(p) => return self.open_pane_menu(*p, x, y + 1),
                 Hit::Project(row) => {
                     self.bridge.proj_sel = *row;
@@ -1100,13 +1120,15 @@ impl App {
             Hit::TabSystem => self.view = View::System,
             Hit::TabSettings => self.open_settings(),
             // Middle click closes a tab, as in a browser (asks first while something runs in it).
-            Hit::Tab(i) if btn == MouseButton::Middle => self.request_close_tab(i),
-            Hit::Tab(i) => {
-                if double && self.view == View::Term(i) {
+            Hit::Tab(id) => {
+                let Some(i) = self.tab_index(id) else { return };
+                if btn == MouseButton::Middle {
+                    self.request_close_tab(i);
+                } else if double && self.view == View::Term(i) {
                     self.rename_tab_prompt(i);
                 } else {
                     self.go_tab(i + 1);
-                    self.drag = Some(Drag::Tab { index: i });
+                    self.drag = Some(Drag::Tab { id });
                 }
             }
             Hit::CommandBadge(p) => self.show_last_command(p),
@@ -1156,12 +1178,20 @@ impl App {
             Hit::Toast(id) => self.toast_clicked(id),
             Hit::Duel(h) => self.duel_click(h),
             Hit::Port(port) => self.open_link(crate::term::link::Link::Url(format!("http://localhost:{port}"))),
-            Hit::TabClose(i) => self.request_close_tab(i),
+            Hit::TabClose(id) => {
+                if let Some(i) = self.tab_index(id) {
+                    self.request_close_tab(i);
+                }
+            }
             Hit::NewTab => self.run(Action::NewTab),
             Hit::HomeAction(action) => self.run(action),
             Hit::Palette => self.run(Action::Palette),
             Hit::HiddenTabs => self.open_tab_list(),
-            Hit::FocusAlert(i) => self.go_tab(i + 1),
+            Hit::FocusAlert(id) => {
+                if let Some(i) = self.tab_index(id) {
+                    self.go_tab(i + 1);
+                }
+            }
             Hit::Pane { pane, inner } => {
                 if let Some(ti) = self.tab_of(pane) {
                     self.tabs[ti].focus = pane;
@@ -1399,8 +1429,10 @@ impl App {
         match &self.drag {
             Some(Drag::Divider { tab, div }) => {
                 let ratio = ratio_from_point(div, x, y);
-                if let Some(t) = self.tabs.get_mut(*tab) {
-                    t.root.set_ratio(&div.path, ratio);
+                if let Some(i) = self.tab_index(*tab)
+                    && self.view == View::Term(i)
+                {
+                    self.tabs[i].root.set_ratio(&div.path, ratio);
                 }
             }
             Some(Drag::Select { pane, inner }) => {
@@ -1423,11 +1455,14 @@ impl App {
                 let drop = if moved { self.drop_at(pane, x, y) } else { None };
                 self.drag = Some(Drag::Pane { pane, start, moved, drop });
             }
-            Some(Drag::Tab { index }) => {
-                let from = *index;
+            Some(Drag::Tab { id }) => {
+                let Some(from) = self.tab_index(*id) else { return };
                 // Each tab's slot on the bar: its hit rect plus the "× " after it.
                 let slot = |i: usize| {
-                    self.hits.iter().find(|(_, h)| *h == Hit::Tab(i)).map(|(r, _)| (r.x, r.right() + 2, r.y))
+                    self.hits
+                        .iter()
+                        .find(|(_, h)| *h == Hit::Tab(self.tabs[i].id))
+                        .map(|(r, _)| (r.x, r.right() + 2, r.y))
                 };
                 let Some((f0, f1, bar_y)) = slot(from) else { return };
                 let target = (0..self.tabs.len())
@@ -1440,7 +1475,6 @@ impl App {
                 let past = if to > from { x >= t1.saturating_sub(w) } else { x < t0 + w };
                 if past && y <= bar_y + 1 {
                     self.move_tab(from, to);
-                    self.drag = Some(Drag::Tab { index: to });
                     // The tab rects are stale until the next frame; several drag events can arrive
                     // before it, so no further move until then.
                     self.hits.retain(|(_, h)| !matches!(h, Hit::Tab(_) | Hit::TabClose(_)));

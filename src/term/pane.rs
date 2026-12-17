@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use crate::pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use crate::pty::{CommandBuilder, MasterPty, PaneChild, PtySize, native_pty_system};
 use anyhow::{Context, Result};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -715,7 +715,7 @@ pub struct Pane {
     /// Input and DSR/DA answers on their way to the PTY (`PtyInput`).
     input: PtyInput,
     master: Box<dyn MasterPty + Send>,
-    killer: Box<dyn ChildKiller + Send + Sync>,
+    child: PaneChild,
     /// Set by the wait thread once the child is reaped (see `kill_child`).
     exited: Arc<AtomicBool>,
     /// Sends the folder-check answers (`AppEvent::PaneCwd`) to the main loop.
@@ -731,6 +731,7 @@ pub struct Pane {
     output_gen: Arc<AtomicU64>,
     /// (row, col)
     pub size: (u16, u16),
+    pty_size: (u16, u16),
     pub start_cwd: PathBuf,
     /// The last directory the shell reported and whether it is usable (`cwd`).
     cwd_check: Mutex<CwdCheck>,
@@ -995,6 +996,16 @@ fn remove_outer_terminal_vars(cmd: &mut CommandBuilder) {
 
 impl Pane {
     pub fn spawn(id: PaneId, spec: SpawnSpec<'_>, tx: Sender<AppEvent>) -> Result<Pane> {
+        Self::spawn_with_cwd(id, spec, tx, false)
+    }
+
+    /// Saved panes require the original directory so the restore can choose an explicit fallback.
+    pub(crate) fn spawn_with_cwd(
+        id: PaneId,
+        spec: SpawnSpec<'_>,
+        tx: Sender<AppEvent>,
+        exact_cwd: bool,
+    ) -> Result<Pane> {
         let rows = spec.rows.max(2);
         let cols = spec.cols.max(4);
         let pty = native_pty_system();
@@ -1004,6 +1015,8 @@ impl Pane {
         let shell = spec.shell.prepared();
         let mut cwd = if spec.cwd.is_dir() {
             spec.cwd.to_path_buf()
+        } else if exact_cwd {
+            anyhow::bail!("the saved folder is unavailable: {}", spec.cwd.display());
         } else {
             dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))
         };
@@ -1023,7 +1036,11 @@ impl Pane {
         }
         let mut cmd = CommandBuilder::new(&shell.program);
         cmd.args(shell.args_with_command(command));
-        cmd.cwd(&cwd);
+        if exact_cwd {
+            cmd.cwd_exact(&cwd);
+        } else {
+            cmd.cwd(&cwd);
+        }
         // bash and zsh take `PWD` as the logical directory when it matches the real one, so a
         // folder reached through a symlink keeps its name (macOS `/var` is `/private/var`).
         // Windows shells report their directory with OSC 9;9 and ignore it.
@@ -1043,11 +1060,19 @@ impl Pane {
         for (k, v) in shell.extra_env(command) {
             cmd.env(k, v);
         }
-        let mut child =
-            pair.slave.spawn_command(cmd).with_context(|| format!("could not start {}", spec.shell.program))?;
+        let child = pair.slave.spawn_command(cmd).with_context(|| format!("could not start {}", spec.shell.program))?;
         drop(pair.slave);
         let pid = child.process_id();
-        let killer = child.clone_killer();
+        let exited = Arc::new(AtomicBool::new(false));
+        let child = PaneChild::watch(child, format!("pty-wait-{id}"), {
+            let tx = tx.clone();
+            let exited = exited.clone();
+            move || {
+                exited.store(true, Ordering::Release);
+                let _ = tx.send(AppEvent::PtyExit(id));
+            }
+        })
+        .context("pty child waiter")?;
         let mut reader = pair.master.try_clone_reader().context("pty reader")?;
         let mut writer = pair.master.take_writer().context("pty writer")?;
         let (input, queue) = PtyInput::channel();
@@ -1072,7 +1097,6 @@ impl Pane {
         let dirty = Arc::new(AtomicBool::new(false));
         let output_gen = Arc::new(AtomicU64::new(0));
         let held = Arc::new(AtomicBool::new(false));
-        let exited = Arc::new(AtomicBool::new(false));
 
         // The writer thread is the only one that writes to the PTY, so a child that does not read its input
         // blocks this thread alone. It ends when the queue closes (the pane and its reader are gone) or on the
@@ -1121,23 +1145,13 @@ impl Pane {
                 }
             })?;
         }
-        {
-            let tx = tx.clone();
-            let exited = exited.clone();
-            std::thread::Builder::new().name(format!("pty-wait-{id}")).spawn(move || {
-                let _ = child.wait();
-                // The child is reaped: its pid may belong to another process from now on (`kill_child`).
-                exited.store(true, Ordering::Release);
-                let _ = tx.send(AppEvent::PtyExit(id));
-            })?;
-        }
 
         Ok(Pane {
             id,
             parser,
             input,
             master: pair.master,
-            killer,
+            child,
             exited,
             events: tx,
             dirty,
@@ -1145,6 +1159,7 @@ impl Pane {
             view: Mutex::new(None),
             output_gen,
             size: (rows, cols),
+            pty_size: (rows, cols),
             start_cwd: cwd,
             cwd_check: Mutex::new(CwdCheck::default()),
             process_cwd_follows: !matches!(spec.shell.kind(), ShellKind::PowerShell | ShellKind::Wsl),
@@ -1187,10 +1202,11 @@ impl Pane {
         lock(&self.parser).screen().bracketed_paste()
     }
 
-    /// Resizes the PTY and the emulator. `true` when the size changed.
+    /// Resizes the PTY and the emulator. `true` when the emulator size changed.
     pub fn resize(&mut self, rows: u16, cols: u16) -> bool {
         let (rows, cols) = (rows.max(2), cols.max(4));
         if self.size == (rows, cols) {
+            sync_pty_size(&mut self.pty_size, (rows, cols), |size| self.master.resize(size));
             return false;
         }
         self.size = (rows, cols);
@@ -1199,7 +1215,7 @@ impl Pane {
         // reader thread feeds to the emulator at once; at the old size it would write over rows that are reflowed a
         // moment later (lost and doubled lines). Unix kernels repaint nothing, so the order does not matter there.
         set_screen_size(&self.parser, &self.output_gen, rows, cols);
-        let _ = self.master.resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 });
+        sync_pty_size(&mut self.pty_size, (rows, cols), |size| self.master.resize(size));
         self.selection = None;
         if lock(&self.parser).screen().reflow_epoch() != epoch {
             // The lines were renumbered: the count of lines that arrived while scrolled back starts over.
@@ -1602,13 +1618,9 @@ impl Pane {
         self.kill_child();
     }
 
-    /// Kills the child unless the wait thread has reaped it. Its pid is free for reuse from then on, so a signal
-    /// sent by pid could reach another process. The flag is set right after the reap: a kill in the instants
-    /// between the two is not excluded (closing that gap needs `waitid` with WNOWAIT, which the vendored pty does not
-    /// expose), but a pane closed long after its child exited never signals a reused pid.
     fn kill_child(&mut self) {
         if !self.exited.load(Ordering::Acquire) {
-            let _ = self.killer.kill();
+            let _ = self.child.close();
         }
     }
 
@@ -1799,6 +1811,17 @@ pub struct ScrollText {
 /// Resizes the emulator's screen and moves the output generation with it, under the lock `scroll_text` reads both
 /// with. Without the bump a copy taken before a resize stays valid after it, even when the size returns to the one
 /// it was read at (A → B → A with no output in between).
+/// Keep native resize success separate so failure can retry without reflowing the emulator again.
+fn sync_pty_size(current: &mut (u16, u16), requested: (u16, u16), resize: impl FnOnce(PtySize) -> Result<()>) {
+    if *current != requested {
+        let (rows, cols) = requested;
+        match resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }) {
+            Ok(()) => *current = requested,
+            Err(err) => log::debug!("could not resize PTY to {cols}x{rows}: {err}"),
+        }
+    }
+}
+
 fn set_screen_size(parser: &Mutex<crate::vt100::Parser<Callbacks>>, output_gen: &AtomicU64, rows: u16, cols: u16) {
     let mut p = lock(parser);
     // vt100 returns to the live screen on a resize (as xterm does); a pane scrolled back stays where it was.
@@ -2963,5 +2986,17 @@ Claude needs your permission",
         let blocks = pane.command_blocks();
         assert!(!blocks.is_empty() && blocks.len() < 4, "{blocks:?}");
         assert!(blocks.iter().all(|b| b.start >= pane.parser().screen().history_dropped()));
+    }
+    #[test]
+    fn failed_pty_resize_can_retry_the_same_dimensions() {
+        let mut current = (24, 80);
+        super::sync_pty_size(&mut current, (30, 100), |_| anyhow::bail!("injected resize error"));
+        assert_eq!(current, (24, 80));
+        super::sync_pty_size(&mut current, (30, 100), |size| {
+            assert_eq!((size.rows, size.cols), (30, 100));
+            Ok(())
+        });
+        assert_eq!(current, (30, 100));
+        super::sync_pty_size(&mut current, (30, 100), |_| panic!("already at size"));
     }
 }

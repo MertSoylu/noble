@@ -1,5 +1,6 @@
 //! NOBLE entry point: terminal setup, input thread and the frame loop.
 
+use std::ffi::OsString;
 use std::io::{Write, stdout};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::PathBuf;
@@ -95,12 +96,22 @@ fn no_folder_error() -> anyhow::Error {
     anyhow::anyhow!("no home folder for NOBLE's files: set NOBLE_HOME to the folder to use")
 }
 
+fn text_args(args: &[OsString]) -> anyhow::Result<Vec<String>> {
+    args.iter()
+        .map(|arg| {
+            arg.to_str().map(str::to_owned).ok_or_else(|| anyhow::anyhow!("argument is not valid Unicode: {arg:?}"))
+        })
+        .collect()
+}
+
 fn main() -> anyhow::Result<()> {
     // `noble hook <event>`: called from a Claude Code hook; it never touches the
     // terminal and always exits silently with success.
-    let argv: Vec<String> = std::env::args().skip(1).collect();
-    if argv.first().map(String::as_str) == Some("hook") {
+    let argv: Vec<_> = std::env::args_os().skip(1).collect();
+    let command = argv.first().and_then(|arg| arg.to_str());
+    if command == Some("hook") {
         use std::io::{Read, Write};
+        let Ok(argv) = text_args(&argv) else { return Ok(()) };
         // `noble hook <event> [--agent <id>]`: an unknown agent id records nothing (and reads nothing).
         let Some(agent) = noble::hooks::agent_arg(argv.get(2..).unwrap_or(&[])) else { return Ok(()) };
         let mut input = String::new();
@@ -134,44 +145,46 @@ fn main() -> anyhow::Result<()> {
     }
     // `noble panes` / `noble send <pane> <message>`: run by an agent in a pane to reach the other agents of its tab
     // (`mail.rs`). Like `hook`, they never open the terminal.
-    if matches!(argv.first().map(String::as_str), Some("panes" | "send")) {
-        std::process::exit(noble::mail::run_cli(&argv));
+    if matches!(command, Some("panes" | "send")) {
+        std::process::exit(noble::mail::run_cli(&text_args(&argv)?));
     }
-    if argv.first().map(String::as_str) == Some("update") {
-        std::process::exit(noble::update::run_cli(&argv[1..]));
+    if command == Some("update") {
+        std::process::exit(noble::update::run_cli(&text_args(&argv[1..])?));
     }
     // `noble doctor`: a report for bug reports. Like `update`, it never opens the terminal.
-    if argv.first().map(String::as_str) == Some("doctor") {
-        std::process::exit(noble::doctor::run_cli(&argv[1..]));
+    if command == Some("doctor") {
+        std::process::exit(noble::doctor::run_cli_os(&argv[1..]));
     }
     let mut config_override: Option<PathBuf> = None;
     let mut no_boot = false;
-    let mut start_arg: Option<String> = None;
+    let mut start_arg = None;
     let mut args = argv.into_iter();
     while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "-h" | "--help" => {
+        match arg.to_str() {
+            Some("-h" | "--help") => {
                 usage();
                 return Ok(());
             }
-            "-V" | "--version" => {
+            Some("-V" | "--version") => {
                 let dev = if noble::util::is_dev_build() { " (dev build)" } else { "" };
                 println!("noble {}{dev}", env!("CARGO_PKG_VERSION"));
                 return Ok(());
             }
-            "--config" => match args.next() {
+            Some("--config") => match args.next() {
                 Some(p) => config_override = Some(PathBuf::from(p)),
                 None => anyhow::bail!("--config needs a path"),
             },
-            "--no-boot" => no_boot = true,
-            "--paths" => {
+            Some("--no-boot") => no_boot = true,
+            Some("--paths") => {
                 let p = Paths::resolve(config_override.clone()).ok_or_else(no_folder_error)?;
                 println!("config: {}\ndata:   {}", p.config.display(), p.data.display());
                 return Ok(());
             }
-            other if other.starts_with('-') && other != "-" => anyhow::bail!("unknown argument '{other}' (try --help)"),
+            _ if arg.as_encoded_bytes().starts_with(b"-") && arg != "-" => {
+                anyhow::bail!("unknown argument '{}' (try --help)", arg.to_string_lossy());
+            }
             // One folder to open a shell tab in (`noble .`).
-            other if start_arg.is_none() => start_arg = Some(other.to_string()),
+            _ if start_arg.is_none() => start_arg = Some(arg),
             _ => anyhow::bail!("only one folder can be given (try --help)"),
         }
     }
@@ -179,7 +192,7 @@ fn main() -> anyhow::Result<()> {
     let start_dir = match start_arg {
         Some(arg) => {
             let cwd = std::env::current_dir().unwrap_or_default();
-            match noble::util::resolve_start_dir(&arg, &cwd, dirs::home_dir().as_deref()) {
+            match noble::util::resolve_start_dir_os(&arg, &cwd, dirs::home_dir().as_deref()) {
                 Ok(dir) => Some(dir),
                 Err(e) => {
                     eprintln!("noble: {e}");

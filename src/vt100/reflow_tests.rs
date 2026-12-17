@@ -665,3 +665,26 @@ fn a_full_reset_keeps_the_resize_settings() {
     parser.process(b"\x1bc");
     assert!(!parser.screen().reflow() && !parser.screen().pull_history());
 }
+
+#[test]
+fn height_only_resize_keeps_pending_wrap() {
+    let mut parser = fed(2, 4, &["ABCD"]);
+    parser.set_size(nz(3), nz(4));
+    parser.process(b"E");
+    assert_eq!(all_rows(&mut parser), vec![row("ABCD", true), row("E", false)]);
+}
+
+#[test]
+fn joined_emoji_stays_in_one_cell_across_byte_chunks() {
+    let mut parser = fed(3, 4, &["AB"]);
+    let emoji = "👩‍💻";
+    for byte in emoji.as_bytes() {
+        parser.process(std::slice::from_ref(byte));
+    }
+    assert_eq!(parser.screen().cursor_position(), (0, 4));
+    assert_eq!(parser.screen().cell(0, 2).unwrap().contents(), emoji);
+    assert!(parser.screen().cell(0, 3).unwrap().is_wide_continuation());
+    parser.process(b"C");
+    assert_eq!(parser.screen().cell(1, 0).unwrap().contents(), "C");
+    assert_wide_cells_whole(&parser);
+}

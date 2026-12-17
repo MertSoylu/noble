@@ -477,25 +477,27 @@ fn cmdc_detect(env: &Env) -> Presence {
 }
 
 pub fn parse_cmdc(v: &Value) -> Usage {
+    parse_cmdc_response(v).unwrap_or_default()
+}
+
+fn parse_cmdc_response(v: &Value) -> Result<Usage, String> {
     let credits = v.get("credits").unwrap_or(v);
     let limits = credits.get("windowLimits");
-    let windows = [("fiveHour", "5H"), ("weekly", "WEEK")]
-        .iter()
-        .filter_map(|(key, label)| {
-            let w = limits?.get(*key)?;
-            let cap = num(w, &["cap"]).filter(|c| *c > 0.0)?;
-            let used = num(w, &["used"]).unwrap_or(0.0);
-            Some(Window {
-                label: label.to_string(),
-                used: clamp_pct(used / cap * 100.0),
-                resets_at: reset_at(w, &["resetAt", "resetsAt"]),
-            })
-        })
-        .collect();
+    let mut windows = Vec::new();
+    for (key, label) in [("fiveHour", "5H"), ("weekly", "WEEK")] {
+        let Some(w) = limits.and_then(|limits| limits.get(key)) else { continue };
+        let Some(cap) = num(w, &["cap"]).filter(|c| *c > 0.0) else { continue };
+        let used = num(w, &["used"]).ok_or("no usage data")?;
+        windows.push(Window {
+            label: label.to_string(),
+            used: clamp_pct(used / cap * 100.0),
+            resets_at: reset_at(w, &["resetAt", "resetsAt"]),
+        });
+    }
     // "individual-pro" → "PRO", "teams-pro" → "TEAMS PRO".
     let plan =
         string(credits, &["planId"]).map(|p| p.trim_start_matches("individual-").replace('-', " ").to_uppercase());
-    Usage { windows, plan, note: None }
+    Ok(Usage { windows, plan, note: None })
 }
 
 fn cmdc_fetch(env: &Env) -> Result<Usage, String> {
@@ -503,7 +505,7 @@ fn cmdc_fetch(env: &Env) -> Result<Usage, String> {
     let auth = format!("Bearer {key}");
     let data =
         http_json(env, Method::Get, "https://api.commandcode.ai/alpha/billing/credits", &[("Authorization", &auth)])?;
-    let usage = parse_cmdc(&data);
+    let usage = parse_cmdc_response(&data)?;
     if usage.windows.is_empty() { Err("no plan".into()) } else { Ok(usage) }
 }
 
@@ -636,6 +638,15 @@ mod tests {
         assert_eq!(u.plan.as_deref(), Some("PRO"));
         // Unlimited (credits only) account.
         assert!(parse_cmdc(&json!({"credits": {"windowLimits": null}})).windows.is_empty());
+    }
+
+    #[test]
+    fn cmdc_rejects_missing_or_invalid_usage_but_keeps_real_zero() {
+        for w in [json!({"cap": 100}), json!({"cap": 100, "used": "unknown"})] {
+            assert!(parse_cmdc_response(&json!({"windowLimits": {"fiveHour": w}})).is_err());
+        }
+        let good = json!({"windowLimits": {"fiveHour": {"cap": 100, "used": 0}}});
+        assert_eq!(parse_cmdc_response(&good).unwrap().windows[0].used, 0);
     }
 
     #[test]

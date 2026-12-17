@@ -157,6 +157,35 @@ fn a_second_window_does_not_restore_the_session_again() {
     }
 }
 
+/// Enabling restore in an already open window registers it without reopening the previous session.
+#[test]
+fn enabling_session_restore_live_prevents_a_second_restore() {
+    let data = session_dir("enable-live");
+    let file = data.join("session.json");
+    write_session(&file, &one_tab("earlier-session", leaf(&data)));
+    let mut cfg = session_cfg();
+    cfg.terminal.restore_session = false;
+    let mut a = session_app(&data, false, cfg.clone());
+    a.restore_last_session();
+    a.new_tab(data.clone(), None, Some("live".into()));
+
+    a.apply_config(session_cfg());
+    assert_eq!(tab_origins(&a), ["live"]);
+    let running = noble::store::load_session(&file).unwrap().running;
+    assert_eq!(running, [a.instance.clone()]);
+
+    let mut b = session_app(&data, false, session_cfg());
+    b.restore_last_session();
+    assert!(b.tabs.is_empty());
+    b.shutdown();
+
+    a.apply_config(cfg);
+    assert!(noble::store::load_session(&file).unwrap().running.is_empty());
+    a.shutdown();
+    assert_eq!(session_origins(&data, false), ["earlier-session"]);
+    let _ = std::fs::remove_dir_all(&data);
+}
+
 /// A window that crashed (still listed as running, its process gone) does not stop the next
 /// launch from restoring; its tabs come back too.
 #[test]
@@ -300,6 +329,37 @@ fn restore_falls_back_to_home_for_a_missing_dir() {
         app.run(Action::CloseTab);
         let _ = std::fs::remove_dir_all(&data);
     }
+}
+
+/// Even after a positive probe, an unavailable project must not run its launcher in the home shell.
+#[test]
+fn an_unavailable_project_launcher_waits_for_its_own_directory() {
+    let data = session_dir("defer-launch");
+    let file = data.join("session.json");
+    let project = data.join("offline");
+    let command = if cfg!(windows) { "cmd /c echo relaunched" } else { "echo relaunched" };
+    let node = SavedNode::Leaf { cwd: project.display().to_string(), launch: Some(command.into()), resume: None };
+    write_session(&file, &one_tab("offline", node.clone()));
+    let mut app = session_app(&data, false, session_cfg());
+    app.dir_probe = |_| true;
+    app.restore_last_session();
+
+    let pane = &app.panes[&app.tabs[0].focus];
+    assert!(same_dir(&pane.start_cwd, &dirs::home_dir().unwrap()));
+    assert!(pane.command.is_none(), "the launcher must not run in home");
+    assert_eq!(noble::store::load_session(&file).unwrap().tabs[0].tab.layout, node);
+    app.shutdown();
+    assert_eq!(noble::store::load_session(&file).unwrap().tabs[0].tab.layout, node);
+
+    std::fs::create_dir(&project).unwrap();
+    let mut next = session_app(&data, false, session_cfg());
+    next.restore_last_session();
+    let pane = &next.panes[&next.tabs[0].focus];
+    assert!(same_dir(&pane.start_cwd, &project));
+    assert_eq!(pane.launcher.as_deref(), Some(command));
+    assert!(pane.command.is_some());
+    next.shutdown();
+    let _ = std::fs::remove_dir_all(&data);
 }
 
 /// A directory that exists but cannot be entered (no permission) must not drop the tab: the

@@ -203,8 +203,11 @@ impl Grid {
             self.saved_pos.row += pos_diff;
         }
 
-        self.pos.col = self.pos.col.min(size.cols() - 1);
-        self.saved_pos.col = self.saved_pos.col.min(size.cols() - 1);
+        // Keep the pending-wrap column when the width did not change.
+        if size.cols() != self.size.cols() {
+            self.pos.col = self.pos.col.min(size.cols() - 1);
+            self.saved_pos.col = self.saved_pos.col.min(size.cols() - 1);
+        }
         self.scroll_bottom = size.rows() - 1;
         self.size = size;
 
@@ -214,7 +217,7 @@ impl Grid {
         debug_assert!(self.pos.row < self.size.rows());
         debug_assert!(self.pos.col <= self.size.cols());
         debug_assert!(self.saved_pos.row < self.size.rows());
-        debug_assert!(self.saved_pos.col < self.size.cols());
+        debug_assert!(self.saved_pos.col <= self.size.cols());
     }
 
     /// The last row that shows something or holds the cursor, following a wrapped row onto the next one.

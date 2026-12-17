@@ -39,8 +39,7 @@ impl App {
             );
         }
         self.view = View::Bridge;
-        // What actually opened (directories that fell back to home included) replaces the
-        // taken-over tabs right away, so a crash keeps them as they are now.
+        // Save the restored tabs now. An incomplete layout keeps its missing panes or their directories for a retry.
         let tabs = self.session_tabs();
         crate::store::session_save(&file, &self.instance, tabs.clone(), false);
         self.session_saved = tabs;
@@ -54,18 +53,40 @@ impl App {
         tabs
     }
 
+    /// Apply a live restore setting change without reopening old tabs in this window.
+    pub(super) fn restore_option_changed(&mut self) {
+        self.session_dirty_since = None;
+        self.update_session_membership();
+    }
+
+    fn update_session_membership(&mut self) {
+        let file = self.paths.data_file(self.session_file());
+        self.session_membership_pending = !crate::store::session_set_running(
+            &file,
+            &self.instance,
+            self.cfg.terminal.restore_session,
+            SESSION_AUTOSAVE_LOCK_WAIT,
+        );
+    }
+
     /// Keeps the session file current while NOBLE runs, so a crash, a kill or a power loss loses
     /// at most a few seconds of tabs, splits and directories. The tabs are compared with what was
     /// last saved at most once a second (`tick` runs on every event and at least every 2 s, so an
     /// idle NOBLE gains no wake-ups); a difference that lasts `SESSION_SAVE_DELAY` is written.
     pub(super) fn autosave_session(&mut self) {
-        if !self.session_autosave || !self.cfg.terminal.restore_session {
+        if !self.session_autosave || (!self.cfg.terminal.restore_session && !self.session_membership_pending) {
             return;
         }
         if self.session_checked.elapsed() < SESSION_CHECK_EVERY {
             return;
         }
         self.session_checked = Instant::now();
+        if self.session_membership_pending {
+            self.update_session_membership();
+        }
+        if !self.cfg.terminal.restore_session {
+            return;
+        }
         let tabs = self.session_tabs();
         if tabs == self.session_saved {
             self.session_dirty_since = None;
@@ -91,8 +112,12 @@ impl App {
 
     /// When the main loop must wake up for the session save: only while unsaved changes wait.
     pub fn session_save_due(&self) -> Option<Duration> {
-        let since = self.session_dirty_since?;
-        let due = (since + SESSION_SAVE_DELAY).max(self.session_checked + SESSION_CHECK_EVERY);
+        let check = self.session_checked + SESSION_CHECK_EVERY;
+        let due = if self.session_membership_pending && self.session_autosave {
+            check
+        } else {
+            (self.session_dirty_since? + SESSION_SAVE_DELAY).max(check)
+        };
         Some(due.saturating_duration_since(Instant::now()))
     }
 
@@ -138,6 +163,8 @@ impl App {
             }
         }
         self.panes.clear();
+        // Closing a pane does not wait for its shell; this waits once for all of them (Unix, bounded; Windows: none).
+        crate::pty::finish_closing();
         // Windows: lets the console-close handler return (the process ends then); on Unix nothing waits for it.
         crate::termination::finished();
     }

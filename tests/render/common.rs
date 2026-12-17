@@ -137,8 +137,10 @@ pub(crate) fn demo_app(w: u16, h: u16) -> App {
             mem_total: 32 * 1024 * 1024 * 1024,
             swap_used: 1_200_000_000,
             swap_total: 4_000_000_000,
-            rx_rate: 900_000.0 * (1.0 + (t * 1.3).sin() as f64),
-            tx_rate: 120_000.0 * (1.0 + (t * 0.7).cos() as f64),
+            network_rates: Some((
+                900_000.0 * (1.0 + (t * 1.3).sin() as f64),
+                120_000.0 * (1.0 + (t * 0.7).cos() as f64),
+            )),
             disks: vec![
                 DiskInfo { mount: "C:\\".into(), total: 512 << 30, used: 311 << 30 },
                 DiskInfo { mount: "D:\\".into(), total: 1024 << 30, used: 900 << 30 },

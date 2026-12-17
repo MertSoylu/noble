@@ -181,6 +181,18 @@ impl App {
         }
     }
 
+    /// Pasting into search never reaches the program running in the pane.
+    pub(super) fn search_paste(&mut self, line: &str) -> bool {
+        let Some(s) = self.search.as_mut() else { return false };
+        let remaining = 80usize.saturating_sub(s.query.chars().count());
+        s.query.extend(line.chars().filter(|c| !c.is_control()).take(remaining));
+        s.current = None;
+        s.detached = None;
+        self.refresh_search();
+        self.reveal_match();
+        true
+    }
+
     /// Keys while the search is open. `false` means the key is handled normally.
     pub(super) fn search_key(&mut self, k: KeyEvent) -> bool {
         let Some(s) = self.search.as_mut() else { return false };
