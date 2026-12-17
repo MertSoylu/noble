@@ -554,6 +554,23 @@ pub fn session_begin(file: &Path, me: &str) -> Option<Vec<SavedTab>> {
     })
 }
 
+/// Register a window when session restore is enabled live, or unregister it when turned off.
+/// Unlike startup, this never takes ownership of the saved tabs or reopens them.
+pub(crate) fn session_set_running(file: &Path, me: &str, running: bool, wait: Duration) -> bool {
+    try_with_lock(file, wait, || {
+        let Ok(stored) = read_stored::<Session>(file) else { return false };
+        let mut session = stored.unwrap_or_default();
+        match (running, session.running.iter().position(|id| id == me)) {
+            (true, None) => session.running.push(me.to_string()),
+            (false, Some(i)) => {
+                session.running.remove(i);
+            }
+            _ => return true,
+        }
+        save_stored(file, &session)
+    }) == Some(true)
+}
+
 /// Merges a window's tabs into the session file: replaces what this window saved before and
 /// keeps the other windows' tabs. `leaving`: the window is closing. Waits for the lock like
 /// `with_lock_waiting`: the closing window saves even when the lock could not be had.

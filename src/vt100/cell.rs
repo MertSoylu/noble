@@ -65,6 +65,25 @@ impl Cell {
         self.append_char(self.len(), c);
     }
 
+    /// Join a recognized emoji sequence only if it still occupies this wide cell.
+    pub(crate) fn try_join_wide_emoji(&mut self, c: char) -> bool {
+        if !self.is_wide() || !(self.contents().ends_with('\u{200D}') || ('\u{1F3FB}'..='\u{1F3FF}').contains(&c)) {
+            return false;
+        }
+        let start = self.len();
+        let end = start + c.len_utf8();
+        if end > CONTENT_BYTES {
+            return false;
+        }
+        c.encode_utf8(&mut self.contents[start..end]);
+        let joined = core::str::from_utf8(&self.contents[..end]).unwrap();
+        if joined.width() != 2 {
+            return false;
+        }
+        self.len += u8::try_from(c.len_utf8()).unwrap();
+        true
+    }
+
     pub(crate) fn set_contents(&mut self, s: &str, a: crate::vt100::attrs::Attrs) {
         let mut chars = s.chars();
         let Some(c) = chars.next() else {
@@ -96,9 +115,7 @@ impl Cell {
 
     /// Returns the text contents of the cell.
     ///
-    /// Can include multiple unicode characters if combining characters are
-    /// used, but will contain at most one character with a non-zero character
-    /// width.
+    /// Can include combining marks and multiple scalars in an emoji sequence.
     // Since contents has been constructed by appending chars encoded as UTF-8 it will be valid UTF-8
     #[allow(clippy::missing_panics_doc)]
     #[must_use]

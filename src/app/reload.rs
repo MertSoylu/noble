@@ -51,6 +51,9 @@ impl App {
         if old.terminal.focus_mode != self.cfg.terminal.focus_mode {
             self.focus_mode = self.cfg.terminal.focus_mode;
         }
+        if old.terminal.restore_session != self.cfg.terminal.restore_session {
+            self.restore_option_changed();
+        }
         self.theme = Theme::by_name(&self.cfg.general.theme, self.cfg.general.transparent);
         self.keymap = Keymap::from_config(&self.cfg.keys);
         self.shell = resolve_shell(&self.cfg.terminal, &self.paths.data);

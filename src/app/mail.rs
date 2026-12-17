@@ -55,8 +55,8 @@ impl App {
             return;
         }
         let list = self.peer_list();
-        if self.peers_shared.as_ref() != Some(&list) {
-            mail::write_peers(&self.paths.data, instance, &list);
+        if self.peers_shared.as_ref() != Some(&list) && mail::try_write_peers(&self.paths.data, instance, &list).is_ok()
+        {
             self.peers_shared = Some(list);
         }
     }
@@ -66,7 +66,14 @@ impl App {
         if !self.cfg.terminal.pane_messages {
             return;
         }
-        for msg in mail::take(&self.paths.data, std::process::id(), mail::window_token(), crate::util::unix_now()) {
+        let ready = mail::take_ready(
+            &self.paths.data,
+            std::process::id(),
+            mail::window_token(),
+            crate::util::unix_now(),
+            |id| self.mail_enter.iter().any(|&(pending, _)| pending == id),
+        );
+        for msg in ready {
             self.deliver(&msg);
         }
     }

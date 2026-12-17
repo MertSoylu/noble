@@ -37,10 +37,15 @@ fn claude_hook_states_drive_sessions() {
     let text = render(&mut app, 160, 45);
     save("bridge-sessions-160x45", &text);
     assert!(text.contains("◆ claude") && text.contains("needs you"), "{text}");
-    let row = find_hit(&app, |h| *h == Hit::Tab(0)).expect("session row");
+    let row = find_hit(&app, |h| *h == Hit::Tab(app.tabs[0].id)).expect("session row");
     // The session row (right column) must differ from the tab in the top strip.
-    let session_row =
-        app.hits.iter().filter(|(r, h)| *h == Hit::Tab(0) && r.y > 1).map(|(r, _)| *r).next().unwrap_or(row);
+    let session_row = app
+        .hits
+        .iter()
+        .filter(|(r, h)| *h == Hit::Tab(app.tabs[0].id) && r.y > 1)
+        .map(|(r, _)| *r)
+        .next()
+        .unwrap_or(row);
     click(&mut app, session_row.x + 2, session_row.y);
     assert_eq!(app.view, View::Term(0));
     // Reading the same event again does not re-notify; when done it says "your turn".
@@ -906,6 +911,8 @@ fn a_progress_report_is_no_part_of_the_failed_command_button() {
     set_power(&mut app, true);
     app.new_tab(std::env::temp_dir(), None, Some("build".into()));
     let pane = app.tabs[0].focus;
+    // Shell startup emits its own prompt markers, which clear the previous command's progress.
+    wait_idle(&mut app, pane);
     app.panes[&pane].parser().process(b"\x1b]9;4;1;42\x07");
     let took = Duration::from_secs(2);
     app.panes.get_mut(&pane).unwrap().last_result = Some(CommandResult { code: Some(1), took, at: Instant::now() });

@@ -561,7 +561,7 @@ fn top_bar(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit)>)
         // The pointer on the tab's cells, its close cell included (on the top row), shows its close button, as on
         // the active tab. The next tab starts two or more cells past the close cell, so no neighbour is affected.
         let over = app.hover.is_some_and(|(hx, hy)| hy == y && (start..=x).contains(&hx));
-        hits.push((Rect::new(start, y, x - start, 1), Hit::Tab(i)));
+        hits.push((Rect::new(start, y, x - start, 1), Hit::Tab(id)));
         let cx = x;
         // Other tabs leave the close cell blank, so their widths do not change with the pointer. The click
         // target stays on every tab: a click there is over the tab, so its "×" shows.
@@ -569,7 +569,7 @@ fn top_bar(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit)>)
             if c.active || over { ("×", Style::default().fg(th.dim).bg(bg)) } else { (" ", base) };
         x = hud::put(buf, x, y, close, close_style, room(x).min(1));
         if x > cx {
-            hits.push((Rect::new(cx, y, 1, 1), Hit::TabClose(i)));
+            hits.push((Rect::new(cx, y, 1, 1), Hit::TabClose(id)));
         }
         if c.active {
             x = hud::put(buf, x, y, "▐", Style::default().fg(th.accent).bg(th.bg), room(x).min(1));
@@ -997,7 +997,7 @@ fn focus_alert(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hi
     let w = (1 + util::width(glyph) + util::width(&count)) as u16;
     let Some(x) = alert_slot(hits, area, y, w) else { return };
     let end = hud::put_spans(buf, x, y, &[(" ", base), (glyph, style.bg(th.raised)), (count.as_str(), base)], w);
-    hits.push((Rect::new(x, y, end - x, 1), Hit::FocusAlert(tab)));
+    hits.push((Rect::new(x, y, end - x, 1), Hit::FocusAlert(app.tabs[tab].id)));
 }
 
 /// The rightmost place for a `w`-cell chip on row `y` of `area`, one cell short of the corner, where the chip covers

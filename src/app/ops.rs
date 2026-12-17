@@ -20,6 +20,57 @@ pub const DIR_PROBE_TIMEOUT: Duration = crate::store::LONG_PROBE_TIMEOUT;
 /// How many closed tabs `reopen_tab` can bring back.
 const CLOSED_TABS_KEPT: usize = 10;
 
+#[derive(Clone, Copy)]
+enum RestoredLeaf {
+    Started(PaneId),
+    Home(PaneId),
+    Failed,
+}
+
+impl RestoredLeaf {
+    fn pane(self) -> Option<PaneId> {
+        match self {
+            Self::Started(id) | Self::Home(id) => Some(id),
+            Self::Failed => None,
+        }
+    }
+}
+
+/// The layout shown for a partially restored tab and the original layout to retry next time.
+pub(super) struct PartialRestore {
+    shown: Node,
+    focus: PaneId,
+    original: SavedTab,
+    leaves: Vec<RestoredLeaf>,
+}
+
+impl PartialRestore {
+    fn save(&self, app: &App, tab: &Tab) -> SavedTab {
+        fn update_leaves(app: &App, node: &mut SavedNode, leaves: &mut impl Iterator<Item = RestoredLeaf>) {
+            match node {
+                SavedNode::Leaf { .. } => {
+                    if let Some(RestoredLeaf::Started(id)) = leaves.next() {
+                        *node = app.save_node(&Node::Leaf(id));
+                    }
+                }
+                SavedNode::Split { a, b, .. } => {
+                    update_leaves(app, a, leaves);
+                    update_leaves(app, b, leaves);
+                }
+            }
+        }
+        let mut saved = self.original.clone();
+        saved.name = tab.name.clone();
+        if tab.focus != self.focus
+            && let Some(index) = self.leaves.iter().position(|leaf| leaf.pane() == Some(tab.focus))
+        {
+            saved.focus = index;
+        }
+        update_leaves(app, &mut saved.layout, &mut self.leaves.iter().copied());
+        saved
+    }
+}
+
 fn home() -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))
 }
@@ -354,7 +405,7 @@ impl App {
     }
 
     fn spawn_pane(&mut self, cwd: &Path, command: Option<&str>, rows: u16, cols: u16) -> Option<PaneId> {
-        match self.try_spawn_pane(cwd, command, rows, cols) {
+        match self.try_spawn_pane(cwd, command, rows, cols, false) {
             Ok(id) => Some(id),
             Err(e) => {
                 self.toast(ToastLevel::Error, e);
@@ -364,7 +415,14 @@ impl App {
     }
 
     /// Like `spawn_pane`, but the caller decides what a failure means.
-    fn try_spawn_pane(&mut self, cwd: &Path, command: Option<&str>, rows: u16, cols: u16) -> Result<PaneId, String> {
+    fn try_spawn_pane(
+        &mut self,
+        cwd: &Path,
+        command: Option<&str>,
+        rows: u16,
+        cols: u16,
+        exact_cwd: bool,
+    ) -> Result<PaneId, String> {
         let id = self.next_id;
         self.next_id += 1;
         let spec = SpawnSpec {
@@ -376,7 +434,7 @@ impl App {
             scrollback: self.cfg.terminal.scrollback.clamp(100, 100_000),
             colors: &self.colors,
         };
-        let pane = Pane::spawn(id, spec, self.tx.clone()).map_err(|e| format!("{e:#}"))?;
+        let pane = Pane::spawn_with_cwd(id, spec, self.tx.clone(), exact_cwd).map_err(|e| format!("{e:#}"))?;
         self.panes.insert(id, pane);
         if !self.zsh_warned
             && let Some(file) = self.shell.zsh_integration_blocked()
@@ -429,6 +487,7 @@ impl App {
             }
         }
         let tab = self.tabs.remove(i);
+        self.partial_restores.remove(&tab.id);
         for id in tab.panes() {
             self.panes.remove(&id);
             self.forget_agent(id);
@@ -967,6 +1026,22 @@ impl App {
         if let Some(s) = &self.services {
             let _ = s.rescan.send(crate::projects::ProjectReq::Rescan);
         }
+        if self.view == View::Bridge {
+            let from = self.bridge.proj_sel.saturating_sub(10);
+            let paths: Vec<_> = self
+                .visible_projects()
+                .iter()
+                .skip(from)
+                .take(25)
+                .map(|&i| &self.projects[i])
+                .filter(|p| p.repo)
+                .map(|p| p.path.clone())
+                .collect();
+            for path in paths {
+                // A worktree edit need not change any file in .git, so a forced refresh cannot use the scan cache.
+                self.request_git(path, Duration::ZERO);
+            }
+        }
         self.toast(ToastLevel::Info, "scanning projects…");
     }
 
@@ -1133,6 +1208,9 @@ impl App {
 
     /// One tab as the session file and the workspaces store it.
     fn saved_tab(&self, t: &Tab) -> SavedTab {
+        if let Some(partial) = self.partial_restores.get(&t.id).filter(|partial| partial.shown == t.root) {
+            return partial.save(self, t);
+        }
         let layout = self.save_node(&t.root);
         // A launcher tab whose launcher pane is gone restores as a plain tab, so it is
         // saved under the project name alone (`open_workspace` marks it by its panes).
@@ -1157,16 +1235,16 @@ impl App {
         }
     }
 
-    /// Rebuilds a saved layout; `started` gets one entry per saved leaf in layout order (whether its pane started).
-    /// A pane whose directory is gone, did not answer the probe in time
-    /// (`usable`) or cannot be entered starts in home instead; such directories go to `unavailable`.
+    /// Rebuilds a saved layout; `started` records the outcome of each leaf in layout order.
+    /// A pane whose directory is gone, did not answer the probe in time or cannot be entered gets
+    /// a plain shell in home. The original directory, launcher and resume data are kept for a later restore.
     fn build_node(
         &mut self,
         n: &SavedNode,
         size: (u16, u16),
         usable: &HashSet<PathBuf>,
         unavailable: &mut Vec<String>,
-        started: &mut Vec<bool>,
+        started: &mut Vec<RestoredLeaf>,
     ) -> Option<Node> {
         let (rows, cols) = size;
         match n {
@@ -1182,20 +1260,21 @@ impl App {
                 // A quick-launch pane runs its command again (prepared for the current shell).
                 let command = resumed.as_deref().or(launch.as_deref()).map(|l| self.shell.invocation(l));
                 let command = command.as_deref();
-                // A failed spawn in the saved directory (e.g. no permission to enter it) is
-                // retried in home, on Windows and Unix alike.
-                let id = match usable.contains(&path).then(|| self.try_spawn_pane(&path, command, rows, cols)) {
-                    Some(Ok(id)) => id,
-                    _ => {
-                        let Some(id) = self.spawn_pane(&home(), command, rows, cols) else {
-                            started.push(false);
-                            return None;
-                        };
-                        if !unavailable.contains(cwd) {
-                            unavailable.push(cwd.clone());
-                        }
-                        id
+                // Never run a project launcher or resume a conversation outside its project directory.
+                let id = if let Some(Ok(id)) =
+                    usable.contains(&path).then(|| self.try_spawn_pane(&path, command, rows, cols, true))
+                {
+                    id
+                } else {
+                    let Some(id) = self.spawn_pane(&home(), None, rows, cols) else {
+                        started.push(RestoredLeaf::Failed);
+                        return None;
+                    };
+                    if !unavailable.contains(cwd) {
+                        unavailable.push(cwd.clone());
                     }
+                    started.push(RestoredLeaf::Home(id));
+                    return Some(Node::Leaf(id));
                 };
                 if let Some(p) = self.panes.get_mut(&id) {
                     p.launcher = launch.clone();
@@ -1204,7 +1283,7 @@ impl App {
                 if let Some(r) = resume {
                     self.agent_resume.insert(id, r.clone());
                 }
-                started.push(true);
+                started.push(RestoredLeaf::Started(id));
                 Some(Node::Leaf(id))
             }
             SavedNode::Split { dir, ratio, a, b } => {
@@ -1249,6 +1328,7 @@ impl App {
         let size = self.fresh_size();
         let mut opened = 0;
         let mut failed = Vec::new();
+        let mut partial_failures = 0;
         for t in saved {
             let mut started = Vec::new();
             let Some(root) = self.build_node(&t.layout, size, &usable, &mut unavailable, &mut started) else {
@@ -1256,17 +1336,31 @@ impl App {
                 continue;
             };
             let leaves = root.leaves();
-            let focus = leaves[restored_focus(t.focus, &started).min(leaves.len() - 1)];
+            let started_ok: Vec<_> = started.iter().map(|leaf| leaf.pane().is_some()).collect();
+            let focus = leaves[restored_focus(t.focus, &started_ok).min(leaves.len() - 1)];
             let mut tab = Tab::new(focus, t.origin.clone());
             tab.root = root;
             tab.name = t.name.clone();
             // A saved quick-launch pane runs its launcher again, so the tab is a launcher tab.
             tab.launched = has_launch(&t.layout);
+            if started.iter().any(|leaf| !matches!(leaf, RestoredLeaf::Started(_))) {
+                partial_failures += started.iter().filter(|leaf| matches!(leaf, RestoredLeaf::Failed)).count();
+                self.partial_restores.insert(
+                    tab.id,
+                    PartialRestore { shown: tab.root.clone(), focus, original: t.clone(), leaves: started },
+                );
+            }
             self.tabs.push(tab);
             opened += 1;
         }
         if !unavailable.is_empty() {
-            self.toast(ToastLevel::Warn, format!("not available, opened in home: {}", unavailable.join(", ")));
+            self.toast(
+                ToastLevel::Warn,
+                format!("not available, opened a plain shell in home: {}", unavailable.join(", ")),
+            );
+        }
+        if partial_failures > 0 {
+            self.toast(ToastLevel::Warn, format!("{partial_failures} panes could not start; original layouts kept"));
         }
         (opened, failed)
     }
@@ -1337,7 +1431,47 @@ fn workspace_suggestion(names: &[&str]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{restored_focus, workspace_suggestion};
+    use super::{
+        App, Dir, Node, PartialRestore, RestoredLeaf, SavedNode, SavedTab, Tab, restored_focus, workspace_suggestion,
+    };
+
+    #[test]
+    fn snapshot_keeps_a_partially_restored_split_without_duplicating_its_live_pane() {
+        let mut app = App::headless(crate::config::Config::default(), (100, 30));
+        let root = Node::Leaf(10);
+        let missing = SavedNode::Leaf { cwd: "missing".into(), launch: Some("later".into()), resume: None };
+        let original = SavedTab {
+            name: None,
+            origin: "split".into(),
+            layout: SavedNode::Split {
+                dir: Dir::Row,
+                ratio: 0.5,
+                a: Box::new(missing.clone()),
+                b: Box::new(missing.clone()),
+            },
+            focus: 0,
+        };
+        let mut tab = Tab::new(10, "split".into());
+        tab.name = Some("renamed".into());
+        app.partial_restores.insert(
+            tab.id,
+            PartialRestore {
+                shown: root,
+                focus: tab.focus,
+                original,
+                leaves: vec![RestoredLeaf::Failed, RestoredLeaf::Started(10)],
+            },
+        );
+        app.tabs.push(tab);
+
+        let tabs = app.snapshot("session").tabs;
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(tabs[0].name.as_deref(), Some("renamed"));
+        assert_eq!(tabs[0].focus, 0, "the original focused pane will be retried");
+        let SavedNode::Split { a, b, .. } = &tabs[0].layout else { panic!("the original split was lost") };
+        assert_eq!(**a, missing);
+        assert_ne!(**b, missing, "the healthy pane's session data is updated");
+    }
 
     /// The saved focus follows its pane when another leaf of the split failed to start.
     #[test]

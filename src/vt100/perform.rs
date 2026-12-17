@@ -6,6 +6,7 @@ const CLIPBOARD_SELECTOR: &[u8] = b"cpqs01234567";
 impl<CB: crate::vt100::Callbacks> vte::Perform for crate::vt100::screen::WrappedScreen<CB> {
     fn print(&mut self, c: char) {
         if c == '\u{fffd}' || ('\u{80}'..'\u{a0}').contains(&c) {
+            self.screen.break_text_run();
             self.callbacks.unhandled_char(&mut self.screen, c);
         } else {
             self.text(c);
@@ -13,6 +14,7 @@ impl<CB: crate::vt100::Callbacks> vte::Perform for crate::vt100::screen::Wrapped
     }
 
     fn execute(&mut self, b: u8) {
+        self.screen.break_text_run();
         match b {
             7 => self.callbacks.audible_bell(&mut self.screen),
             8 => self.bs(),
@@ -29,6 +31,7 @@ impl<CB: crate::vt100::Callbacks> vte::Perform for crate::vt100::screen::Wrapped
     }
 
     fn esc_dispatch(&mut self, intermediates: &[u8], _ignore: bool, b: u8) {
+        self.screen.break_text_run();
         if let Some(i) = intermediates.first() {
             self.callbacks.unhandled_escape(&mut self.screen, Some(*i), intermediates.get(1).copied(), b);
         } else {
@@ -48,6 +51,7 @@ impl<CB: crate::vt100::Callbacks> vte::Perform for crate::vt100::screen::Wrapped
     }
 
     fn csi_dispatch(&mut self, params: &vte::Params, intermediates: &[u8], _ignore: bool, c: char) {
+        self.screen.break_text_run();
         let unhandled = |screen: &mut Self| {
             screen.callbacks.unhandled_csi(
                 &mut screen.screen,
@@ -142,7 +146,12 @@ impl<CB: crate::vt100::Callbacks> vte::Perform for crate::vt100::screen::Wrapped
         }
     }
 
+    fn hook(&mut self, _params: &vte::Params, _intermediates: &[u8], _ignore: bool, _action: char) {
+        self.screen.break_text_run();
+    }
+
     fn osc_dispatch(&mut self, params: &[&[u8]], _bel_terminated: bool) {
+        self.screen.break_text_run();
         match params {
             [b"0", s] => {
                 self.callbacks.set_window_icon_name(&mut self.screen, s);

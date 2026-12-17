@@ -10,7 +10,7 @@ pub(super) fn git_project_path(projects: &[crate::projects::Project], cwd: &std:
     if crate::term::pane::is_network_path(&cwd.to_string_lossy()) {
         return None;
     }
-    crate::projects::project_containing(projects, cwd).map(|p| p.path.clone())
+    crate::projects::repository_containing(projects, cwd).map(|p| p.path.clone())
 }
 
 impl App {
@@ -73,7 +73,9 @@ mod tests {
             tasks: Vec::new(),
             claude: None,
         };
-        let projects = [project(r"\\attacker\share\repo"), project("/home/me/repo")];
+        let mut plain = project("/home/me/repo/src");
+        plain.repo = false;
+        let projects = [project(r"\\attacker\share\repo"), project("/home/me/repo"), plain];
         assert_eq!(git_project_path(&projects, Path::new("/home/me/repo/src")), Some(PathBuf::from("/home/me/repo")));
         for share in [r"\\attacker\share\repo", r"\\attacker\share\repo\src", "//attacker/share/repo"] {
             assert_eq!(git_project_path(&projects, Path::new(share)), None, "{share}");

@@ -93,6 +93,8 @@ pub fn draw(
         let rect = lerp_rect(z.from, z.to, t);
         if let Some(pane) = app.panes.get(&z.pane) {
             hud::clear(buf, rect, th);
+            // The animated frame is inert, including where it covers another terminal.
+            hits.push((rect.intersection(area), Hit::Inert));
             let o = outline_at(rect, area, zoom_open_bottom(rect, z.to, area, app.focus_mode_active()));
             let working = working_glyph(app, &[z.pane]);
             let agent = app.agent_badge(z.pane).map(|b| (b, working));
@@ -108,7 +110,7 @@ pub fn draw(
         return None;
     }
     for div in dividers {
-        hits.push((div.hit, Hit::Divider { tab: tab_idx, div: div.clone() }));
+        hits.push((div.hit, Hit::Divider { tab: tab.id, div: div.clone() }));
     }
     hits.extend(on_top);
     cursor
@@ -998,9 +1000,7 @@ pub fn drop_preview(buf: &mut Buffer, app: &App, hits: &[(Rect, Hit)]) {
     let th = &app.theme;
     let strong = Style::default().fg(th.on_accent).bg(th.accent).add_modifier(Modifier::BOLD);
     let target = match drop {
-        PaneDrop::Tab(id) => {
-            hits.iter().find(|(_, h)| matches!(h, Hit::Tab(i) if app.tabs.get(*i).is_some_and(|t| t.id == *id)))
-        }
+        PaneDrop::Tab(id) => hits.iter().find(|(_, h)| *h == Hit::Tab(*id)),
         PaneDrop::NewTab => hits.iter().find(|(_, h)| *h == Hit::NewTab),
         _ => None,
     };

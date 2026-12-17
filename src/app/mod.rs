@@ -427,8 +427,8 @@ pub enum Hit {
     TabBridge,
     TabSystem,
     TabSettings,
-    Tab(usize),
-    TabClose(usize),
+    Tab(TabId),
+    TabClose(TabId),
     NewTab,
     /// Shortcuts beside the Home clock.
     HomeAction(crate::keys::Action),
@@ -452,7 +452,7 @@ pub enum Hit {
         dir: crate::term::layout::Dir,
     },
     Divider {
-        tab: usize,
+        tab: TabId,
         div: Divider,
     },
     Project(usize),
@@ -514,7 +514,7 @@ pub enum Hit {
     /// "+N" chip of the tab bar: opens the command palette listing the hidden tabs.
     HiddenTabs,
     /// The alert chip on the top row in focus mode: goes to this tab (the one with the most urgent marker).
-    FocusAlert(usize),
+    FocusAlert(TabId),
     /// A bar revealed over the terminal in focus mode (top or bottom row): an inert blocker pushed before the
     /// bar, so a click on its empty cells does not reach the pane hits underneath. The bar's own hits come later
     /// and take priority.
@@ -544,12 +544,12 @@ pub enum Hit {
 
 pub(crate) enum Drag {
     Divider {
-        tab: usize,
+        tab: TabId,
         div: Divider,
     },
     /// Tab drag reordering.
     Tab {
-        index: usize,
+        id: TabId,
     },
     Select {
         pane: PaneId,
@@ -850,6 +850,8 @@ pub struct App {
     /// Saved tabs that could not be started at the last restore. They stay in the session file (with this
     /// window's tag) so that the next start tries them again (`App::restore_last_session`).
     pub unrestored: Vec<SavedTab>,
+    /// Original layouts of partially restored tabs. Saving an unchanged layout retries the missing panes next time.
+    partial_restores: HashMap<crate::term::TabId, ops::PartialRestore>,
     /// Tabs the user closed, most recent last, with their index at the time (`reopen_tab`). In memory only.
     pub closed_tabs: Vec<(usize, SavedTab)>,
     /// Running as `noble-dev`: marked in the top bar, session in a separate file.
@@ -949,6 +951,8 @@ pub struct App {
     pub session_autosave: bool,
     /// The tabs as last written to the session file (or restored from it).
     session_saved: Vec<crate::store::SavedTab>,
+    /// A live restore setting change whose session-file registration has not taken effect yet.
+    session_membership_pending: bool,
     /// Since when the tabs differ from `session_saved`; the save follows `SESSION_SAVE_DELAY` later.
     session_dirty_since: Option<Instant>,
     /// When the tabs were last compared with `session_saved`.
@@ -1192,6 +1196,7 @@ impl App {
             started: Instant::now(),
             restored_tabs: 0,
             unrestored: Vec::new(),
+            partial_restores: HashMap::new(),
             closed_tabs: Vec::new(),
             dev: false,
             instance: crate::store::instance_id(),
@@ -1239,6 +1244,7 @@ impl App {
             next_update_check: None,
             session_autosave: false,
             session_saved: Vec::new(),
+            session_membership_pending: false,
             session_dirty_since: None,
             session_checked: Instant::now(),
             ports: HashMap::new(),
@@ -1279,7 +1285,7 @@ impl App {
             AppEvent::SensorStatic(_) | AppEvent::Sensors(_) => matches!(self.view, View::Bridge | View::System),
             AppEvent::Projects(_) | AppEvent::Git(..) => self.view == View::Bridge || self.overlay.is_some(),
             // A pane's title shows the quota warning too (`quota.rs`), so new quota numbers count in a terminal.
-            AppEvent::Ai(_) => true,
+            AppEvent::Ai(state) => self.tracks_quota(state.id),
             // Decided by `apply`: only a value that Home shows counts.
             AppEvent::Ports(_)
             | AppEvent::Pr(..)
@@ -1332,13 +1338,15 @@ impl App {
             AppEvent::Projects(list) => self.set_projects(list),
             AppEvent::Git(path, info) => {
                 if let Some(p) = self.projects.iter_mut().find(|p| p.path == path) {
-                    if info.branch.is_some() {
-                        p.branch = info.branch.clone();
-                    }
+                    p.branch = info.branch.clone();
                     p.git = Some(info);
                 }
             }
             AppEvent::Ai(state) => {
+                // A fetch can finish after the provider was disabled.
+                if !self.tracks_quota(state.id) {
+                    return false;
+                }
                 let state = *state;
                 if state.status == crate::ai::Status::Ok {
                     self.on_fresh_usage(&state);
@@ -1382,9 +1390,8 @@ impl App {
 
     /// Providers on Home's quota panel: signed in, and only while the panel is enabled.
     pub fn quota_providers(&self) -> impl Iterator<Item = &crate::ai::ProviderState> {
-        let enabled = self.cfg.ai.enabled;
         self.ai.iter().filter(move |p| {
-            enabled && p.presence == crate::ai::Presence::Ready && p.status != crate::ai::Status::SignIn
+            self.tracks_quota(p.id) && p.presence == crate::ai::Presence::Ready && p.status != crate::ai::Status::SignIn
         })
     }
 

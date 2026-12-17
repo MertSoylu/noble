@@ -372,7 +372,11 @@ fn alert_chip_shows_a_background_marker_and_switches_to_it() {
     assert_eq!(split.y, 0);
     assert!(chip.right() < split.x, "the chip is left of the buttons: chip {chip:?}, split {split:?}\n{text}");
     assert_eq!(app.hits.iter().filter(|(_, h)| matches!(h, Hit::FocusAlert(_))).count(), 1);
-    assert_eq!(find_hit(&app, |h| *h == Hit::FocusAlert(1)), Some(chip), "the notice wins over the failure");
+    assert_eq!(
+        find_hit(&app, |h| *h == Hit::FocusAlert(app.tabs[1].id)),
+        Some(chip),
+        "the notice wins over the failure"
+    );
 
     click(&mut app, chip.x + 1, chip.y);
     assert_eq!(app.view, View::Term(1), "the click goes to the tab with the marker");

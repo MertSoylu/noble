@@ -1,13 +1,16 @@
 //! System sensors: CPU, memory, network, disks and processes. Sampled in a
 //! separate thread; the main loop only receives the snapshots.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
+use std::ffi::OsString;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use sysinfo::{Disks, Networks, Pid, ProcessRefreshKind, ProcessesToUpdate, RefreshKind, System, UpdateKind};
+use sysinfo::{
+    CpuRefreshKind, Disks, Networks, Pid, ProcessRefreshKind, ProcessesToUpdate, RefreshKind, System, UpdateKind,
+};
 
 use crate::event::{AppEvent, Tx};
 
@@ -48,8 +51,8 @@ pub struct SensorSample {
     pub mem_total: u64,
     pub swap_used: u64,
     pub swap_total: u64,
-    pub rx_rate: f64,
-    pub tx_rate: f64,
+    /// Received and sent bytes per second after two comparable samples.
+    pub network_rates: Option<(f64, f64)>,
     pub disks: Vec<DiskInfo>,
     pub procs: Vec<ProcInfo>,
     pub proc_count: usize,
@@ -118,8 +121,10 @@ impl Sensors {
         push(&mut self.cpu_hist, s.cpu);
         let mem_pct = if s.mem_total > 0 { s.mem_used as f32 / s.mem_total as f32 * 100.0 } else { 0.0 };
         push(&mut self.mem_hist, mem_pct);
-        push(&mut self.rx_hist, s.rx_rate);
-        push(&mut self.tx_hist, s.tx_rate);
+        if let Some((rx, tx)) = s.network_rates {
+            push(&mut self.rx_hist, rx);
+            push(&mut self.tx_hist, tx);
+        }
         if self.core_hist.len() != s.cores.len() {
             self.core_hist = vec![VecDeque::new(); s.cores.len()];
         }
@@ -217,7 +222,7 @@ fn run(tx: Tx, requests: Receiver<SensorRequest>) {
     let Ok(mut sys) = System::new_with_specifics(RefreshKind::nothing()) else {
         return;
     };
-    sys.refresh_cpu_all();
+    sys.refresh_cpu_usage();
     sys.refresh_memory();
     let info = StaticInfo {
         host: System::host_name().unwrap_or_else(|_| "localhost".into()),
@@ -231,8 +236,8 @@ fn run(tx: Tx, requests: Receiver<SensorRequest>) {
         return;
     }
 
-    // No network counters when sysinfo cannot list the interfaces: the traffic rows stay at zero.
-    let mut networks = Networks::new_with_refreshed_list().ok();
+    let mut net_baseline = HashMap::new();
+    let mut last_net_error: Option<Instant> = None;
     // Disks are read on a thread of their own: a dead network mount (sshfs, smb) can block `statvfs`
     // for minutes, and that must not freeze CPU, memory and network. While a read hangs no new one starts.
     let disks: Arc<Mutex<Option<Disks>>> = Arc::new(Mutex::new(None));
@@ -245,6 +250,7 @@ fn run(tx: Tx, requests: Receiver<SensorRequest>) {
     let mut on_battery = false;
     let mut last_tick = Instant::now();
     // Process list, disks and battery are read on their own intervals.
+    let mut last_freq: Option<Instant> = None;
     let mut last_procs: Option<Instant> = None;
     let mut last_disks: Option<Instant> = None;
     let mut last_battery: Option<Instant> = None;
@@ -263,6 +269,9 @@ fn run(tx: Tx, requests: Receiver<SensorRequest>) {
                     continue;
                 }
                 mode = m;
+                if mode == SensorMode::Detail {
+                    last_freq = None;
+                }
             }
             Ok(SensorRequest::Kill { pid, started, name }) => {
                 let outcome = kill_listed(&mut sys, pid, started, proc_kind);
@@ -275,17 +284,20 @@ fn run(tx: Tx, requests: Receiver<SensorRequest>) {
         let elapsed = last_tick.elapsed().as_secs_f64().max(0.001);
         last_tick = Instant::now();
 
-        sys.refresh_cpu_usage();
-        sys.refresh_memory();
-        let (rx, txb) = networks.as_mut().map_or((0, 0), |networks| {
-            networks.refresh(true);
-            networks
-                .iter()
-                .filter(|(name, _)| counts_traffic(&name.to_string_lossy()))
-                .fold((0u64, 0u64), |(r, t), (_, n)| (r + n.received(), t + n.transmitted()))
-        });
-
         let due = |last: Option<Instant>, every: Duration| last.is_none_or(|t| t.elapsed() >= every);
+        let mut cpu_kind = CpuRefreshKind::nothing().with_usage();
+        if mode == SensorMode::Detail && due(last_freq, Duration::from_secs(5)) {
+            last_freq = Some(Instant::now());
+            cpu_kind = cpu_kind.with_frequency();
+        }
+        sys.refresh_cpu_specifics(cpu_kind);
+        sys.refresh_memory();
+        let network_rates = if due(last_net_error, Duration::from_secs(10)) {
+            sample_network(&mut net_baseline, &mut last_net_error, elapsed)
+        } else {
+            None
+        };
+
         // The process list is the most expensive read: only while the System screen is open.
         if mode == SensorMode::Detail && due(last_procs, Duration::from_millis(1900)) {
             last_procs = Some(Instant::now());
@@ -339,13 +351,12 @@ fn run(tx: Tx, requests: Receiver<SensorRequest>) {
         let sample = SensorSample {
             cpu: sys.global_cpu_usage().clamp(0.0, 100.0),
             cores: sys.cpus().iter().map(|c| c.usage().clamp(0.0, 100.0)).collect(),
-            freq_mhz: sys.cpus().first().map(|c| c.frequency()).unwrap_or(0),
+            freq_mhz: if mode == SensorMode::Detail { sys.cpus().first().map_or(0, |c| c.frequency()) } else { 0 },
             mem_used: sys.used_memory(),
             mem_total: sys.total_memory(),
             swap_used: sys.used_swap(),
             swap_total: sys.total_swap(),
-            rx_rate: rx as f64 / elapsed,
-            tx_rate: txb as f64 / elapsed,
+            network_rates,
             disks: disk_list,
             // The process list is only shown on the System screen; in other modes
             // it is not copied and sent every second.
@@ -358,6 +369,39 @@ fn run(tx: Tx, requests: Receiver<SensorRequest>) {
             return;
         }
     }
+}
+
+type NetworkCounters = HashMap<OsString, (u64, u64)>;
+
+fn sample_network(
+    baseline: &mut NetworkCounters,
+    last_error: &mut Option<Instant>,
+    elapsed: f64,
+) -> Option<(f64, f64)> {
+    // A failed refresh can leave the old entries in an existing list.
+    let Ok(networks) = Networks::new_with_refreshed_list() else {
+        *last_error = Some(Instant::now());
+        baseline.clear();
+        return None;
+    };
+    *last_error = None;
+    let current = networks
+        .iter()
+        .filter(|(name, _)| counts_traffic(&name.to_string_lossy()))
+        .map(|(name, data)| (name.clone(), (data.total_received(), data.total_transmitted())))
+        .collect();
+    let rates = traffic_rates(baseline, &current, elapsed);
+    *baseline = current;
+    rates
+}
+
+fn traffic_rates(previous: &NetworkCounters, current: &NetworkCounters, elapsed: f64) -> Option<(f64, f64)> {
+    let mut deltas = current.iter().filter_map(|(name, &(rx, tx))| {
+        previous.get(name).map(|&(rx0, tx0)| (rx.saturating_sub(rx0), tx.saturating_sub(tx0)))
+    });
+    let first = deltas.next()?;
+    let (rx, tx) = deltas.fold(first, |(rx, tx), (r, t)| (rx.saturating_add(r), tx.saturating_add(t)));
+    Some((rx as f64 / elapsed, tx as f64 / elapsed))
 }
 
 /// Does this network interface's traffic count toward the rates? Loopback (local dev servers) is not
@@ -506,6 +550,16 @@ mod tests {
             s.ingest(SensorSample { cpu: 95.0, mem_used: 4, mem_total: 16, ..Default::default() });
         }
         assert_eq!(s.status(), SysStatus::Critical);
+    }
+
+    #[test]
+    fn traffic_uses_comparable_samples_not_new_or_missing_interfaces() {
+        let old = HashMap::from([("eth0".into(), (1_000, 100)), ("old0".into(), (500, 900))]);
+        let new = HashMap::from([("eth0".into(), (1_200, 140)), ("new0".into(), (999_999, 999_999))]);
+        assert_eq!(traffic_rates(&old, &new, 2.0), Some((100.0, 20.0)));
+        assert_eq!(traffic_rates(&new, &new, 2.0), Some((0.0, 0.0)));
+        assert_eq!(traffic_rates(&old, &HashMap::new(), 2.0), None);
+        assert_eq!(traffic_rates(&HashMap::new(), &new, 2.0), None);
     }
 
     #[test]

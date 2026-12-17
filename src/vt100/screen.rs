@@ -92,6 +92,7 @@ pub struct Screen {
     cursor_style: CursorStyle,
 
     last_char: Option<char>,
+    text_run: bool,
 }
 
 impl Screen {
@@ -115,6 +116,7 @@ impl Screen {
             cursor_style: CursorStyle::default(),
 
             last_char: None,
+            text_run: false,
         }
     }
 
@@ -126,6 +128,9 @@ impl Screen {
     /// [`on_scroll`]: crate::vt100::Callbacks::on_scroll
     /// [`Parser::set_size`]: crate::vt100::Parser::set_size
     pub fn set_size(&mut self, rows: core::num::NonZeroU16, cols: core::num::NonZeroU16) {
+        if self.size() != (rows, cols) {
+            self.break_text_run();
+        }
         self.grid.set_size(crate::vt100::grid::Size { rows, cols }, |_| {});
         self.alternate_grid.set_size(crate::vt100::grid::Size { rows, cols }, |_| {});
     }
@@ -800,6 +805,10 @@ impl Screen {
         self.cursor_style = style;
     }
 
+    pub(crate) fn break_text_run(&mut self) {
+        self.text_run = false;
+    }
+
     // determine the width of the character we're about to draw, and whether
     // it makes sense to even attempt to draw a character of that width.
     fn calculate_width(&self, c: char) -> Option<u16> {
@@ -977,6 +986,9 @@ impl<CB: crate::vt100::Callbacks> WrappedScreen<CB> {
     ///
     /// [`on_scroll`]: crate::vt100::Callbacks::on_scroll
     pub fn set_size_with_cb(&mut self, rows: core::num::NonZeroU16, cols: core::num::NonZeroU16) {
+        if self.screen.size() != (rows, cols) {
+            self.screen.break_text_run();
+        }
         let callbacks = &mut self.callbacks;
         self.screen.grid.set_size(crate::vt100::grid::Size { rows, cols }, |row| {
             callbacks.on_scroll(crate::vt100::capture::RowContents(row), false);
@@ -992,8 +1004,20 @@ impl<CB: crate::vt100::Callbacks> WrappedScreen<CB> {
         let attrs = screen.attrs;
 
         let Some(width) = screen.calculate_width(c) else {
+            screen.break_text_run();
             return;
         };
+        if width == 2
+            && screen.text_run
+            && pos.col >= 2
+            && screen
+                .grid_mut()
+                .drawing_cell_mut(crate::vt100::grid::Pos { row: pos.row, col: pos.col - 2 })
+                .is_some_and(|cell| cell.try_join_wide_emoji(c))
+        {
+            screen.last_char = Some(c);
+            return;
+        }
 
         // base_pos will always be set to a valid cell, so
         // .drawing_cell(base_pos).unwrap() will always be valid
@@ -1010,6 +1034,7 @@ impl<CB: crate::vt100::Callbacks> WrappedScreen<CB> {
 
             screen.grid_mut().drawing_cell_mut(base_pos).unwrap().set(c, attrs);
             screen.last_char = Some(c);
+            screen.text_run = true;
             screen.grid_mut().col_inc(width);
         } else {
             // pos.row is valid, since it comes directly from

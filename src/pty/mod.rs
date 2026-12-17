@@ -395,6 +395,148 @@ impl ChildKiller for std::process::Child {
     }
 }
 
+type PaneProcess = Box<dyn Child + Send + Sync>;
+#[cfg(unix)]
+type PaneWait = (std::sync::Mutex<Option<PaneProcess>>, std::sync::Condvar);
+
+/// The pane's close handle. Only it and its waiter can signal or reap the direct child on Unix.
+pub(crate) struct PaneChild {
+    closed: bool,
+    #[cfg(unix)]
+    child: std::sync::Arc<PaneWait>,
+    #[cfg(windows)]
+    killer: Box<dyn ChildKiller + Send + Sync>,
+}
+
+impl PaneChild {
+    pub(crate) fn watch(
+        child: PaneProcess,
+        thread_name: String,
+        on_exit: impl FnOnce() + Send + 'static,
+    ) -> IoResult<Self> {
+        let thread = std::thread::Builder::new().name(thread_name);
+        #[cfg(unix)]
+        {
+            let pid = child.process_id();
+            let child = std::sync::Arc::new((std::sync::Mutex::new(Some(child)), std::sync::Condvar::new()));
+            let mut control = Self { closed: false, child: child.clone() };
+            let waiter = thread.spawn(move || {
+                wait_for_pane_child(pid, &child);
+                on_exit();
+            });
+            if let Err(err) = waiter {
+                control.closed = true;
+                if let Some(mut child) = control.child.0.lock().unwrap_or_else(|e| e.into_inner()).take()
+                    && child.kill().is_ok()
+                {
+                    let _ = child.wait();
+                }
+                return Err(err);
+            }
+            Ok(control)
+        }
+        #[cfg(windows)]
+        {
+            let mut child = child;
+            let control = Self { closed: false, killer: child.clone_killer() };
+            thread.spawn(move || {
+                let _ = child.wait();
+                on_exit();
+            })?;
+            Ok(control)
+        }
+    }
+
+    pub(crate) fn close(&mut self) -> IoResult<()> {
+        if std::mem::replace(&mut self.closed, true) {
+            return Ok(());
+        }
+        #[cfg(unix)]
+        {
+            let (mutex, done) = &*self.child;
+            let slot = mutex.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(pid) = slot.as_ref().and_then(|child| child.process_id()) else { return Ok(()) };
+            // SAFETY: the sole reaper needs this lock; the direct child's PID remains reserved.
+            if unsafe { libc::kill(pid as libc::pid_t, libc::SIGHUP) } != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let (slot, _) = done
+                .wait_timeout_while(slot, std::time::Duration::from_millis(200), |child| child.is_some())
+                .unwrap_or_else(|e| e.into_inner());
+            // SAFETY: the lock was reacquired and the waiter has not reaped this child.
+            if slot.is_some() && unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) } != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        }
+        #[cfg(windows)]
+        self.killer.kill()
+    }
+}
+
+impl Drop for PaneChild {
+    fn drop(&mut self) {
+        let _ = self.close();
+    }
+}
+
+#[cfg(unix)]
+fn wait_for_pane_child(pid: Option<u32>, child: &PaneWait) {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if let Some(pid) = pid {
+        // Wait without reaping. Only the mutex-protected try_wait below can free the PID.
+        loop {
+            let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::uninit();
+            // SAFETY: pid is our child and info points to space for waitid's output.
+            let res = unsafe {
+                libc::waitid(libc::P_PID, pid as libc::id_t, info.as_mut_ptr(), libc::WEXITED | libc::WNOWAIT)
+            };
+            if res == 0 || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+                break;
+            }
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let _ = pid;
+    loop {
+        {
+            let mut slot = child.0.lock().unwrap_or_else(|e| e.into_inner());
+            match slot.as_mut().map(|child| child.try_wait()) {
+                Some(Ok(None)) => {}
+                Some(Err(err)) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                _ => {
+                    *slot = None;
+                    child.1.notify_all();
+                    return;
+                }
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn closing_pane_terminates_child_that_ignores_hangup() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    use std::time::Duration;
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", "trap '' HUP; printf 'ready\\n'; read line"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("start a shell");
+    let mut ready = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut ready).unwrap();
+    assert_eq!(ready, "ready\n");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let control = PaneChild::watch(Box::new(child), "test-pane-wait".into(), move || tx.send(()).unwrap()).unwrap();
+    assert!(matches!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
+    drop(control);
+    rx.recv_timeout(Duration::from_secs(3)).expect("the stubborn shell was reaped");
+}
+
 pub fn native_pty_system() -> Box<dyn PtySystem + Send> {
     Box::new(NativePtySystem::default())
 }

@@ -660,6 +660,9 @@ fn git_info(path: &Path, git: &Path) -> Option<GitInfo> {
     if let Some(log) = git_run(path, git, &overrides, &log_args) {
         info.commits = parse_log(&log);
         if let Some(c) = info.commits.first() {
+            if info.branch.is_none() {
+                info.branch = Some(c.hash.clone());
+            }
             info.last_commit = Some(c.time);
             info.last_subject = Some(c.subject.clone());
         }
@@ -700,18 +703,22 @@ pub const EAGER_GIT: usize = 40;
 
 /// The deepest project containing `cwd` (e.g. `repo/src/x` → `repo`).
 pub fn project_containing<'a>(list: &'a [Project], cwd: &Path) -> Option<&'a Project> {
-    let norm = |p: &Path| {
-        let s = p.to_string_lossy().replace('\\', "/");
-        let s = s.trim_end_matches('/').to_string();
-        // Windows and macOS (APFS) ignore case: `cd ~/projects/noble` is the same folder as
-        // `~/Projects/Noble`. Linux file systems are case-sensitive.
-        if cfg!(any(windows, target_os = "macos")) { s.to_lowercase() } else { s }
-    };
-    let c = norm(cwd);
+    containing_project(list, cwd, |_| true)
+}
+
+/// A plain project inside a repository must not mask that repository's Git status.
+pub fn repository_containing<'a>(list: &'a [Project], cwd: &Path) -> Option<&'a Project> {
+    containing_project(list, cwd, |p| p.repo)
+}
+
+fn containing_project<'a>(list: &'a [Project], cwd: &Path, include: impl Fn(&Project) -> bool) -> Option<&'a Project> {
+    let cwd = crate::util::path_key(cwd);
     list.iter()
+        .filter(|p| include(p))
         .filter(|p| {
-            let root = norm(&p.path);
-            !root.is_empty() && (c == root || c.starts_with(&format!("{root}/")))
+            let root = crate::util::path_key(&p.path);
+            !root.is_empty()
+                && (cwd == root || cwd.strip_prefix(&root).is_some_and(|rest| root == "/" || rest.starts_with('/')))
         })
         .max_by_key(|p| p.path.as_os_str().len())
 }
@@ -1103,6 +1110,12 @@ mod tests {
         assert_eq!(find("/code/app/vendor/lib/src"), Some("/code/app/vendor/lib"));
         assert_eq!(find("/code/apple/"), Some("/code/apple"));
         assert_eq!(find("/code/ap"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn backslashes_in_native_paths_are_literal() {
+        assert!(!crate::util::same_path(Path::new("/tmp/example/name"), Path::new(r"/tmp/example\name")));
     }
 
     #[test]

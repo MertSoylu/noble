@@ -6,18 +6,20 @@
 set -eu
 dir=$(cd "$(dirname "$0")" && pwd)
 bin="${CARGO_HOME:-$HOME/.cargo}/bin"
-if ! cargo build --release --quiet --manifest-path "$dir/Cargo.toml"; then
+mkdir -p "$bin"
+stage=$(mktemp -d "$bin/.noble-dev.XXXXXX")
+trap 'rm -rf "$stage"' EXIT
+# Cargo installs the actual artifact from its configured target and profile into the staging root.
+# Keeping the root next to the installed binary lets the final rename replace it atomically.
+if ! cargo install --path "$dir" --root "$stage" --bin noble --locked --no-track --quiet; then
   echo "NOBLE build failed." >&2
   exit 1
 fi
-# Where cargo put it: `CARGO_TARGET_DIR` or `build.target-dir` may move it away from `target/`.
-target=$(cargo metadata --format-version 1 --no-deps --manifest-path "$dir/Cargo.toml" |
-  sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')
-target=${target:-$dir/target}
-mkdir -p "$bin"
-tmp="$bin/.noble-dev.new"
-if ! install -m 755 "$target/release/noble" "$tmp" || ! mv -f "$tmp" "$bin/noble-dev"; then
-  rm -f "$tmp"
+if ! "$stage/bin/noble" --version >/dev/null; then
+  echo "NOBLE install failed: the built binary does not run on this machine." >&2
+  exit 1
+fi
+if ! mv -f "$stage/bin/noble" "$bin/noble-dev"; then
   echo "NOBLE install failed." >&2
   exit 1
 fi

@@ -168,8 +168,10 @@ fn demo(theme: &str, w: u16, h: u16) -> App {
             mem_total: 32 << 30,
             swap_used: 900_000_000,
             swap_total: 4_000_000_000,
-            rx_rate: 1_400_000.0 * (1.0 + (t * 1.3).sin() as f64),
-            tx_rate: 180_000.0 * (1.0 + (t * 0.7).cos() as f64),
+            network_rates: Some((
+                1_400_000.0 * (1.0 + (t * 1.3).sin() as f64),
+                180_000.0 * (1.0 + (t * 0.7).cos() as f64),
+            )),
             disks: vec![
                 DiskInfo { mount: "C:\\".into(), total: 1024 << 30, used: 402 << 30 },
                 DiskInfo { mount: "D:\\".into(), total: 2048 << 30, used: 1320 << 30 },

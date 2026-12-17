@@ -3,6 +3,7 @@
 //! prints a token, a key or the content of a credential file (an AI provider is reported as detected or not).
 //! Every probe is bounded in time and never panics; a probe that cannot answer says "unknown".
 
+use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -400,11 +401,16 @@ fn presence_text(presence: Presence) -> &'static str {
 /// `noble doctor [--config <path>]`: prints the report to stdout and returns the exit code. The terminal is never
 /// opened, and `NOBLE_HOME` moves the config and data folders as it does for NOBLE itself.
 pub fn run_cli(args: &[String]) -> i32 {
+    run_cli_os(&args.iter().map(OsString::from).collect::<Vec<_>>())
+}
+
+/// Like `run_cli`, but preserves native paths in `--config`.
+pub fn run_cli_os(args: &[OsString]) -> i32 {
     let mut config_override = None;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "-h" | "--help" => {
+        match arg.to_str() {
+            Some("-h" | "--help") => {
                 println!(
                     "USAGE: noble doctor [--config <path>]\n\n\
                      Prints a report on this machine, the terminal and NOBLE's setup, for bug reports.\n  \
@@ -412,15 +418,15 @@ pub fn run_cli(args: &[String]) -> i32 {
                 );
                 return 0;
             }
-            "--config" => match args.next() {
+            Some("--config") => match args.next() {
                 Some(path) => config_override = Some(PathBuf::from(path)),
                 None => {
                     eprintln!("noble: --config needs a path");
                     return 2;
                 }
             },
-            other => {
-                eprintln!("noble: unknown argument '{other}' (try noble doctor --help)");
+            _ => {
+                eprintln!("noble: unknown argument '{}' (try noble doctor --help)", arg.to_string_lossy());
                 return 2;
             }
         }

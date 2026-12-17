@@ -248,6 +248,7 @@ pub struct CommandBuilder {
     args: Vec<OsString>,
     envs: BTreeMap<OsString, EnvEntry>,
     cwd: Option<OsString>,
+    exact_cwd: bool,
     #[cfg(unix)]
     pub(crate) umask: Option<libc::mode_t>,
     controlling_tty: bool,
@@ -261,6 +262,7 @@ impl CommandBuilder {
             args: vec![program.as_ref().to_owned()],
             envs: get_base_env(),
             cwd: None,
+            exact_cwd: false,
             #[cfg(unix)]
             umask: None,
             controlling_tty: true,
@@ -273,6 +275,7 @@ impl CommandBuilder {
             args,
             envs: get_base_env(),
             cwd: None,
+            exact_cwd: false,
             #[cfg(unix)]
             umask: None,
             controlling_tty: true,
@@ -300,6 +303,7 @@ impl CommandBuilder {
             args: vec![],
             envs: get_base_env(),
             cwd: None,
+            exact_cwd: false,
             #[cfg(unix)]
             umask: None,
             controlling_tty: true,
@@ -394,10 +398,23 @@ impl CommandBuilder {
         D: AsRef<OsStr>,
     {
         self.cwd = Some(dir.as_ref().to_owned());
+        self.exact_cwd = false;
+    }
+
+    /// Require this directory at process creation, rather than retrying in home if it disappears.
+    pub(crate) fn cwd_exact(&mut self, dir: impl AsRef<OsStr>) {
+        self.cwd(dir);
+        self.exact_cwd = true;
     }
 
     pub fn clear_cwd(&mut self) {
         self.cwd.take();
+        self.exact_cwd = false;
+    }
+
+    fn usable_cwd(&self) -> Option<&OsStr> {
+        // With an exact cwd, let Command and CreateProcess report a missing or inaccessible directory.
+        self.cwd.as_deref().filter(|dir| self.exact_cwd || std::path::Path::new(dir).is_dir())
     }
 
     pub fn get_cwd(&self) -> Option<&OsString> {
@@ -513,7 +530,7 @@ impl CommandBuilder {
         use std::os::unix::process::CommandExt;
 
         let home = self.get_home_dir()?;
-        let dir: &OsStr = self.cwd.as_deref().filter(|dir| std::path::Path::new(dir).is_dir()).unwrap_or(home.as_ref());
+        let dir: &OsStr = self.usable_cwd().unwrap_or(home.as_ref());
         let shell = self.get_shell();
 
         let mut cmd = if self.is_default_prog() {
@@ -611,7 +628,7 @@ impl CommandBuilder {
 
     pub(crate) fn current_directory(&self) -> Option<Vec<u16>> {
         let home: Option<&OsStr> = self.get_env("USERPROFILE").filter(|path| Path::new(path).is_dir());
-        let cwd: Option<&OsStr> = self.cwd.as_deref().filter(|path| Path::new(path).is_dir());
+        let cwd = self.usable_cwd();
         let dir: Option<&OsStr> = cwd.or(home);
 
         dir.map(|dir| {

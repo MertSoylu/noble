@@ -10,6 +10,10 @@ fn reset_text(name: &str, label: &str) -> String {
 }
 
 impl App {
+    pub(super) fn tracks_quota(&self, id: &str) -> bool {
+        self.cfg.ai.enabled && self.cfg.ai.providers.iter().any(|p| p.eq_ignore_ascii_case(id))
+    }
+
     /// The full window of the quota that the launcher `command`'s agent runs on, with its provider's state.
     fn full_quota(&self, command: &str, now: i64) -> Option<(&ProviderState, &crate::ai::Window)> {
         let kind = crate::ai::agent_kind(Some(command), "")?;
@@ -98,7 +102,11 @@ impl App {
             return;
         }
         let mut notes = Vec::new();
-        self.quota_armed.retain(|(_, label), (name, t)| {
+        let providers = &self.cfg.ai.providers;
+        self.quota_armed.retain(|(id, label), (name, t)| {
+            if !providers.iter().any(|p| p.eq_ignore_ascii_case(id)) {
+                return false;
+            }
             let due = *t <= now;
             if due {
                 notes.push(reset_text(name, label));
@@ -332,5 +340,24 @@ mod tests {
         let got = texts(&app);
         assert!(got.iter().any(|s| s.ends_with("5h quota reset")), "{got:?}");
         assert!(got.iter().any(|s| s.contains("5h usage at 95%")), "{got:?}");
+    }
+    #[test]
+    fn a_late_fetch_cannot_restore_a_disabled_provider() {
+        let mut app = App::headless(Config::default(), (100, 30));
+        let t = now() + 600;
+        app.handle(AppEvent::Ai(Box::new(state("codex", "Codex", vec![win("WEEK", 92, Some(t))]))));
+        let key = UsageHistory::key("codex", "WEEK");
+        let history = app.usage_history.series[&key].clone();
+        let mut cfg = app.cfg.clone();
+        cfg.ai.providers.retain(|p| p != "codex");
+        app.apply_config(cfg);
+        app.toasts.clear();
+
+        app.handle(AppEvent::Ai(Box::new(state("codex", "Codex", vec![win("WEEK", 100, Some(t))]))));
+        assert!(app.quota_providers().all(|p| p.id != "codex"));
+        assert!(!app.launcher_quota_full("codex"));
+        assert_eq!(app.usage_history.series[&key], history);
+        app.check_quota_resets(t);
+        assert!(app.toasts.is_empty());
     }
 }

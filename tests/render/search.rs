@@ -30,10 +30,9 @@ fn terminal_search_finds_scrollback() {
     wait_for(&mut app, id, "NEEDLE_DONE");
     app.run(Action::Search);
     assert!(app.search.is_some());
-    for c in "ROW 1".chars() {
-        app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
-    }
+    app.handle(AppEvent::Input(crossterm::event::Event::Paste("ROW 1\nignored".into())));
     let s = app.search.as_ref().unwrap();
+    assert_eq!(s.query, "ROW 1");
     // "row 1", "row 10".."row 19" = 11 matches (the command line echo may be excluded).
     assert!(s.matches.len() >= 11, "{}", s.matches.len());
     assert!(app.panes[&id].scroll_offset() > 0, "should scroll to the newest match above the screen");

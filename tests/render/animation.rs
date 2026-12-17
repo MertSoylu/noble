@@ -204,3 +204,19 @@ fn hover_highlights_clickable_items() {
     assert_ne!(base, hovered, "row should highlight under the mouse");
     assert_eq!(hovered, app.theme.hover());
 }
+
+#[test]
+fn zoom_animation_blocks_clicks_to_covered_panes() {
+    let mut app = animated_app();
+    assert!(app.new_tab(std::env::temp_dir(), None, Some("zoom".into())));
+    app.run(Action::SplitRight);
+    let [covered, focused]: [_; 2] = app.tabs[0].panes().try_into().unwrap();
+    assert_eq!(app.tabs[0].focus, focused);
+    app.run(Action::Zoom);
+    let zoom = app.zoom_anim.as_mut().expect("zoom animation");
+    zoom.started = std::time::Instant::now() - noble::app::ZOOM_DURATION / 2;
+    render(&mut app, 110, 30);
+    click(&mut app, 30, 5);
+    assert_eq!(app.tabs[0].focus, focused, "a covered pane must not get focus");
+    assert!(app.panes[&covered].selection.is_none(), "a covered pane must not receive the click");
+}

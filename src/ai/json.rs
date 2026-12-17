@@ -23,7 +23,7 @@ pub fn clamp_pct(x: f64) -> u8 {
     if !x.is_finite() {
         return 0;
     }
-    x.round().clamp(0.0, 100.0) as u8
+    if x >= 100.0 { 100 } else { x.round().clamp(0.0, 99.0) as u8 }
 }
 
 /// Converts a reset time to unix seconds: ISO text, seconds or milliseconds.
@@ -197,6 +197,12 @@ mod tests {
         }
         assert_eq!(reset_at(&json!({ "a": 0, "b": "1779459394" }), &keys), Some(1_779_459_394));
         assert_eq!(reset_at(&json!({ "a": "1779459394000" }), &keys), Some(1_779_459_394), "milliseconds");
+    }
+
+    #[test]
+    fn a_fraction_below_full_does_not_round_up_to_full() {
+        assert_eq!(clamp_pct(99.6), 99);
+        assert_eq!(clamp_pct(100.0), 100);
     }
 
     #[test]

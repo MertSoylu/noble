@@ -1217,7 +1217,7 @@ fn ai_panel(
             let room = (x + w).saturating_sub(cx + util::width(label) as u16 + 4);
             hud::put(buf, cx, y, &format!(" · {}", util::truncate(&sess.place, room as usize)), th.dim(), room + 3);
             hud::put_right(buf, x + w, y, label, Style::default().fg(color));
-            hits.push((Rect::new(inner.x, y, inner.width, 1), Hit::Tab(sess.tab)));
+            hits.push((Rect::new(inner.x, y, inner.width, 1), Hit::Tab(app.tabs[sess.tab].id)));
             y += 1;
         }
         if sessions.len() > MAX_SESSION_ROWS && y < bottom {
@@ -1422,19 +1422,23 @@ fn system_panel(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, H
     }
     y += 1;
     if y < bottom {
-        hud::put_spans(
-            buf,
-            x,
-            y,
-            &[
-                ("NET  ", th.dim().add_modifier(Modifier::BOLD)),
-                ("↓ ", Style::default().fg(th.accent2)),
-                (&util::fmt_rate(last.rx_rate), th.text()),
-                ("   ↑ ", Style::default().fg(th.accent)),
-                (&util::fmt_rate(last.tx_rate), th.text()),
-            ],
-            w,
-        );
+        if let Some((rx, tx)) = last.network_rates {
+            hud::put_spans(
+                buf,
+                x,
+                y,
+                &[
+                    ("NET  ", th.dim().add_modifier(Modifier::BOLD)),
+                    ("↓ ", Style::default().fg(th.accent2)),
+                    (&util::fmt_rate(rx), th.text()),
+                    ("   ↑ ", Style::default().fg(th.accent)),
+                    (&util::fmt_rate(tx), th.text()),
+                ],
+                w,
+            );
+        } else {
+            hud::put(buf, x, y, "NET  unavailable", th.dim(), w);
+        }
         y += 1;
     }
     if y < bottom {

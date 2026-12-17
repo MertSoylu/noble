@@ -1,6 +1,7 @@
 //! Small, pure helpers: formatting, fuzzy matching, PATH lookup.
 
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -251,7 +252,8 @@ pub fn tilde(path: &Path) -> String {
 /// A comparable key for a path: `/` separators, no trailing separator. Windows and macOS (APFS)
 /// ignore case, so the key is lowercased there; Linux file systems are case-sensitive.
 pub fn path_key(path: &Path) -> String {
-    let s = path.to_string_lossy().replace('\\', "/");
+    let input = path.to_string_lossy();
+    let s = if cfg!(windows) { input.replace('\\', "/") } else { input.into_owned() };
     let s = s.trim_end_matches('/');
     // Keep the root itself ("/" or "C:/") recognizable.
     let s = if s.is_empty() && !path.as_os_str().is_empty() { "/" } else { s };
@@ -330,17 +332,29 @@ pub fn process_start(pid: u32) -> Option<u64> {
 /// home directory (a shell that did not expand it, e.g. cmd.exe), a relative path is taken from `cwd`.
 /// Errors with a message for anything that is not an existing directory.
 pub fn resolve_start_dir(arg: &str, cwd: &Path, home: Option<&Path>) -> Result<PathBuf, String> {
-    let separators = ['/', '\\'];
-    let rest = arg.strip_prefix('~').filter(|r| r.is_empty() || r.starts_with(separators));
-    let path = match (rest, home) {
-        (Some(rest), Some(home)) => home.join(rest.trim_start_matches(separators)),
-        _ => PathBuf::from(arg),
+    resolve_start_dir_os(OsStr::new(arg), cwd, home)
+}
+
+/// Like `resolve_start_dir`, but does not require directory names to be valid Unicode.
+pub fn resolve_start_dir_os(arg: &OsStr, cwd: &Path, home: Option<&Path>) -> Result<PathBuf, String> {
+    let path = if let Some(home) = home
+        && let Some(rest) = arg.as_encoded_bytes().strip_prefix(b"~")
+        && rest.first().is_none_or(|&byte| matches!(byte, b'/' | b'\\'))
+    {
+        // Inspect only ASCII separators; the rest stays in its native encoding.
+        let skip = rest.iter().take_while(|&&byte| matches!(byte, b'/' | b'\\')).count();
+        // SAFETY: the bytes come from this OsStr and the skipped prefix consists solely of
+        // ASCII characters, so the split is at a boundary in the native encoding.
+        let tail = unsafe { OsStr::from_encoded_bytes_unchecked(&rest[skip..]) };
+        home.join(tail)
+    } else {
+        PathBuf::from(arg)
     };
     // `absolute` rather than `canonicalize`, which gives `\\?\` paths on Windows; the current
     // directory is passed in (not read) so this stays testable.
     let path = if path.is_absolute() { path } else { cwd.join(path) };
     let path = std::path::absolute(&path).unwrap_or(path);
-    if path.is_dir() { Ok(path) } else { Err(format!("'{arg}' is not a directory")) }
+    if path.is_dir() { Ok(path) } else { Err(format!("'{}' is not a directory", arg.to_string_lossy())) }
 }
 
 /// Which of `dirs` pass `probe` within `timeout`; a probe that does not answer in time counts as unusable

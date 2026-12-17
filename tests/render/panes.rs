@@ -630,7 +630,7 @@ fn double_click_title_zooms_and_middle_click_closes_tab() {
     app.new_tab(std::env::temp_dir(), None, Some("second".into()));
     render(&mut app, 110, 30);
     assert_eq!(app.tabs.len(), 2);
-    let tab = find_hit(&app, |h| *h == Hit::Tab(0)).unwrap();
+    let tab = find_hit(&app, |h| *h == Hit::Tab(app.tabs[0].id)).unwrap();
     mouse(&mut app, MouseEventKind::Down(MouseButton::Middle), tab.x + 2, tab.y);
     mouse(&mut app, MouseEventKind::Up(MouseButton::Middle), tab.x + 2, tab.y);
     // The tab has split panes: the middle click asks first.
@@ -1026,7 +1026,7 @@ fn panes_rearrange_by_dragging_the_title() {
     let lone = app.tabs[1].focus;
     app.go_tab(1);
     render(&mut app, w, h);
-    let tab = find_hit(&app, |h| *h == Hit::Tab(1)).unwrap();
+    let tab = find_hit(&app, |h| *h == Hit::Tab(app.tabs[1].id)).unwrap();
     let from = title(&app, top);
     drag(&mut app, from, (tab.x + 1, tab.y));
     let text = render(&mut app, w, h);
@@ -1174,7 +1174,7 @@ fn third_and_fourth_quick_clicks_are_not_double_clicks() {
     let mut app = demo_app(110, 30);
     app.new_tab(std::env::temp_dir(), None, Some("one".into()));
     render(&mut app, 110, 30);
-    let tab = find_hit(&app, |h| *h == Hit::Tab(0)).unwrap();
+    let tab = find_hit(&app, |h| *h == Hit::Tab(app.tabs[0].id)).unwrap();
     let (x, y) = (tab.x + 2, tab.y);
     click(&mut app, x, y);
     assert!(app.overlay.is_none(), "a single click opened the rename prompt");
