@@ -511,7 +511,7 @@ pub(crate) fn set_power(app: &mut App, plugged: bool) {
 
 /// Nothing asks for fast frames: only the top bar's clock (once a minute) and the like.
 pub(crate) fn idle_redraw(app: &App) -> bool {
-    app.redraw_after().is_none_or(|d| d > Duration::from_millis(150)) || jiff::Zoned::now().second() == 59
+    app.redraw_after().is_none_or(|d| d > Duration::from_millis(150)) || jiff::ZonedDateTime::now().second() == 59
 }
 
 pub(crate) const SPIN: &str = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";

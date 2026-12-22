@@ -139,7 +139,7 @@ keys and the config schema, and `CONTRIBUTING.md` for the contributor guide.
   since. The ConPTY flags, the `CommandBuilder` environment (on Windows the registry reads) and the Unix pty setup are
   upstream's: a change there needs a run on Windows (`cargo test --test e2e`). On Windows `conpty.dll` is searched for
   only in the folder of `noble.exe` and System32 (never the current folder or PATH); without one, kernel32's ConPTY is
-  used. Unix uses nix 0.31's `access` and `tcgetattr` only. To update: take the files of a newer upstream commit and
+  used. Unix uses nix 0.32's `access` and `tcgetattr` only. To update: take the files of a newer upstream commit and
   reapply the listed differences.
 - **Terminal:** `term/layout.rs` pure split tree (knows nothing about PTYs), `term/pane.rs` PTY + `vt100` +
   shell integration (cwd tracking via OSC 7 / OSC 9;9; the pane's writer thread is the only writer to the PTY

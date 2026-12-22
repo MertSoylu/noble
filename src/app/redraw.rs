@@ -42,7 +42,7 @@ impl App {
         if let Some(d) = self.fx.next_frame() {
             want(d);
         }
-        let now = jiff::Zoned::now();
+        let now = jiff::ZonedDateTime::now();
         let into_sec = now.millisecond().clamp(0, 999) as u64;
         let to_second = Duration::from_millis(1000 - into_sec + 5);
         match self.view {
