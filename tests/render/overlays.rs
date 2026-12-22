@@ -816,6 +816,31 @@ fn keyboard_reference_action_rows_read_in_title_case() {
     assert!(prefix.rows.iter().any(|r| r.desc == "Send Prefix to the Shell"), "{:?}", prefix.rows);
 }
 
+/// An error notification stays until it is clicked or the notification list opens. That list has no default key, so the
+/// reference names it, and ⏎ on the row opens it and clears the error; with a key bound only that key's row is there.
+#[test]
+fn keyboard_reference_leads_to_the_notifications() {
+    use noble::app::{Overlay, ToastLevel};
+    let mut app = demo_app(110, 30);
+    app.toast(ToastLevel::Error, "the build broke");
+    app.run(Action::Help);
+    assert_eq!(app.help_actions("notif"), vec![Action::Notifications]);
+    for c in "notif".chars() {
+        app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+    let text = render(&mut app, 110, 30);
+    assert!(text.contains("Show Notifications: read, copy and clear them"), "{text}");
+    app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(app.toasts.is_empty(), "the error is cleared");
+    assert!(matches!(&app.overlay, Some(Overlay::Palette(p)) if p.title == "NOTIFICATIONS"));
+
+    let mut cfg = noble::config::KeysCfg::default();
+    cfg.direct_bindings.insert("alt+n".into(), "notifications".into());
+    app.keymap = noble::keys::Keymap::from_config(&cfg);
+    let rows: Vec<_> = app.help_sections("notif").into_iter().flat_map(|s| s.rows).collect();
+    assert_eq!(rows.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["alt+n"], "one row, with its key");
+}
+
 /// Names in a confirmation are shown exactly as they are: a lower-case workspace and process name keep their
 /// first letter (shell commands and names are case-sensitive).
 #[test]

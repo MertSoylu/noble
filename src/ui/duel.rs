@@ -53,6 +53,33 @@ fn footer(
 
 // ─── The form ────────────────────────────────────────────────────────────────────────────────────
 
+/// Where the two sides start, and, while the project has uncommitted changes, that the worktrees will not have them.
+/// A narrow box shortens the warning and then keeps it alone.
+fn start_line(buf: &mut Buffer, app: &App, f: &DuelForm, (x, y, iw): (u16, u16, u16)) {
+    let th = &app.theme;
+    let from = format!("both start from {}", f.from);
+    let project = app.projects.iter().find(|p| util::same_path(&p.path, &f.project));
+    let dirty = project.and_then(|p| p.git.as_ref()).map_or(0, |g| g.dirty);
+    if dirty == 0 {
+        hud::put(buf, x, y, &util::truncate(&from, iw as usize), th.dim(), iw);
+        return;
+    }
+    let changes = if dirty == 1 { "change" } else { "changes" };
+    let long = format!("{dirty} uncommitted {changes} not included");
+    let short = format!("{dirty} uncommitted not included");
+    let room = (iw as usize).saturating_sub(util::width(&from) + 3);
+    let (from, warning) = if util::width(&long) <= room {
+        (Some(from), long)
+    } else if util::width(&short) <= room {
+        (Some(from), short)
+    } else {
+        (None, short)
+    };
+    let wx = from.map_or(x, |from| hud::put(buf, x, y, &format!("{from} · "), th.dim(), iw));
+    let left = (x + iw).saturating_sub(wx);
+    hud::put(buf, wx, y, &util::truncate(&warning, left as usize), Style::default().fg(th.warn), left);
+}
+
 fn form(buf: &mut Buffer, area: Rect, app: &App, f: &DuelForm, hits: &mut Vec<(Rect, Hit)>) {
     let th = &app.theme;
     let w = 74.min(area.width.saturating_sub(2));
@@ -72,8 +99,7 @@ fn form(buf: &mut Buffer, area: Rect, app: &App, f: &DuelForm, hits: &mut Vec<(R
     let roomy = inner.height >= 8;
     let mut y = inner.y;
     if roomy {
-        let text = format!("both start from {}", f.from);
-        hud::put(buf, x, y, &util::truncate(&text, iw as usize), th.dim(), iw);
+        start_line(buf, app, f, (x, y, iw));
         y += 1;
     }
     for (side, field, chosen) in [(Side::A, DuelField::A, f.a), (Side::B, DuelField::B, f.b)] {
@@ -260,7 +286,8 @@ fn compare(buf: &mut Buffer, area: Rect, app: &App, st: &CompareState, hits: &mu
     }
     // Commands (of the focused side) below the lists, when there is room.
     let show_commands = inner.height >= 19;
-    let commands_h: u16 = if show_commands { 4 } else { 0 };
+    let commands = if show_commands { st.commands() } else { Vec::new() };
+    let commands_h: u16 = if show_commands { 1 + commands.len() as u16 } else { 0 };
     let list_bottom = foot_y.saturating_sub(commands_h);
     let two = inner.width >= 62;
     let col_w = if two { (iw.saturating_sub(3)) / 2 } else { iw };
@@ -279,7 +306,7 @@ fn compare(buf: &mut Buffer, area: Rect, app: &App, st: &CompareState, hits: &mu
         let label = format!(" {} · inspect or merge (NOBLE never runs these) ", st.side.letter().to_uppercase());
         hud::hline(buf, inner.x + 1, cy, iw, "─", th.line());
         hud::put(buf, x + 2, cy, &util::truncate(&label, iw.saturating_sub(4) as usize), th.dim(), iw);
-        for (i, cmd) in crate::duel::side_commands(&st.rec, st.side).iter().enumerate() {
+        for (i, cmd) in commands.iter().enumerate() {
             let line = util::truncate(cmd, iw as usize);
             hud::put(buf, x, cy + 1 + i as u16, &line, th.accent2(), iw);
         }

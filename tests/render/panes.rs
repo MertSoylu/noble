@@ -190,7 +190,7 @@ fn passthrough_sends_shortcuts_to_the_app() {
     app.on_key(key('p', KeyModifiers::ALT));
     assert!(app.overlay.is_none());
     let text = render(&mut app, 110, 30);
-    assert!(text.contains("ctrl+a : commands") && !text.contains("alt+p commands"), "{text}");
+    assert!(text.contains("ctrl+a space commands") && !text.contains("alt+p commands"), "{text}");
     app.on_key(key('m', KeyModifiers::ALT));
     assert_eq!(app.view, View::System);
     app.on_key(key('p', KeyModifiers::ALT));
@@ -722,6 +722,78 @@ fn double_and_triple_click_select_word_and_line() {
     assert_eq!(m.items[0].label, "Copy");
 }
 
+/// A selection stays on its text while output arrives and the view scrolls, and copies lines that are out of view. A
+/// resize, another screen or an erased history ends it.
+#[test]
+fn a_selection_follows_its_text() {
+    use crossterm::event::{MouseButton, MouseEventKind};
+    let mut app = demo_app(110, 30);
+    app.new_tab(std::env::temp_dir(), None, Some("sel".into()));
+    let id = app.focused_pane().unwrap();
+    wait_idle(&mut app, id);
+    let lines = |from: usize, to: usize| (from..=to).map(|i| format!("line {i:02}\r\n")).collect::<String>();
+    let print = |app: &mut App, text: String| app.panes[&id].parser().process(text.as_bytes());
+    print(&mut app, format!("\x1b[2J\x1b[3J\x1b[H{}", lines(1, 60)));
+    let text = |app: &App| app.panes[&id].selected_text();
+    // Where a line is drawn, and the color behind it.
+    let at = |app: &mut App, what: &str| {
+        let buf = render_cells(app, 110, 30);
+        let (x, y) = find_text(&buf, what, 0).unwrap_or_else(|| panic!("{what} is not on screen"));
+        (x, y, buf[(x, y)].bg)
+    };
+    let select = |app: &mut App, from: (u16, u16), to: (u16, u16)| {
+        // A click elsewhere first: a press on the cell of the last one would be a double click.
+        click(app, from.0 + 30, from.1);
+        mouse(app, MouseEventKind::Down(MouseButton::Left), from.0, from.1);
+        mouse(app, MouseEventKind::Drag(MouseButton::Left), to.0, to.1);
+        mouse(app, MouseEventKind::Up(MouseButton::Left), to.0, to.1);
+    };
+
+    let (x, y, plain) = at(&mut app, "line 45");
+    select(&mut app, (x, y), (x + 6, y));
+    assert_eq!(text(&app).as_deref(), Some("line 45"));
+    let marked = at(&mut app, "line 45").2;
+    assert_ne!(marked, plain);
+    // Scrolled back, the highlight moves with the line.
+    app.panes[&id].scroll(5);
+    assert_eq!(text(&app).as_deref(), Some("line 45"));
+    assert_eq!(at(&mut app, "line 45"), (x, y + 5, marked));
+    print(&mut app, lines(61, 65));
+    assert_eq!(text(&app).as_deref(), Some("line 45"));
+    app.panes[&id].scroll_reset();
+    assert_eq!(at(&mut app, "line 45"), (x, y - 5, marked));
+
+    // Three lines that leave the view are still copied whole.
+    let (x, y, _) = at(&mut app, "line 50");
+    select(&mut app, (x, y), (x + 6, y + 2));
+    let three = Some("line 50\nline 51\nline 52");
+    assert_eq!(text(&app).as_deref(), three);
+    print(&mut app, lines(66, 120));
+    assert_eq!(text(&app).as_deref(), three);
+    // Another screen: nothing is selected there, and it does not come back afterwards.
+    print(&mut app, "\x1b[?1049h".into());
+    assert_eq!(text(&app), None);
+    app.panes[&id].dirty.store(true, std::sync::atomic::Ordering::Release);
+    app.handle(AppEvent::PtyOutput);
+    print(&mut app, "\x1b[?1049l".into());
+    assert_eq!(app.panes[&id].selection, None);
+    // Lines erased from the history are gone.
+    app.panes[&id].scroll(60);
+    let (x, y, _) = at(&mut app, "line 50");
+    select(&mut app, (x, y), (x + 6, y));
+    assert_eq!(text(&app).as_deref(), Some("line 50"));
+    print(&mut app, "\x1b[3J".into());
+    assert_eq!(text(&app), None);
+
+    // A new width rewraps the lines: the selection is cleared.
+    let (x, y, _) = at(&mut app, "line 119");
+    select(&mut app, (x, y), (x + 7, y));
+    assert_eq!(text(&app).as_deref(), Some("line 119"));
+    render(&mut app, 100, 30);
+    assert_eq!(app.panes[&id].selection, None);
+    app.run(Action::CloseTab);
+}
+
 /// Launchers next to a pane: the pane menu and the palette offer "in split" (the focused pane's directory);
 /// in a terminal the palette's launch entries target the focused pane ("here"), on Home the selected project.
 #[test]
@@ -748,8 +820,8 @@ fn launcher_in_split_and_palette_targets() {
     assert!(titles.contains(&"Launch probe here") && titles.contains(&"Launch probe in split"), "{titles:?}");
     assert!(!titles.iter().any(|t| t.starts_with("Launch probe in ") && *t != "Launch probe in split"), "{titles:?}");
     let here = items.iter().find(|i| i.title == "Launch probe here").unwrap();
-    assert_eq!(here.cmd, PaletteCmd::Launch { launcher: 0, path: app.focused_cwd().unwrap() });
-    assert!(items.iter().any(|i| i.cmd == PaletteCmd::LaunchSplit(0)));
+    assert_eq!(here.cmd, PaletteCmd::Launch { command: probe.into(), path: app.focused_cwd().unwrap() });
+    assert!(items.iter().any(|i| i.cmd == PaletteCmd::LaunchSplit(probe.into())));
 
     // The pane menu offers it too, in one sub-list row that opens the launchers at the same place.
     app.open_pane_menu(pane, 10, 5);

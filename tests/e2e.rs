@@ -426,6 +426,10 @@ fn folder_argument_is_validated() {
     let out = run(&[missing.to_str().unwrap()]);
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("is not a directory"));
+    // A mistyped subcommand reads as a folder name, so the error points at the help.
+    let out = run(&["updat"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && err.contains("is not a directory (try --help)"), "{err}");
 
     let file = std::env::temp_dir().join(format!("noble-arg-file-{}", std::process::id()));
     std::fs::write(&file, "x").unwrap();

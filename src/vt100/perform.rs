@@ -23,16 +23,17 @@ impl<CB: crate::vt100::Callbacks> vte::Perform for crate::vt100::screen::Wrapped
             11 => self.vt(),
             12 => self.ff(),
             13 => self.cr(),
-            // we don't implement shift in/out alternate character sets, but
-            // it shouldn't count as an "error"
-            14 | 15 => {}
+            14 => self.shift_charset(true),
+            15 => self.shift_charset(false),
             _ => self.callbacks.unhandled_control(&mut self.screen, b),
         }
     }
 
     fn esc_dispatch(&mut self, intermediates: &[u8], _ignore: bool, b: u8) {
         self.screen.break_text_run();
-        if let Some(i) = intermediates.first() {
+        if let [slot @ (b'(' | b')')] = intermediates {
+            self.designate_charset(usize::from(*slot == b')'), b);
+        } else if let Some(i) = intermediates.first() {
             self.callbacks.unhandled_escape(&mut self.screen, Some(*i), intermediates.get(1).copied(), b);
         } else {
             match b {
@@ -40,6 +41,11 @@ impl<CB: crate::vt100::Callbacks> vte::Perform for crate::vt100::screen::Wrapped
                 b'8' => self.decrc(),
                 b'=' => self.deckpam(),
                 b'>' => self.deckpnm(),
+                b'D' => self.lf(),
+                b'E' => {
+                    self.cr();
+                    self.lf();
+                }
                 b'M' => self.ri(),
                 b'c' => self.ris(),
                 b'g' => self.callbacks.visual_bell(&mut self.screen),
@@ -82,9 +88,15 @@ impl<CB: crate::vt100::Callbacks> vte::Perform for crate::vt100::screen::Wrapped
                 'S' => self.su(canonicalize_params_1(params, 1)),
                 'T' => self.sd(canonicalize_params_1(params, 1)),
                 'X' => self.ech(canonicalize_params_1(params, 1)),
+                'Z' => self.cbt(canonicalize_params_1(params, 1)),
                 '`' => self.hpa(canonicalize_params_1(params, 1)),
                 'b' => self.rep(canonicalize_params_1(params, 1)),
                 'd' => self.vpa(canonicalize_params_1(params, 1)),
+                'h' => self.sm(params, unhandled),
+                'l' => self.rm(params, unhandled),
+                // SCOSC / SCORC: the same saved cursor as DECSC / DECRC. With parameters they mean something else.
+                's' if canonicalize_params_1(params, 0) == 0 => self.decsc(),
+                'u' if canonicalize_params_1(params, 0) == 0 => self.decrc(),
                 'm' => self.sgr(params, unhandled),
                 'r' => self.decstbm(canonicalize_params_decstbm(params, self.screen.grid().size())),
                 't' => {
@@ -153,15 +165,17 @@ impl<CB: crate::vt100::Callbacks> vte::Perform for crate::vt100::screen::Wrapped
     fn osc_dispatch(&mut self, params: &[&[u8]], _bel_terminated: bool) {
         self.screen.break_text_run();
         match params {
-            [b"0", s] => {
-                self.callbacks.set_window_icon_name(&mut self.screen, s);
-                self.callbacks.set_window_title(&mut self.screen, s);
+            // NOBLE: a title may hold `;`, which arrives split into parameters.
+            [b"0", s @ ..] if !s.is_empty() => {
+                let s = s.join(&b';');
+                self.callbacks.set_window_icon_name(&mut self.screen, &s);
+                self.callbacks.set_window_title(&mut self.screen, &s);
             }
-            [b"1", s] => {
-                self.callbacks.set_window_icon_name(&mut self.screen, s);
+            [b"1", s @ ..] if !s.is_empty() => {
+                self.callbacks.set_window_icon_name(&mut self.screen, &s.join(&b';'));
             }
-            [b"2", s] => {
-                self.callbacks.set_window_title(&mut self.screen, s);
+            [b"2", s @ ..] if !s.is_empty() => {
+                self.callbacks.set_window_title(&mut self.screen, &s.join(&b';'));
             }
             [b"52", ty, data] => match (ty.iter().all(|c| CLIPBOARD_SELECTOR.contains(c)), *data) {
                 (true, b"?") => {

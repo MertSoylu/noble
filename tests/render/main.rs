@@ -33,4 +33,5 @@ mod shells;
 mod system;
 mod tabs;
 mod themes;
+mod usability;
 mod welcome;

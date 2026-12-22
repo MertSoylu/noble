@@ -507,13 +507,8 @@ impl App {
             self.tabs[v].activity = false;
         }
         if user {
-            let again = if self.cfg.terminal.resume_agents {
-                "launch commands run again, agent conversations resume"
-            } else {
-                "launch commands run again"
-            };
             let text = match self.keymap.hint(Action::ReopenTab) {
-                Some(key) => format!("tab closed · {key} reopens it ({again})"),
+                Some(key) => format!("tab closed · {key} reopens it"),
                 None => "tab closed".into(),
             };
             self.toast(ToastLevel::Info, text);
@@ -1013,7 +1008,7 @@ impl App {
 
     pub fn refresh_ai(&mut self) {
         if !self.cfg.ai.enabled {
-            self.toast(ToastLevel::Info, "AI link disabled in config");
+            self.toast(ToastLevel::Info, "AI usage is off · Settings → Show AI usage");
             return;
         }
         if let Some(s) = &self.services {
@@ -1060,21 +1055,41 @@ impl App {
             self.quit = true;
             return;
         }
-        let saved = if self.cfg.terminal.restore_session { " — session will be restored" } else { "" };
+        // In tab order, so the programs named first are those of the first tabs.
+        let busy: Vec<String> = self
+            .tabs
+            .iter()
+            .flat_map(|t| t.panes())
+            .filter_map(|id| self.panes.get(&id).and_then(Pane::busy))
+            .collect();
+        let mut body = if busy.is_empty() {
+            format!("{n} open terminal{}.", if n == 1 { "" } else { "s" })
+        } else {
+            let mut names = busy.iter().take(2).cloned().collect::<Vec<_>>().join(", ");
+            if busy.len() > 2 {
+                names.push_str(&format!(" (+{})", busy.len() - 2));
+            }
+            let they_end = if busy.len() == 1 { "It ends" } else { "They end" };
+            format!("Still running: {names}. {they_end} when NOBLE quits.")
+        };
+        // Tabs, folders and launchers come back; what runs in them does not.
+        if self.cfg.terminal.restore_session {
+            body.push_str(" Tabs reopen next time.");
+        }
         self.overlay = Some(Overlay::Confirm(Confirm {
             title: "QUIT NOBLE".into(),
-            body: format!("{n} shell{} running{saved}", if n == 1 { "" } else { "s" }),
+            body,
             yes: "quit",
             action: ConfirmAction::Quit,
         }));
     }
 
-    /// Removes a project from the list after a confirmation (A on Home adds it back).
+    /// Removes a project from the list after a confirmation (a on Home adds it back).
     pub fn request_remove_project(&mut self, path: std::path::PathBuf) {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         self.overlay = Some(Overlay::Confirm(Confirm {
             title: "REMOVE PROJECT".into(),
-            body: format!("“{name}” leaves the list. A on Home adds it back."),
+            body: format!("“{name}” leaves the list. a on Home adds it back."),
             yes: "remove",
             action: ConfirmAction::RemoveProject(path),
         }));

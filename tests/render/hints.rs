@@ -148,7 +148,7 @@ fn shell_key_notice_shows_once_per_key() {
     assert!(app.ui_state.data.shell_keys_told.contains(&"alt+t".to_string()));
     // Another shell key gets its own notice.
     app.on_key(alt('p'));
-    assert!(app.toasts.iter().any(|t| t.text.contains("alt+p went to the shell · NOBLE: ctrl+a")));
+    assert!(app.toasts.iter().any(|t| t.text == "alt+p went to the shell · NOBLE: ctrl+a space for commands"));
     // An action without a prefix binding points at the setting.
     app.keymap.prefix_map.retain(|_, a| *a != Action::Settings);
     app.on_key(alt('s'));

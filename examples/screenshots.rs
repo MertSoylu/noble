@@ -257,7 +257,9 @@ fn demo(theme: &str, w: u16, h: u16) -> App {
     app.prs.insert(
         noble_path.clone(),
         PrEntry {
+            asked: "main".into(),
             branch: Some("main".into()),
+            confirmed: false,
             info: Some(PrInfo {
                 number: 42,
                 title: "Show pull requests and ports on the project card".into(),

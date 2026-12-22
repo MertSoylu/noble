@@ -8,7 +8,7 @@ use super::hud;
 use crate::app::{AgentBadge, AgentState, App, Hit, LinkHover, PaneDrop, SearchState};
 use crate::keys::Action;
 use crate::term::layout::{Dir, PaneId, frame_rect};
-use crate::term::pane::{Pane, Progress, ProgressState};
+use crate::term::pane::{Pane, Progress, ProgressState, view_line};
 use crate::theme::{TermPalette, Theme};
 use crate::ui::hud::Outline;
 use crate::util;
@@ -711,7 +711,8 @@ fn pane_content(
     let parser = pane.parser();
     let screen = parser.screen();
     let (rows, cols) = crate::term::screen_size(screen);
-    let selection = pane.selection;
+    let selection = pane.selection.filter(|s| !s.is_empty() && s.holds(screen));
+    let first_line = view_line(screen, 0);
     let default_bg = pal.bg;
     // Matches in the visible rows: (screen row, start, end, selected).
     let found: Vec<(u16, u16, u16, bool)> = match marks.search {
@@ -775,7 +776,7 @@ fn pane_content(
             if cell.blink() {
                 m |= Modifier::SLOW_BLINK;
             }
-            if selection.is_some_and(|s| !s.is_empty() && s.contains(r, c)) {
+            if selection.is_some_and(|s| s.contains(first_line + usize::from(r), c)) {
                 bg = pal.sel_bg;
                 fg = pal.fg;
             }

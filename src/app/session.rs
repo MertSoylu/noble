@@ -33,10 +33,8 @@ impl App {
         self.unrestored = failed;
         if !self.unrestored.is_empty() {
             let n = self.unrestored.len();
-            self.toast(
-                ToastLevel::Warn,
-                format!("{n} saved tabs could not be started; they are kept for the next start"),
-            );
+            let tabs = if n == 1 { "tab" } else { "tabs" };
+            self.toast(ToastLevel::Warn, format!("{n} saved {tabs} did not start; kept for the next start"));
         }
         self.view = View::Bridge;
         // Save the restored tabs now. An incomplete layout keeps its missing panes or their directories for a retry.

@@ -1,7 +1,11 @@
 //! Git status requests: the repository of a project is asked again when a command in it finished or
-//! when Home shows its projects; requests closer together than the caller's gap are dropped.
+//! when Home shows its projects; requests closer together than the caller's gap are dropped, except a refresh after
+//! a command (`refresh_git`), which is sent once its gap is over.
 
 use super::*;
+
+/// The shortest time between two git status refreshes of one repository after its commands.
+const REFRESH_GAP: Duration = Duration::from_secs(2);
 
 /// The project whose git status is asked for when a pane's folder changes. None for a network folder
 /// (`\\server\share`, `//server/share`): git run there connects to that server, and a pane that was opened in a
@@ -14,11 +18,40 @@ pub(super) fn git_project_path(projects: &[crate::projects::Project], cwd: &std:
 }
 
 impl App {
-    /// Re-requests the git status of the project containing `cwd` (unless too frequent).
+    /// Re-requests the git status of the project containing `cwd` (`refresh_git`).
     pub fn refresh_git_at(&mut self, cwd: &std::path::Path) {
         if let Some(path) = git_project_path(&self.projects, cwd) {
-            self.request_git(path, Duration::from_secs(2));
+            self.refresh_git(path);
         }
+    }
+
+    /// Requests the git status of `path`, at most every `REFRESH_GAP`: a request inside the gap is sent when it is
+    /// over (`send_due_git`), so the state the last command left is never lost. Requests inside one gap become one.
+    pub(super) fn refresh_git(&mut self, path: PathBuf) {
+        match self.git_requested.get(&path) {
+            Some(t) if t.elapsed() < REFRESH_GAP => {
+                let due = *t + REFRESH_GAP;
+                self.git_due.insert(path, due);
+            }
+            _ => self.request_git(path, Duration::ZERO),
+        }
+    }
+
+    /// Sends the refreshes whose gap is over (`App::tick`).
+    pub(super) fn send_due_git(&mut self) {
+        let now = Instant::now();
+        let due: Vec<PathBuf> =
+            self.git_due.iter().filter(|(_, at)| **at <= now).map(|(path, _)| path.clone()).collect();
+        for path in due {
+            self.git_due.remove(&path);
+            self.request_git(path, Duration::ZERO);
+        }
+    }
+
+    /// When the next refresh held back by its gap is due (`redraw_after`).
+    pub(super) fn git_wake(&self) -> Option<Duration> {
+        let next = self.git_due.values().min()?;
+        Some(next.saturating_duration_since(Instant::now()) + Duration::from_millis(1))
     }
 
     pub(super) fn request_git(&mut self, path: PathBuf, min_gap: Duration) {
@@ -27,6 +60,8 @@ impl App {
             return;
         }
         if s.rescan.send(ProjectReq::Refresh(path.clone())).is_ok() {
+            // It reports the current state: a refresh still waiting would ask for the same.
+            self.git_due.remove(&path);
             self.git_requested.insert(path, Instant::now());
         }
     }
@@ -58,6 +93,30 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two commands right after each other refresh twice: the second once the gap is over, not never. One command,
+    /// and any number inside one gap, send no extra request.
+    #[test]
+    fn a_refresh_inside_the_gap_is_sent_after_it() {
+        let mut app = App::headless(Config::default(), (110, 30));
+        let (services, git, _pr, _rest) = Services::stub();
+        app.services = Some(services);
+        let path = std::env::temp_dir().join("noble-git-gap");
+        app.refresh_git(path.clone());
+        app.refresh_git(path.clone());
+        app.refresh_git(path.clone());
+        assert_eq!(git.try_iter().count(), 1);
+        assert!(app.redraw_after().is_some_and(|d| d <= REFRESH_GAP), "the loop wakes for it");
+        app.send_due_git();
+        assert_eq!(git.try_iter().count(), 0, "not before the gap is over");
+        // The gap is over.
+        app.git_due.values_mut().for_each(|at| *at = Instant::now());
+        app.tick();
+        assert_eq!(git.try_iter().count(), 1, "exactly one more");
+        app.tick();
+        assert_eq!(git.try_iter().count(), 0);
+        assert!(app.git_due.is_empty());
+    }
 
     /// A pane in a network folder asks for no git status, even when a project lists that folder; a local folder
     /// inside a project asks for that project.

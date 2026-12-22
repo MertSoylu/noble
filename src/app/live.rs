@@ -24,8 +24,13 @@ const BG_EVERY_ON_BATTERY: Duration = Duration::from_secs(180);
 
 /// The pull request answer for one project folder, for the branch it was asked for.
 pub struct PrEntry {
-    /// The branch the request was made for.
+    /// The project's branch when the request was made.
+    pub asked: String,
+    /// The branch the answer is for: the one `gh` reports, else `asked`.
     pub branch: Option<String>,
+    /// A git status after the answer still reported `asked`, so `gh` answered for it under another name (a fork's
+    /// `main` checked out under another name, a branch that tracks a differently named one).
+    pub confirmed: bool,
     /// `None`: no pull request for that branch (or `gh` could not tell).
     pub info: Option<PrInfo>,
     pub fetched: Instant,
@@ -71,9 +76,10 @@ impl App {
             .filter(|p| p.repo)
             .and_then(|p| p.branch.clone().map(|branch| (p.path.clone(), branch)));
         let Some((path, branch)) = wanted else { return };
+        // By the branch asked for, not the one `gh` named: a name that stays different must not ask again at once.
         let stale = match self.prs.get(&path) {
             None => true,
-            Some(e) => e.branch.as_deref() != Some(branch.as_str()) || e.fetched.elapsed() >= max_age,
+            Some(e) => e.asked != branch || e.fetched.elapsed() >= max_age,
         };
         if stale && services.pr_req.send(path.clone()).is_ok() {
             self.pr_in_flight = Some((path, branch));
@@ -83,7 +89,20 @@ impl App {
     /// The pull request of a project, when the answer is for the project's current branch.
     pub fn project_pr(&self, p: &Project) -> Option<&PrInfo> {
         let entry = self.prs.get(&p.path)?;
-        (entry.branch.is_some() && entry.branch == p.branch).then_some(entry.info.as_ref()).flatten()
+        let current = p.branch.as_deref()?;
+        let shown = entry.branch.as_deref() == Some(current) || (entry.confirmed && entry.asked == current);
+        shown.then_some(entry.info.as_ref()).flatten()
+    }
+
+    /// A git status for a project folder: when it still reports the branch its pull request was asked for, while
+    /// `gh` named another one, that answer is the current branch's.
+    pub(super) fn confirm_pr(&mut self, path: &std::path::Path, branch: Option<&str>) {
+        if let Some(entry) = self.prs.get_mut(path)
+            && branch == Some(entry.asked.as_str())
+            && entry.branch.as_deref() != branch
+        {
+            entry.confirmed = true;
+        }
     }
 
     /// The listening TCP ports of a project (sorted, possibly none).
@@ -118,19 +137,31 @@ impl App {
     /// something different.
     ///
     /// `gh` answers for the branch checked out when it ran, which may not be the branch the request was
-    /// made for (a checkout during the fetch). The answer is stored under the branch it reports; without
-    /// an answer, or without a branch name in it, under the requested one.
+    /// made for (a checkout during the fetch), or name it differently. The answer is stored under the branch it
+    /// reports; without an answer, or without a branch name in it, under the requested one. A differing name asks
+    /// git once, which tells the two apart (`confirm_pr`).
     pub(super) fn set_pr(&mut self, path: PathBuf, info: Option<PrInfo>) -> bool {
         let Some((_, asked)) = self.pr_in_flight.take_if(|(p, _)| *p == path) else { return false };
         let branch = match &info {
             Some(pr) if !pr.branch.is_empty() => pr.branch.clone(),
-            _ => asked,
+            _ => asked.clone(),
         };
+        let renamed = branch != asked;
+        // The next answer for the same pair keeps what git said, so the pull request does not blink off.
+        let confirmed = renamed
+            && self
+                .prs
+                .get(&path)
+                .is_some_and(|old| old.confirmed && old.asked == asked && old.branch.as_ref() == Some(&branch));
+        if renamed {
+            self.refresh_git(path.clone());
+        }
         let changed = match self.prs.get(&path) {
             None => true,
             Some(old) => old.branch.as_deref() != Some(branch.as_str()) || old.info != info,
         };
-        self.prs.insert(path, PrEntry { branch: Some(branch), info, fetched: Instant::now() });
+        let entry = PrEntry { asked, branch: Some(branch), confirmed, info, fetched: Instant::now() };
+        self.prs.insert(path, entry);
         changed && (self.view == View::Bridge || self.overlay.is_some())
     }
 }
@@ -185,6 +216,44 @@ mod tests {
         app.set_pr(path.clone(), None);
         assert_eq!(app.prs[&path].branch.as_deref(), Some("feature-a"));
         assert!(app.project_pr(&project("feature-a")).is_none());
+    }
+
+    /// The local branch has another name than the pull request's head (a fork's `main`): the answer does not count as
+    /// stale at once, so Home does not run `gh` again and again, and a git status that still reports the local branch
+    /// shows the pull request.
+    #[test]
+    fn a_branch_gh_names_differently_is_asked_once_and_shown() {
+        let mut app = App::headless(Config::default(), (110, 30));
+        let (services, git, asked, _rest) = crate::app::Services::stub();
+        app.services = Some(services);
+        app.projects = vec![project("contributor-main")];
+        app.view = View::Bridge;
+        let answer = |app: &mut App| {
+            let mut sent = 0;
+            for _ in 0..20 {
+                app.request_home_live_data();
+                if let Ok(path) = asked.try_recv() {
+                    sent += 1;
+                    app.set_pr(path, Some(pr("main")));
+                }
+            }
+            sent
+        };
+        assert_eq!(answer(&mut app), 1, "one request while the answer is fresh");
+        assert!(app.project_pr(&app.projects[0].clone()).is_none(), "not before git confirms the branch");
+        assert_eq!(git.try_iter().count(), 1, "git is asked which branch is checked out");
+        let status = crate::projects::GitInfo { branch: Some("contributor-main".into()), ..Default::default() };
+        app.handle(crate::event::AppEvent::Git(PathBuf::from("/work/app"), status));
+        assert!(app.project_pr(&app.projects[0].clone()).is_some(), "shown once git confirms");
+        // Old enough: asked again, and the pull request stays on screen meanwhile.
+        let old = Instant::now().checked_sub(PR_MAX_AGE_ON_BATTERY).expect("uptime");
+        app.prs.get_mut(&PathBuf::from("/work/app")).unwrap().fetched = old;
+        assert_eq!(answer(&mut app), 1);
+        assert!(app.project_pr(&app.projects[0].clone()).is_some());
+        // A real branch change asks at once, and the old answer is not the new branch's.
+        app.projects[0].branch = Some("feature".into());
+        assert!(app.project_pr(&app.projects[0].clone()).is_none());
+        assert_eq!(answer(&mut app), 1);
     }
 
     /// An answer without a branch name is taken for the requested branch (never for an empty one).

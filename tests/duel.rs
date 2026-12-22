@@ -165,6 +165,22 @@ fn worktrees_are_created_compared_and_removed() {
     assert_eq!(git(&project, &["worktree", "list", "--porcelain"]).matches("worktree ").count(), 1);
 }
 
+/// A removal that takes too long (a huge tree) is stopped and then forced through, when nothing was uncommitted.
+#[test]
+fn a_removal_that_times_out_is_finished() {
+    if !have_git() {
+        return;
+    }
+    let tmp = TempDir::new("slow");
+    let (project, data) = (tmp.0.join("project"), tmp.0.join("data"));
+    repo(&project);
+    let rec = duel::create(&plan(&project, &data, "slow01")).unwrap();
+    let report = duel::end_within(&rec, false, DeleteBranches::None, std::time::Duration::ZERO);
+    assert!(report.done(), "{report:?}");
+    assert!(!Path::new(&rec.a.worktree).exists() && !Path::new(&rec.b.worktree).exists());
+    assert_eq!(git(&project, &["worktree", "list", "--porcelain"]).matches("worktree ").count(), 1);
+}
+
 #[test]
 fn ending_keeps_both_branches_unless_asked() {
     if !have_git() {

@@ -8,6 +8,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 
 use super::hud;
+use super::terminal::agent_glyph;
 use crate::ai::{ProviderState, Status};
 use crate::app::{AgentState, AgentsByProject, App, Hit, ProjectAct};
 use crate::keys::Action;
@@ -434,10 +435,10 @@ fn projects(buf: &mut Buffer, area: Rect, app: &App, agents: &AgentsByProject, h
             let st = |s: Style| s.bg(bgc);
             let mut cx = x + 1;
             let name_style = if selected { th.accent_bold() } else { th.text() };
-            // Open Claude/Codex session in the project: next to the name, ◆ when it needs attention, ● while running.
+            // Open AI session in the project: next to the name, the marker of the most urgent state.
             let sessions = agents.get(&p.path).map_or(&[][..], Vec::as_slice);
             let marker =
-                sessions.iter().map(|(_, st)| *st).max_by_key(AgentState::urgency).map(|st| state_glyph(st, th));
+                sessions.iter().map(|(_, st)| *st).max_by_key(AgentState::urgency).map(|st| state_mark(st, th));
             let pinned = app.ui_state.is_pinned(&p.path);
             let pin_w = if pinned { 2 } else { 0 };
             let text_w = if marker.is_some() { name_w.saturating_sub(2) } else { name_w }.saturating_sub(pin_w);
@@ -447,9 +448,9 @@ fn projects(buf: &mut Buffer, area: Rect, app: &App, agents: &AgentsByProject, h
             let name = util::truncate(&p.name, text_w as usize);
             let end = x + 1 + name_w;
             cx = hud::put(buf, cx, ry, &name, st(name_style), text_w);
-            if let Some((glyph, color)) = marker {
+            if let Some((glyph, style)) = marker {
                 cx = hud::put(buf, cx, ry, " ", st(th.dim()), 1);
-                cx = hud::put(buf, cx, ry, glyph, st(Style::default().fg(color)), 1);
+                cx = hud::put(buf, cx, ry, glyph, st(style), 1);
             }
             cx = hud::put(
                 buf,
@@ -467,8 +468,9 @@ fn projects(buf: &mut Buffer, area: Rect, app: &App, agents: &AgentsByProject, h
                     cx,
                     ry,
                     &util::pad_right(&branch, branch_w as usize),
-                    // On the tinted selected row the dim colors would lose contrast.
-                    st(Style::default().fg(if selected { th.fg } else { th.accent_dim })),
+                    // Text takes the text colors (`accent_dim` is a border color); on the tinted selected row the
+                    // dim one would lose contrast.
+                    st(Style::default().fg(if selected { th.fg } else { th.dim })),
                     branch_w,
                 );
             }
@@ -615,10 +617,7 @@ fn session_parts(p: &Project, agents: &AgentsByProject, th: &Theme) -> Vec<(Stri
         .get(&p.path)
         .into_iter()
         .flatten()
-        .map(|&(kind, state)| {
-            let (_, color) = state_glyph(state, th);
-            (format!("{kind} {}", state.label()), Style::default().fg(color))
-        })
+        .map(|&(kind, state)| (format!("{kind} {}", state.label()), state_mark(state, th).1))
         .collect()
 }
 
@@ -1031,14 +1030,10 @@ fn signed_in(app: &App) -> Vec<&ProviderState> {
     app.quota_providers().collect()
 }
 
-/// State marker and color: ◆ needs attention, ✗ failed, ○ your turn, ● running.
-fn state_glyph(state: AgentState, th: &crate::theme::Theme) -> (&'static str, ratatui::style::Color) {
-    match state {
-        AgentState::NeedsYou => ("◆", th.warn),
-        AgentState::Error => ("✗", th.crit),
-        AgentState::Idle => ("○", th.ok),
-        AgentState::Working | AgentState::Running => ("●", th.accent2),
-    }
+/// The marker of a state on Home, the one the tabs and pane titles show. No pane is on screen here, so nothing spins
+/// and a working agent is "…".
+fn state_mark(state: AgentState, th: &crate::theme::Theme) -> (&'static str, Style) {
+    agent_glyph(state, "…", th)
 }
 
 /// Maximum rows shown in the session list.
@@ -1126,18 +1121,20 @@ fn expired_hint(p: &ProviderState, w: u16) -> String {
     if util::width(&full) as u16 <= w { full } else { format!("expired · run {}", p.login_hint) }
 }
 
-/// One background Claude session: `● Fix the build`, its state at the right edge in the glyph's color. The section's
+/// One background Claude session: `… Fix the build`, its state at the right edge in the glyph's color. The section's
 /// "BACKGROUND" header says what the rows are. The name is the session's name, or its folder when it has none.
 fn bg_row(buf: &mut Buffer, x: u16, y: u16, w: u16, s: &crate::bg::BgSession, th: &Theme) {
     use crate::bg::BgKind;
-    let (glyph, color) = match s.kind() {
-        BgKind::Working => ("●", th.accent2),
-        BgKind::NeedsYou => ("◆", th.warn),
-        BgKind::Done => ("○", th.ok),
-        BgKind::Failed => ("✗", th.crit),
-        BgKind::Other => ("·", th.dim),
+    let state = match s.kind() {
+        BgKind::Working => Some(AgentState::Working),
+        BgKind::NeedsYou => Some(AgentState::NeedsYou),
+        BgKind::Done => Some(AgentState::Idle),
+        BgKind::Failed => Some(AgentState::Error),
+        BgKind::Other => None,
     };
-    hud::put(buf, x, y, glyph, Style::default().fg(color), 1);
+    let (glyph, style) = state.map_or(("·", th.dim()), |state| state_mark(state, th));
+    let color = style.fg.unwrap_or(th.dim);
+    hud::put(buf, x, y, glyph, style, 1);
     let folder = s.cwd.as_ref().and_then(|c| c.file_name()).map(|n| n.to_string_lossy().into_owned());
     let place = if s.name.is_empty() { folder.unwrap_or_default() } else { s.name.clone() };
     // The title starts two cells in; one cell stays free before the state at the right edge.
@@ -1205,14 +1202,15 @@ fn ai_panel(
             if y >= bottom {
                 break;
             }
-            let (glyph, color) = state_glyph(sess.state, th);
+            let (glyph, style) = state_mark(sess.state, th);
+            let color = style.fg.unwrap_or(th.fg);
             let label = sess.state.label();
             // A session that just changed state lights its row up in its color, fading back.
             if let Some(t) = app.fx.raw(crate::app::fx::Fx::Agent(sess.pane)) {
                 let glow = crate::theme::Theme::mix(th.bg, color, 0.35 * (1.0 - t));
                 hud::set_bg_row(buf, inner.x, y, inner.width, glow);
             }
-            let cx = hud::put(buf, x, y, glyph, Style::default().fg(color), 1);
+            let cx = hud::put(buf, x, y, glyph, style, 1);
             let cx = hud::put(buf, cx + 1, y, sess.kind, th.text().add_modifier(Modifier::BOLD), w);
             let room = (x + w).saturating_sub(cx + util::width(label) as u16 + 4);
             hud::put(buf, cx, y, &format!(" · {}", util::truncate(&sess.place, room as usize)), th.dim(), room + 3);

@@ -130,8 +130,11 @@ keys and the config schema, and `CONTRIBUTING.md` for the contributor guide.
   lands on the reflowed rows. `Screen::history_dropped()` counts lines that scrolled out and
   `reflow_epoch()` changes whenever lines are renumbered; `pane::screen_base` (`history_dropped + scrollback_len`)
   gives a line its stable number, which search matches (`SearchState`, `ScrollText`), OSC 8 spans and
-  `scroll_mark` use. On an epoch change search is redone and OSC 8 links are dropped. Reflow is eager (about 100 ms
-  at 100k rows, a few ms at the default history).
+  `scroll_mark` use, and the mouse selection (`Selection::holds`). On an epoch change search is redone and OSC 8 links
+  are dropped. Reflow is eager (about 100 ms at 100k rows, a few ms at the default history). NOBLE also added what
+  `xterm-256color` promises and upstream lacked: the DEC line drawing set (SO/SI, `ESC (`), autowrap off, insert mode,
+  `CSI Z`, `CSI s`/`u`, `ESC D`/`E` and titles holding `;` (`modes_tests.rs`); `shell_prompt` turns off what a
+  program left on (`Screen::reset_program_modes`).
 - **Vendored portable-pty:** `src/pty/` is `portable-pty` 0.9.0 with the changes of wezterm's commit
   e68a8ec27727fbbda15e07f0a0737cd5e16481f6 (`pty` and `filedescriptor` folders; MIT, `LICENSE.md` in each folder). The
   `pty/mod.rs` header lists every difference from upstream. It is vendored because crates.io's 0.9.0 pins nix 0.28
@@ -167,7 +170,9 @@ keys and the config schema, and `CONTRIBUTING.md` for the contributor guide.
   `App::colors`, written only by the main thread in `App::sync_color_reports`, `app/reports.rs`); a light/dark flip
   sends `CSI ? 997` to panes with 2031. Synchronized output: while a block is open the reader still feeds the parser
   but holds back `PtyOutput` (`Pane::release_sync` from `App::tick` after `SYNC_TIMEOUT` 150 ms); drawing shows
-  the pane's copy of its last view (`Pane::remember_view`/`held_view`) meanwhile. Focus reports are sent by
+  the pane's copy of its last view (`Pane::remember_view`/`held_view`) meanwhile. The wait is also counted from the
+  first chunk held since the last drawn frame (`Callbacks::hold_frame`/`hold_left`/`frame_shown`), so frames written
+  back to back cannot freeze the pane. Focus reports are sent by
   `App::sync_focus_reports` after every event and action when the focused pane or window focus changes.
   Kitty keyboard protocol: `Callbacks::kitty` holds one flag stack per screen (index 0 main, 1 alternate;
   `kitty_stack`): push `CSI > f u`, pop `CSI < n u`, set `CSI = f ; m u`; the query `CSI ? u` is answered from
@@ -246,7 +251,8 @@ keys and the config schema, and `CONTRIBUTING.md` for the contributor guide.
   `agent_sessions_by_project`, the one-time hooks offer); `app/agent_hooks.rs` holds the per-agent install state
   and the popup toggles; the state types stay in `app/mod.rs`. A key that answers a Claude prompt in the focused pane
   (`answers_prompt`, from `term_key`) calls `App::answer_prompt`: Claude sends no event for an answer, so the pane's
-  "needs you" record reads as working (`shown_state`, `agent_answered`) until a newer record arrives.
+  "needs you" record reads as working (`shown_state`, `agent_answered`) until a record of another prompt, or one written
+  after the answer, arrives (`Answered::covers`: records are timed in whole seconds).
 - **Session auto-save / termination:** `App::tick` compares the tabs with the last saved session and writes a
   change that lasted 2 s, only while it gets the session lock (`session_save_waiting`, 1 s wait); otherwise the
   save is retried and `session_saved` does not move. Shutdown and the startup restore keep the bounded
@@ -300,7 +306,9 @@ keys and the config schema, and `CONTRIBUTING.md` for the contributor guide.
   `hook_arg` lets only their permission requests and answers through; its default export `{ id, setup, server }` loads
   in OpenCode 1.4+, which calls `server()`, and in 2.x, which calls `setup()` and fails a plugin without one; `setup`
   forwards nothing, since OpenCode 2 runs plugins in one background service shared by every terminal, without the
-  pane's environment), `antigravity.rs` (`~/.gemini/config/hooks.json`: NOBLE's own `noble` key of
+  pane's environment; OpenCode 1.x reports `session.error` and then an idle status for a failed turn, so `run_cli`
+  keeps the failure over that idle, and an interrupt, `MessageAbortedError`, is a stop), `antigravity.rs`
+  (`~/.gemini/config/hooks.json`: NOBLE's own `noble` key of
   flat handler lists under SessionStart, PreInvocation and Stop; `enabled: false` counts as not installed; no
   `PreToolUse`, whose reply would decide the tool's permission) and `cursor.rs` (`~/.cursor/hooks.json`: `version` 1
   and flat entries under sessionStart, beforeSubmitPrompt, postToolUse, afterShellExecution, afterFileEdit and stop; no

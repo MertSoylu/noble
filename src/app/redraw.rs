@@ -78,6 +78,10 @@ impl App {
         if let Some(d) = self.quota_reset_wake() {
             want(d);
         }
+        // A git refresh held back by its gap (`app/git.rs`).
+        if let Some(d) = self.git_wake() {
+            want(d);
+        }
         // A pasted agent message gets its Enter a moment later (`app/mail.rs`).
         if let Some(d) = self.mail_enter_wake() {
             want(d);

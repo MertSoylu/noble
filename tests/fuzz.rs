@@ -571,7 +571,21 @@ fn assert_grid_sound(parser: &mut noble::vt100::Parser<noble::term::pane::Callba
 /// line when nothing was written in between (the lossless round trip behind zoom and restore).
 #[test]
 fn reflow_survives_random_output_and_resizes() {
-    const BITS: [&str; 46] = [
+    const BITS: [&str; 60] = [
+        "\x1b(0lqqk",
+        "\x1b(B",
+        "\x1b)0\x0e",
+        "\x0f",
+        "\x1b[s",
+        "\x1b[u",
+        "\x1b[3Z",
+        "\x1b[4h",
+        "\x1b[4l",
+        "\x1bE",
+        "\x1bD",
+        "\x1b[?7l日本語日本語日本語日本語",
+        "\u{2764}\u{fe0f}",
+        "\x1b[2b",
         "a",
         "bc",
         "hello world ",

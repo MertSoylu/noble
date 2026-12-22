@@ -49,15 +49,17 @@ pub struct Tab {
     pub activity: bool,
     /// What happened in the background that the user has not seen yet (the marker after the tab title).
     pub alert: Option<TabAlert>,
+    /// The panes a `Notice` came from while the marker is a `Notice` (`raise_notice`).
+    noticed: Vec<PaneId>,
 }
 
 /// Kinds of background event a tab marker reports. The order is the priority when several happen
 /// before the tab is visited: a later variant replaces an earlier one, never the other way round.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum TabAlert {
-    /// A long command finished successfully (✓).
+    /// A long command finished successfully, or an agent finished its turn (✓).
     Done,
-    /// A background command ended with a non-zero exit code (✗).
+    /// A background command ended with a non-zero exit code, or an agent stopped with an error (✗).
     Failed,
     /// The app sent a notification, the bell rang or an agent needs attention (◆).
     Notice,
@@ -75,6 +77,7 @@ impl Tab {
             launched: false,
             activity: false,
             alert: None,
+            noticed: Vec::new(),
         }
     }
 
@@ -85,6 +88,20 @@ impl Tab {
     /// Records a background event; a more urgent kind that is already there stays.
     pub fn raise(&mut self, kind: TabAlert) {
         self.alert = self.alert.max(Some(kind));
+    }
+
+    /// A `Notice` from one pane of the tab, which is remembered until the marker is cleared.
+    pub fn raise_notice(&mut self, pane: PaneId) {
+        if self.alert != Some(TabAlert::Notice) {
+            self.noticed.clear();
+        }
+        self.noticed.push(pane);
+        self.raise(TabAlert::Notice);
+    }
+
+    /// Whether the tab's `Notice` marker stands for something `pane` sent.
+    pub fn noticed(&self, pane: PaneId) -> bool {
+        self.alert == Some(TabAlert::Notice) && self.noticed.contains(&pane)
     }
 }
 

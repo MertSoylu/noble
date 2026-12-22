@@ -742,6 +742,8 @@ struct PaneSignal {
     visible: bool,
     bell: bool,
     notice: Option<String>,
+    /// The tab marker the notice raises: ◆ for one that asks for the user, ✓ or ✗ for an agent that finished.
+    notice_mark: TabAlert,
     /// The shell marked a command start (`OSC 133;C`) at this moment.
     started: Option<Instant>,
     /// If the prompt returned and the user started a command, that command's duration.
@@ -770,6 +772,36 @@ pub struct Services {
     pub pr_req: Sender<PathBuf>,
     /// Asks for Claude Code's background sessions (answered with `AppEvent::BgSessions`).
     pub bg_req: Sender<()>,
+}
+
+#[cfg(test)]
+impl Services {
+    /// Services whose requests a test can watch: the git and pull request requests, and the other receiving ends
+    /// (kept so that those sends succeed).
+    #[allow(clippy::type_complexity)]
+    fn stub()
+    -> (Services, std::sync::mpsc::Receiver<ProjectReq>, std::sync::mpsc::Receiver<PathBuf>, Box<dyn std::any::Any>)
+    {
+        use std::sync::mpsc::channel;
+        let (sensor_req, sensor) = channel();
+        let (rescan, git) = channel();
+        let (ai_refresh, ai) = channel();
+        let (ports_req, ports) = channel();
+        let (pr_req, pr) = channel();
+        let (bg_req, bg) = channel();
+        let services = Services {
+            sensor_req,
+            rescan,
+            ai_refresh,
+            proj_cfg: Default::default(),
+            proj_manual: Default::default(),
+            ai_cfg: Default::default(),
+            ports_req,
+            pr_req,
+            bg_req,
+        };
+        (services, git, pr, Box::new((sensor, ai, ports, bg)))
+    }
 }
 
 pub struct App {
@@ -807,6 +839,8 @@ pub struct App {
     /// First line of the Settings page on screen; `settings_follow` scrolls it to the selection.
     pub settings_scroll: usize,
     pub settings_follow: bool,
+    /// The last shell set by hand that the Shell setting stepped away from: it stays one of the choices.
+    hand_set_shell: Option<String>,
     /// The page Settings was opened from (and its tab's focused pane), for esc.
     pub settings_back: Option<(View, Option<crate::term::layout::PaneId>)>,
     pub overlay: Option<Overlay>,
@@ -872,6 +906,8 @@ pub struct App {
     pub clock: Option<jiff::ZonedDateTime>,
     /// Repos whose git status was requested and when (to thin out repeats).
     git_requested: HashMap<PathBuf, Instant>,
+    /// Refreshes held back by the gap since the last request, and when each is due (`App::refresh_git`).
+    git_due: HashMap<PathBuf, Instant>,
     pub search: Option<SearchState>,
     /// The link under the pointer while ctrl is held (see `App::update_link_hover`).
     pub link_hover: Option<LinkHover>,
@@ -895,9 +931,9 @@ pub struct App {
     /// record's time when it turned Working, kept while it stays Working (a `stop` with
     /// subagents still running does not restart it). Shown as "working 2m" in the pane title.
     agent_working_since: HashMap<PaneId, i64>,
-    /// When the user last answered a question or permission prompt in a Claude pane (Unix seconds,
-    /// `App::answer_prompt`). The record written at or before it reads as working; a newer record drops the entry.
-    agent_answered: HashMap<PaneId, i64>,
+    /// The question or permission prompt the user last answered in a Claude pane (`App::answer_prompt`). Its records
+    /// read as working; any other record drops the entry.
+    agent_answered: HashMap<PaneId, agents::Answered>,
     last_hook_scan: Instant,
     /// When the pane list was last shared and the mail folder last read (`app/mail.rs`).
     last_mail_poll: Instant,
@@ -973,6 +1009,16 @@ pub struct App {
     bg_asked: Option<Instant>,
     /// A background session request is on its way.
     bg_in_flight: bool,
+}
+
+/// The name Home greets: the configured operator, else the user's login name.
+fn operator_name(cfg: &Config) -> String {
+    let set = cfg.general.operator.trim();
+    if set.is_empty() {
+        std::env::var("USERNAME").or_else(|_| std::env::var("USER")).unwrap_or_else(|_| "operator".into())
+    } else {
+        set.to_string()
+    }
 }
 
 fn launcher_availability(list: &[Launcher]) -> Vec<(Launcher, bool)> {
@@ -1132,11 +1178,7 @@ impl App {
         let theme = Theme::by_name(&cfg.general.theme, cfg.general.transparent);
         let keymap = Keymap::from_config(&cfg.keys);
         let shell = resolve_shell(&cfg.terminal, &paths.data);
-        let operator = if cfg.general.operator.trim().is_empty() {
-            std::env::var("USERNAME").or_else(|_| std::env::var("USER")).unwrap_or_else(|_| "operator".into())
-        } else {
-            cfg.general.operator.trim().to_string()
-        };
+        let operator = operator_name(&cfg);
         let launchers = launcher_availability(&cfg.launchers);
         App {
             paths,
@@ -1168,6 +1210,7 @@ impl App {
             settings_filtering: false,
             settings_scroll: 0,
             settings_follow: true,
+            hand_set_shell: None,
             settings_back: None,
             overlay: None,
             toasts: Vec::new(),
@@ -1205,6 +1248,7 @@ impl App {
             operator,
             clock: None,
             git_requested: HashMap::new(),
+            git_due: HashMap::new(),
             search: None,
             link_hover: None,
             pointer: None,
@@ -1331,12 +1375,13 @@ impl App {
                 KillOutcome::Gone => self.toast(ToastLevel::Info, format!("{name} ({pid}) has already exited")),
                 KillOutcome::Replaced => self.toast(
                     ToastLevel::Warn,
-                    format!("{name} has already exited: pid {pid} is another process now, nothing was terminated"),
+                    format!("{name} already exited: pid {pid} was reused, nothing terminated"),
                 ),
             },
             AppEvent::LaunchFailed(text) => self.toast(ToastLevel::Error, text),
             AppEvent::Projects(list) => self.set_projects(list),
             AppEvent::Git(path, info) => {
+                self.confirm_pr(&path, info.branch.as_deref());
                 if let Some(p) = self.projects.iter_mut().find(|p| p.path == path) {
                     p.branch = info.branch.clone();
                     p.git = Some(info);
@@ -1533,6 +1578,7 @@ impl App {
         self.toasts.retain(|t| t.expires_at().is_none_or(|u| u + linger > now));
         self.check_quota_resets(crate::util::unix_now());
         self.request_visible_git();
+        self.send_due_git();
         self.sync_power_state();
         self.request_home_live_data();
         let hooks_live = !self.hooks_on.is_empty() || !self.agent_hooks.is_empty();

@@ -300,12 +300,12 @@ so these actions do nothing there.
   `r` rescan / `R` refresh AI · `p` or `:` palette · `?` keys · `1…9` go to tab ·
   `m` system · `s` settings · `q` quit · `T` run a task of the selected project (only when it has tasks; the
   palette lists them; a launcher on `T` keeps the key). The selected project's card: click `PR #…` to open its pull request in the
-  browser, or a port (`⇄ :3000`) to open http://localhost:<port>; click a task chip to run it. A `↻ claude · 2h ago`
-  line shows when Claude Code has a conversation in that folder (the time its `~/.claude/projects` folder changed);
+  browser, or a port (`⇄ :3000`) to open http://localhost:<port>; click a task chip to run it. A `↻ Continue claude · 2h ago`
+  chip shows when Claude Code has a conversation in that folder (the time its `~/.claude/projects` folder changed);
   click it to open a tab that runs `claude --continue` there. Claude Code background sessions (`claude --bg`) are listed
   in the AI usage panel under the agent sessions; a click attaches to one in a new tab (`claude attach <id>`), the same on Windows, Linux and macOS.
   Beside the large clock, click to start a terminal, check the Agent Inbox or open the keyboard reference.
-- **Settings:** `↑↓` move · `⏎`/space change · `←` / `→` turn a switch off / on and step through values · `/` filter the rows by name
+- **Settings:** `↑↓` move · `⏎`/space change · `←` / `→` turn a switch off / on and step through values · `/` filter the rows (name or description)
   (`⏎` keeps the filter, `esc` clears it) · click the left half of a value or right-click to step back · the wheel scrolls the page ·
   `esc` back to the page you came from. The selected setting's description shows in a panel on the right on a terminal
   140 columns or wider, and under its row on a narrower one. Click a section (in that panel, or on the page's first row
@@ -324,7 +324,8 @@ so these actions do nothing there.
   `alt+!` is sent with that symbol's own code. On Linux and macOS, a terminal that answers neither the keyboard query
   nor the device attributes query can delay startup by up to 2 s (`TERM=dumb` is not asked).
 - **Notifications:** clicking one that came from a pane (a toast, or `⏎` in the notification list) goes to that tab
-  and pane; `ctrl+y` in the list copies its text. Background alerts also go to the outer terminal as desktop notifications while NOBLE is
+  and pane; `ctrl+y` in the list copies its text. An error stays on screen until you click it or open the list (**Show
+  Notifications** in the palette or the `?` reference). Background alerts also go to the outer terminal as desktop notifications while NOBLE is
   not in front: one sequence per notification, OSC 9 (iTerm2, WezTerm, Ghostty, kitty) or OSC 777 (foot,
   rxvt-unicode, Konsole), chosen from the terminal NOBLE runs in (on Windows only when `TERM_PROGRAM` is set; Windows
   Terminal gets the bell).
@@ -464,8 +465,8 @@ Enter, which submits.
   `copilot --resume=<id>`, `opencode --session <id>` or `agy --conversation <id>`. The id comes from that agent's hooks,
   so they must be on for it. A Cursor CLI pane starts a new chat: NOBLE keeps no id that `cursor-agent --resume` is
   confirmed to take.
-  A shell pane where you typed `claude` by hand restores as a plain shell. The Home card's `↻ claude · 2h ago` line
-  runs `claude --continue` in a project and needs no hooks.
+  A shell pane where you typed `claude` by hand restores as a plain shell. The Home card's `↻ Continue claude · 2h ago`
+  chip runs `claude --continue` in a project and needs no hooks.
 - **Command blocks:** a PowerShell, bash 4.4+, zsh or fish pane marks where each command starts and ends, and NOBLE
   keeps the last 200 per pane. Jump to the previous or next command, copy the last output, or click a `✗` badge to go
   to a failed one. cmd.exe sends no marks, and bash 3.2 no command-start mark (OSC 133;C): these actions do
@@ -496,16 +497,18 @@ Enter, which submits.
 - **Agent duel:** the same task for two agents, side by side, then compare. **Start Agent Duel…** (palette, or ⋯ →
   Start agent duel… on a git project) asks for two agents (the same one twice is fine) and the task. NOBLE then
   creates two git worktrees from the project's current HEAD, on the branches `noble/duel-<id>-a` and `-b`, in its own
-  data folder (`duels/<project>-<id>/a` and `b`, never inside the repository), and opens a tab `⚔ duel <id>` with the
-  agents in two panes, each in its worktree with the task as its first prompt. The agents offered are the installed
+  data folder (`duels/<project>-<id>/a` and `b`, never inside the repository; uncommitted changes stay behind, and the
+  form says how many), and opens a tab `⚔ duel <id>` with the agents in two panes, each in its worktree with the task
+  as its first prompt. The agents offered are the installed
   quick launchers whose command line takes a first prompt in a documented form: Claude Code (`claude "task"`), Codex
   (`codex "task"`), GitHub Copilot (`copilot -i "task"`) and OpenCode (`opencode --prompt "task"`). An agent whose form
   is not known is left out rather than guessed at. The task reaches the agent as one quoted word in every shell
   (cmd.exe cannot quote line breaks, `"`, `%` or `!`, and the form says so). **Compare Agent Duel** lists, for each
   side, the files it changed with their added and removed lines (commits, uncommitted edits and new files alike), and
-  the `git` commands that inspect it or merge its branch; NOBLE never merges, commits or pushes. **End Agent Duel…**
-  closes the duel's panes and removes both worktrees, asking first when one holds uncommitted changes (only the `f`
-  key then forces the removal), and keeps both branches unless you pick one to delete as well. Duels are remembered
+  the `git` commands that inspect it or merge its branch (when it has uncommitted files, a commit of them comes first,
+  since a merge takes commits only); NOBLE never merges, commits or pushes. **End Agent Duel…** closes the duel's panes
+  and removes both worktrees, asking first when one holds uncommitted changes (only the `f` key then forces the
+  removal), and keeps both branches unless you pick one to delete as well. Duels are remembered
   in `state.json`, so Compare and End work after a restart; a restored duel pane starts its agent again without the
   task.
 - **Progress:** a program's progress report (OSC 9;4, which Claude Code sends) shows in the pane title as `42%`, a
@@ -559,7 +562,8 @@ The hooks apply to sessions started after the install: restart an agent that is 
   "Codex: open /hooks once to trust NOBLE's hooks"; open `/hooks` in Codex and trust them. NOBLE cannot do this for you.
 - **GitHub Copilot:** NOBLE's hooks are in its own file, `noble.json`. Turning them off deletes that file when nothing else is in it; otherwise NOBLE removes only its own entries. Copilot's subagent start has no id that pairs with its subagent stop, so NOBLE does not count Copilot's subagents: a running subagent does not keep the session working. An older NOBLE's subagent entries are removed on the next start.
 - **OpenCode:** a plugin forwards session status, idle, errors and permission requests to NOBLE, and it runs NOBLE
-  only in a NOBLE pane. A subagent (a child session the task tool starts) does not change the pane's state: its busy,
+  only in a NOBLE pane. A failed turn stays an error until the next prompt; a turn you interrupt with Esc counts as
+  finished. A subagent (a child session the task tool starts) does not change the pane's state: its busy,
   idle and error events are left out, so the tab does not show idle while the main session still works. A permission
   request from a subagent still shows as waiting for you. The plugin recognizes a subagent from the sessions OpenCode
   creates while it runs, so one that started before the plugin was loaded counts as the main session. This is
@@ -592,7 +596,8 @@ and its running subagents), `◆ claude · needs you`, `● claude · your turn`
 agent without hooks on, which NOBLE recognizes by name only. An agent without hooks reads as working while its
 progress report (OSC 9;4) says busy work. Narrow panes keep the glyph and name, then the glyph
 alone. Each tab starts with a dot for the most urgent state among its panes (◆ needs you, ✗ error, ● your turn,
-spinner working, ○ running). The spinner
+spinner working, ○ running). Home's project rows and its AI panel mark sessions the same way, with a still `…` for a
+working one. The spinner
 only turns while a working agent is visible, its pane is printing (an interrupted session stays "working" until
 its next prompt, but stops spinning) and the laptop is plugged in; otherwise it is a still `…`.
 **Prefix `a`** (Jump to Waiting Agent) goes to the next pane, across tabs, whose agent needs you, else to the
@@ -600,12 +605,12 @@ next one whose agent finished its answer, else to the next one whose agent faile
 
 **Agent Inbox** (prefix `I`, palette: Agent Inbox, or a click on Home's `◆ 2 need you` in the AI usage panel's top line
 or the quota strip) is one overlay for every agent that needs you, in any tab, so several of them can be handled
-without jumping into each pane. A row shows the state mark, the agent, its tab (and pane, in a split tab), its
-project, what it asks (`Claude asks to run Bash`) and how long it has waited; the one waiting longest is on top. The
-selected row also shows the last lines of that pane's screen, so you see what you would approve. `↑↓` select, `⏎` (or
-a click on the selected row) goes to the pane, `esc` closes; a click on another row selects it. The list follows the
-records while it is open: an agent that stops waiting leaves it, and the selection stays on its agent or at its
-place. With nothing waiting it reads "No agent is waiting for you".
+without jumping into each pane. A row shows the state mark, the agent, its tab (and, in a split tab, the pane's `#`
+number), its project, what it asks (`Claude asks to run Bash`) and how long it has waited; the one waiting longest is
+on top. The selected row also shows the last lines of that pane's screen, so you see what you would approve. `↑↓`
+select, `⏎` (or a click on the selected row) goes to the pane, `esc` closes; a click on another row selects it. The
+list follows the records while it is open: an agent that stops waiting leaves it, and the selection stays on its agent
+or at its place. With nothing waiting it reads "No agent is waiting for you".
 
 Quick answers exist for one case only: **a Claude Code permission prompt that the pane still shows**. `y` answers
 yes and `n` answers no (the `y yes` / `n no` chips do the same by mouse). NOBLE types the number that the dialog shows
@@ -681,7 +686,8 @@ your own, a shell that emits no OSC 7) is followed the same way. Each prompt (OS
 that the previous command finished: it refreshes that repository's git status and, for background tabs,
 reports long-running commands. A background tab gets a marker in the top bar, after its title, for the most
 urgent thing that happened there: `◆` for an OSC 9 / OSC 777 notification, the bell or an agent that needs you, `✗`
-for a command that ended with a non-zero exit code, `✓` for a long command that finished, `•` for plain output. It
+for a command that ended with a non-zero exit code or an agent that stopped with an error, `✓` for a long command or
+an agent's turn that finished, `•` for plain output. It
 clears when you open the tab. A split tab shows its pane count (`⊞2`) when the strip has room (in a narrow window
 only on the active tab), and the active tab is framed by accent bars (`▌work ×▐`). When tabs do not fit, the strip
 slides to keep the active tab in view: `‹N` and `+N` count the hidden tabs before and after it, and each keeps

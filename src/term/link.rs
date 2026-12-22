@@ -162,24 +162,6 @@ fn line_editor(target: &str, find: impl Fn(&str) -> Option<PathBuf>) -> Option<(
     })
 }
 
-/// macOS: an editor installed by dragging it to Applications has its command-line tool
-/// inside the app bundle, often without a PATH entry ("Install 'code' command" is a
-/// separate step). Windows and Linux installers put the command on PATH.
-fn app_bundle_cli(name: &str) -> Option<PathBuf> {
-    if !cfg!(target_os = "macos") {
-        return None;
-    }
-    let inner = match name {
-        "code" => "Visual Studio Code.app/Contents/Resources/app/bin/code",
-        "cursor" => "Cursor.app/Contents/Resources/app/bin/cursor",
-        "windsurf" => "Windsurf.app/Contents/Resources/app/bin/windsurf",
-        "zed" => "Zed.app/Contents/MacOS/cli",
-        _ => return None,
-    };
-    let user_apps = dirs::home_dir().map(|h| h.join("Applications"));
-    [Some(PathBuf::from("/Applications")), user_apps].into_iter().flatten().map(|d| d.join(inner)).find(|p| p.is_file())
-}
-
 /// Schemes a URL may have to be handed to the OS: web pages and mail. Anything else (custom protocol
 /// handlers, `ms-*:`, `javascript:` …) is only copied, never opened.
 pub fn is_openable_url(url: &str) -> bool {
@@ -187,12 +169,6 @@ pub fn is_openable_url(url: &str) -> bool {
     ["http", "https", "mailto"].iter().any(|s| scheme.eq_ignore_ascii_case(s))
 }
 
-/// Would handing `path` to the system opener run it as a program? A link's visible text may differ
-/// from its target (OSC 8), so a click must never run code: such a path is copied instead.
-/// Windows (`FileProtocolHandler`): `.exe`, scripts, installers, shortcuts. macOS (`open`): app bundles,
-/// `.command`/`.tool`/`.terminal` scripts, installer packages, and any file with an execute bit (opened in
-/// Terminal and run). Linux (`xdg-open`): `.desktop` launchers, AppImages, and files with an execute bit.
-/// The list is by type: a type it does not name is opened as before (a rare type that runs code is a gap).
 /// The extensions (lower-case) a file name could be run by. Windows reads a name differently from its text in two
 /// ways, so both readings are checked: trailing dots and spaces are not part of the name (`evil.exe.` and
 /// `evil.exe ` are `evil.exe`), and `evil.py::$DATA` is the stream `$DATA` of `evil.py`, so the name is also read
@@ -208,6 +184,12 @@ fn launch_extensions(path: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Would handing `path` to the system opener run it as a program? A link's visible text may differ
+/// from its target (OSC 8), so a click must never run code: such a path is copied instead.
+/// Windows (`FileProtocolHandler`): `.exe`, scripts, installers, shortcuts. macOS (`open`): app bundles,
+/// `.command`/`.tool`/`.terminal` scripts, installer packages, and any file with an execute bit (opened in
+/// Terminal and run). Linux (`xdg-open`): `.desktop` launchers, AppImages, and files with an execute bit.
+/// The list is by type: a type it does not name is opened as before (a rare type that runs code is a gap).
 pub fn is_launchable(path: &Path) -> bool {
     const PROGRAM_EXTS: &[&str] = &[
         // Windows
@@ -355,9 +337,7 @@ pub fn open(link: &Link) -> Result<(), OpenError> {
                 && let Some(line) = line
             {
                 let target = format!("{}:{}:{}", path.display(), line, col.unwrap_or(1));
-                if let Some((program, args)) =
-                    line_editor(&target, |n| crate::util::which(n).or_else(|| app_bundle_cli(n)))
-                {
+                if let Some((program, args)) = line_editor(&target, crate::util::editor_cli) {
                     let mut c = crate::util::command_for(&program);
                     c.args(args);
                     return spawn(c);

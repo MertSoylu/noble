@@ -370,9 +370,16 @@ fn tab_cell(app: &App, i: usize, compact: bool, working: &'static str) -> TabCel
         split: (panes > 1).then(|| format!("⊞{panes}")),
         show_split: false,
         // The tab being viewed has seen everything.
-        // A ◆ notice is not repeated after the title when the dot already says the agent needs you.
+        // A ◆ or ✗ marker is not repeated after the title when the dot already says the same of the agent.
         mark: tab_marker(tab, th)
-            .filter(|_| !active && !(tab.alert == Some(TabAlert::Notice) && state == Some(AgentState::NeedsYou)))
+            .filter(|_| {
+                !active
+                    && !matches!(
+                        (tab.alert, state),
+                        (Some(TabAlert::Notice), Some(AgentState::NeedsYou))
+                            | (Some(TabAlert::Failed), Some(AgentState::Error))
+                    )
+            })
             .map(|(_, glyph, style)| (glyph, style)),
         active,
     }
@@ -775,7 +782,7 @@ fn tips(app: &App) -> Vec<String> {
                 v.push(format!("{k} searches a terminal's scrollback"));
             }
             if let Some(k) = km.term_hint(Action::FocusMode, false) {
-                v.push(format!("{k} toggles focus mode (the bars hide; the pointer on an edge shows them)"));
+                v.push(format!("{k} toggles focus mode (bars hide; rest the pointer on the top row for tabs)"));
             }
             v.push(match km.term_hint(Action::Zoom, false) {
                 Some(k) => format!("{k} or a double-click on its title zooms a pane"),
@@ -785,9 +792,9 @@ fn tips(app: &App) -> Vec<String> {
         }
         View::Bridge => {
             v.extend([
-                "press a on Home to add a project or a folder of projects".to_string(),
+                "press a to add a project or a folder of projects".to_string(),
                 "right-click a tab or a project for more".to_string(),
-                "w on Home saves your open tabs as a workspace".to_string(),
+                "w saves your open tabs as a workspace".to_string(),
             ]);
             // Windows also offers the schemes from Windows Terminal's settings; Linux/macOS the built-in ones.
             v.push(if cfg!(windows) {
@@ -903,7 +910,7 @@ fn status_bar(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit
     } else {
         app.keymap.hint(Action::Palette)
     };
-    let key = palette.unwrap_or_else(|| format!("{} :", app.keymap.prefix));
+    let key = palette.unwrap_or_else(|| format!("{} space", app.keymap.prefix));
     // Below 50 columns the chip is just the key (no "commands" word), and only when it fits.
     let wide = area.width >= 50;
     let right_w = (util::width(&key) + if wide { " commands ".len() } else { 0 }) as u16;
@@ -1051,24 +1058,37 @@ fn update_notice(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, 
     hits.push((Rect::new(cx, y, x - cx, 1), if plan.hooks { Hit::HooksOfferDismiss } else { Hit::UpdateDismiss }));
 }
 
-/// A notification's text as drawn on a screen `screen_w` wide (cut to fit, padded).
-fn toast_text(text: &str, screen_w: u16) -> String {
-    let max = screen_w.saturating_sub(4).min(70) as usize;
-    format!(" {} ", util::truncate(text, max.saturating_sub(3)))
+/// Most rows a notification takes; a longer text is cut at the end of the last one.
+const TOAST_ROWS: usize = 3;
+
+/// A notification's text as drawn on a screen `screen_w` wide: wrapped into at most `rows` rows (a longer one ends
+/// in "…" on the last), each padded to the widest.
+fn toast_lines(text: &str, screen_w: u16, rows: usize) -> Vec<String> {
+    let width = (screen_w.saturating_sub(4).min(70) as usize).saturating_sub(3);
+    let mut lines = overlay::wrap_text(text, width);
+    if lines.len() > rows && rows > 0 {
+        let rest = lines.split_off(rows - 1).join(" ");
+        lines.push(util::truncate(&rest, width));
+    }
+    let widest = lines.iter().map(|l| util::width(l)).max().unwrap_or(0);
+    lines.iter().map(|l| format!(" {} ", util::pad_right(l, widest))).collect()
 }
 
-/// Cells of a notification's countdown (its text, which darkens as its time runs out).
+/// Cells of a notification's countdown (each of its rows, which darken together as its time runs out).
 pub(crate) fn toast_cells(text: &str, screen_w: u16) -> u16 {
-    util::width(&toast_text(text, screen_w)) as u16
+    toast_lines(text, screen_w, TOAST_ROWS).first().map_or(0, |l| util::width(l) as u16)
 }
 
 /// The notifications, stacked upward from three rows above the bottom edge (the update notice is on the status
 /// bar's row, below them).
 fn toasts(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit)>) {
     let th = &app.theme;
+    // The last row of the next notification up.
     let mut y = area.bottom().saturating_sub(3);
     for t in app.toasts.iter().rev() {
-        if y <= area.y + 1 {
+        // Rows left for it under the top bar and the pane titles.
+        let room_rows = usize::from(y.saturating_sub(area.y + 1));
+        if room_rows == 0 {
             break;
         }
         let color = match t.level {
@@ -1077,8 +1097,11 @@ fn toasts(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit)>) 
             ToastLevel::Warn => th.warn,
             ToastLevel::Error => th.crit,
         };
-        let text = toast_text(&t.text, area.width);
-        let w = util::width(&text) as u16 + 1;
+        let lines = toast_lines(&t.text, area.width, TOAST_ROWS.min(room_rows));
+        let Some(first) = lines.first() else { continue };
+        let rows = lines.len() as u16;
+        let top = y + 1 - rows;
+        let w = util::width(first) as u16 + 1;
         // Slides in from the right edge, and out the same way once its time is up.
         let now = std::time::Instant::now();
         let shift = if app.fx.enabled() {
@@ -1092,10 +1115,14 @@ fn toasts(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit)>) 
         };
         let x = area.right().saturating_sub(w + 1) + shift;
         let room = area.right().saturating_sub(x);
-        hud::put(buf, x, y, "▌", Style::default().fg(color).bg(th.raised), room.min(1));
-        hud::put(buf, x + 1, y, &text, Style::default().fg(th.fg).bg(th.raised), w.min(room.saturating_sub(1)));
+        for (row, line) in (top..).zip(&lines) {
+            // The first row has the thick bar, so notifications stacked on each other stay apart.
+            let bar = if row == top { "▌" } else { "▏" };
+            hud::put(buf, x, row, bar, Style::default().fg(color).bg(th.raised), room.min(1));
+            hud::put(buf, x + 1, row, line, Style::default().fg(th.fg).bg(th.raised), w.min(room.saturating_sub(1)));
+        }
         if room > 0 {
-            hits.push((Rect::new(x, y, w.min(room), 1), Hit::Toast(t.id)));
+            hits.push((Rect::new(x, top, w.min(room), rows), Hit::Toast(t.id)));
         }
         // Countdown: the time already spent darkens the toast from its right end (a sticky one has none).
         if let Some(life) = t.life.filter(|_| app.fx.enabled()) {
@@ -1103,15 +1130,17 @@ fn toasts(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit)>) 
             let spent = (t.active(now).as_secs_f64() / life).clamp(0.0, 1.0);
             let cells = ((w - 1) as f64 * spent).round() as u16;
             let dark = crate::theme::Theme::mix(th.raised, th.bg, 0.65);
-            for cx in (x + w).saturating_sub(cells)..x + w {
-                if let Some(c) = buf.cell_mut((cx, y))
-                    && cx < area.right()
-                {
-                    c.set_bg(dark);
+            for row in top..=y {
+                for cx in (x + w).saturating_sub(cells)..x + w {
+                    if let Some(c) = buf.cell_mut((cx, row))
+                        && cx < area.right()
+                    {
+                        c.set_bg(dark);
+                    }
                 }
             }
         }
-        y -= 1;
+        y = top.saturating_sub(1);
     }
 }
 

@@ -195,7 +195,7 @@ fn main() -> anyhow::Result<()> {
             match noble::util::resolve_start_dir_os(&arg, &cwd, dirs::home_dir().as_deref()) {
                 Ok(dir) => Some(dir),
                 Err(e) => {
-                    eprintln!("noble: {e}");
+                    eprintln!("noble: {e} (try --help)");
                     std::process::exit(2);
                 }
             }

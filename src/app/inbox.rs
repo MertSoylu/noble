@@ -185,7 +185,7 @@ impl App {
                 let rec = self
                     .agent_hooks
                     .get(&pane)
-                    .filter(|r| shown_state(r, self.agent_answered.get(&pane).copied()) == Some(AgentState::NeedsYou));
+                    .filter(|r| shown_state(r, self.agent_answered.get(&pane)) == Some(AgentState::NeedsYou));
                 let cwd = self.panes.get(&pane).map(|p| p.cwd()).unwrap_or_default();
                 let place = crate::projects::project_containing(&self.projects, &cwd)
                     .map(|p| p.name.clone())

@@ -55,6 +55,8 @@ mod screen;
 mod term;
 
 #[cfg(test)]
+mod modes_tests;
+#[cfg(test)]
 mod reflow_tests;
 #[cfg(test)]
 mod sgr_tests;

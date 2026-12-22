@@ -45,13 +45,34 @@ fn same_prompt(old: &crate::hooks::HookRecord, new: &crate::hooks::HookRecord) -
     ) && hook_state(old) == hook_state(new)
 }
 
-/// The state a record shows. A question the user answered (`App::answer_prompt`, the time of the answer) reads as
-/// working: Claude sends no event for an answer, so the record still says "needs you" until its next event. The
-/// question's own records were written before the answer (its permission request and its notification, in either
-/// order) and the next question comes after it, so only a "needs you" record at or before the answer is masked.
-pub(super) fn shown_state(rec: &crate::hooks::HookRecord, answered: Option<i64>) -> Option<AgentState> {
+/// A question or permission prompt the user answered (`App::answer_prompt`): the record that showed it and when
+/// (Unix seconds, like the records).
+#[derive(Clone, Debug)]
+pub(super) struct Answered {
+    rec: crate::hooks::HookRecord,
+    pub(super) at: i64,
+}
+
+impl Answered {
+    /// Whether `rec` belongs to the answered prompt: the answered record itself, or the other record of that prompt
+    /// (`same_prompt`) written no later than the answer. Records are timed in whole seconds, so the next question can
+    /// carry the answer's second: after a permission request only its notification is the other record, and after
+    /// a notification only a request with the same message.
+    fn covers(&self, rec: &crate::hooks::HookRecord) -> bool {
+        let old = &self.rec;
+        rec.ts <= self.at
+            && ((&rec.event, &rec.message, rec.ts) == (&old.event, &old.message, old.ts)
+                || (same_prompt(old, rec)
+                    && (old.event == crate::hooks::PERMISSION_REQUEST || rec.message == old.message)))
+    }
+}
+
+/// The state a record shows. A question the user answered reads as working: Claude sends no event for an answer, so
+/// the record still says "needs you" until its next event. Only the records of that question are masked
+/// (`Answered::covers`); the next one needs you again.
+pub(super) fn shown_state(rec: &crate::hooks::HookRecord, answered: Option<&Answered>) -> Option<AgentState> {
     match hook_state(rec)? {
-        AgentState::NeedsYou if answered.is_some_and(|at| rec.ts <= at) => Some(AgentState::Working),
+        AgentState::NeedsYou if answered.is_some_and(|a| a.covers(rec)) => Some(AgentState::Working),
         state => Some(state),
     }
 }
@@ -85,7 +106,7 @@ impl App {
         let mut states: Vec<_> = self
             .agent_hooks
             .iter()
-            .map(|(p, rec)| (*p, shown_state(rec, self.agent_answered.get(p).copied()), rec.subagents))
+            .map(|(p, rec)| (*p, shown_state(rec, self.agent_answered.get(p)), rec.subagents))
             .collect();
         states.sort_by_key(|(p, ..)| *p);
         states
@@ -122,7 +143,12 @@ impl App {
                 (&old.event, &old.message, old.ts, old.agent()) != (&rec.event, &rec.message, rec.ts, rec.agent())
                     || hook_state(old) != hook_state(&rec)
             });
-            let announced = self.agent_hooks.get(&pane).is_some_and(|old| same_prompt(old, &rec));
+            // The other record of a prompt is not announced again. After an answer only the answered prompt's records
+            // are quiet: what comes next is a new question, even if it looks like the other record of the old one.
+            let announced = match self.agent_answered.get(&pane) {
+                Some(answered) => answered.covers(&rec),
+                None => self.agent_hooks.get(&pane).is_some_and(|old| same_prompt(old, &rec)),
+            };
             if new_event && !announced {
                 changed.push((pane, rec.clone()));
             }
@@ -144,7 +170,7 @@ impl App {
         self.agent_hooks = live;
         // An answer stands only while the pane's record is still the question it answered: a newer record ends it.
         let hooks = &self.agent_hooks;
-        self.agent_answered.retain(|pane, at| hooks.get(pane).is_some_and(|rec| rec.ts <= *at));
+        self.agent_answered.retain(|pane, answered| hooks.get(pane).is_some_and(|rec| answered.covers(rec)));
         // The states show on Home, in the pane titles and as the tab strip's dots (the top bar is on
         // every screen), and those only redraw by the clock (once a minute on battery): a changed state
         // asks for its own frame. A changed subagent count ("+2") only shows in a visible pane's title.
@@ -160,22 +186,28 @@ impl App {
         }
         for (pane, rec) in changed {
             let who = agent_who(rec.agent());
+            // The tab marker says which of the three it is: only an agent that waits for the user gets ◆.
             let notice = match hook_state(&rec) {
-                Some(AgentState::NeedsYou) => {
-                    Some(rec.message.clone().unwrap_or_else(|| format!("{who} needs your attention")))
+                Some(AgentState::NeedsYou) => Some((
+                    rec.message.clone().unwrap_or_else(|| format!("{who} needs your attention")),
+                    TabAlert::Notice,
+                )),
+                Some(AgentState::Error) => Some((
+                    rec.message.clone().unwrap_or_else(|| format!("{who} stopped with an error")),
+                    TabAlert::Failed,
+                )),
+                Some(AgentState::Idle) if rec.event == crate::hooks::STOP => {
+                    Some((format!("{who} finished"), TabAlert::Done))
                 }
-                Some(AgentState::Error) => {
-                    Some(rec.message.clone().unwrap_or_else(|| format!("{who} stopped with an error")))
-                }
-                Some(AgentState::Idle) if rec.event == crate::hooks::STOP => Some(format!("{who} finished")),
                 _ => None,
             };
-            let Some(notice) = notice else { continue };
+            let Some((notice, notice_mark)) = notice else { continue };
             let sig = PaneSignal {
                 id: pane,
                 visible: visible.contains(&pane),
                 bell: false,
                 notice: None,
+                notice_mark,
                 started: None,
                 finished: None,
                 cwd: None,
@@ -227,18 +259,21 @@ impl App {
     }
 
     /// The AI agent running in a pane and its state: from the agent's hook record, else from the state the agent
-    /// reports itself (OSC 7501), else guessed from the launcher command (while it still runs) or the window title.
+    /// reports itself (OSC 7501), else guessed from the launcher command (while it still runs) or the window title
+    /// (while something runs: never at the shell's prompt, and not from a folder's name in the title).
     pub fn agent_state(&self, pane: PaneId) -> Option<(&'static str, AgentState)> {
         // A record whose event this build does not map falls through to the guess below.
         if let Some(rec) = self.agent_hooks.get(&pane)
-            && let Some(state) = shown_state(rec, self.agent_answered.get(&pane).copied())
+            && let Some(state) = shown_state(rec, self.agent_answered.get(&pane))
         {
             return Some((rec.agent().id(), state));
         }
         let p = self.panes.get(&pane)?;
         // Once the launcher command has exited, the pane runs whatever was typed at the prompt.
         let command = p.command.as_deref().filter(|_| p.launch_running());
-        let guessed = crate::ai::agent_kind(command, &p.label());
+        // A shell at its prompt runs no program, whatever its title says (a prompt that titles with the folder).
+        let label = if p.at_prompt() { String::new() } else { p.program_label() };
+        let guessed = crate::ai::agent_kind(command, &label);
         // The agent's own state report (OSC 7501), when it names the agent or the pane's agent is known otherwise.
         if let Some(report) = p.agent_report()
             && let Some(kind) = report.app.map(crate::hooks::Agent::id).or(guessed)
@@ -246,8 +281,9 @@ impl App {
             return Some((kind, report_state(report.state)));
         }
         let kind = guessed?;
-        // Only a notice (bell, notification) means the agent asks for the user; a finished or failed command does not.
-        let alert = self.tabs.iter().any(|t| t.alert == Some(TabAlert::Notice) && t.root.contains(pane));
+        // Only a notice (bell, notification) from this pane means its agent asks for the user; a finished or failed
+        // command does not, nor does another pane of the split.
+        let alert = self.tabs.iter().any(|t| t.noticed(pane) && t.root.contains(pane));
         // Without hooks the progress report (OSC 9;4) is the only sign that the agent works.
         let state = if alert {
             AgentState::NeedsYou
@@ -265,11 +301,12 @@ impl App {
     pub(super) fn answer_prompt(&mut self, pane: PaneId) {
         let Some(rec) = self.agent_hooks.get(&pane) else { return };
         if rec.agent() != crate::hooks::Agent::Claude
-            || shown_state(rec, self.agent_answered.get(&pane).copied()) != Some(AgentState::NeedsYou)
+            || shown_state(rec, self.agent_answered.get(&pane)) != Some(AgentState::NeedsYou)
         {
             return;
         }
-        self.agent_answered.insert(pane, crate::util::unix_now());
+        let answered = Answered { rec: rec.clone(), at: crate::util::unix_now() };
+        self.agent_answered.insert(pane, answered);
         self.dirty = true;
     }
 
@@ -298,7 +335,7 @@ impl App {
                 self.agent_working_since
                     .get(&pane)
                     .copied()
-                    .or(self.agent_answered.get(&pane).copied())
+                    .or(self.agent_answered.get(&pane).map(|a| a.at))
                     .or(rec.map(|r| r.ts))
             })
             .flatten();
@@ -425,7 +462,7 @@ impl App {
     pub(super) fn accept_hooks_offer(&mut self) {
         self.hooks_offer = false;
         let missing = self.missing_hooks();
-        self.install_agent_hooks(&missing);
+        self.install_agent_hooks(&missing, true);
     }
 
     /// Click on the notice's x, or the palette's "Dismiss Agent Status Offer": hides the offer for this run.
@@ -745,7 +782,7 @@ mod tests {
         app.answer_prompt(pane);
         assert_eq!(app.agent_state(pane), Some(("claude", AgentState::Working)));
         assert_eq!(app.agents_waiting(), 0);
-        let at = app.agent_answered[&pane];
+        let at = app.agent_answered[&pane].at;
         assert_eq!(app.agent_badge(pane).and_then(|b| b.working_since), Some(at), "the stretch starts at the answer");
         // The once-a-second re-read of the same record, and the notification of the same prompt arriving late.
         let same = app.agent_hooks.clone();
@@ -755,7 +792,7 @@ mod tests {
         assert_eq!(app.agent_state(pane), Some(("claude", AgentState::Working)), "the other record of the prompt");
         // A second answer keeps the first answer's time: the pane already reads as working.
         app.answer_prompt(pane);
-        assert_eq!(app.agent_answered.get(&pane), Some(&at));
+        assert_eq!(app.agent_answered[&pane].at, at);
         // The turn ends: its own state (written after the answer).
         apply(&mut app, pane, rec(STOP, at + 1, 0));
         assert_eq!(app.agent_state(pane), Some(("claude", AgentState::Idle)));
@@ -764,6 +801,58 @@ mod tests {
         apply(&mut app, pane, rec(PERMISSION_REQUEST, at + 5, 0));
         assert_eq!(app.agent_state(pane), Some(("claude", AgentState::NeedsYou)));
         assert_eq!(app.agents_waiting(), 1);
+    }
+
+    /// The next question after an answered one is announced from a background tab, also when it looks like the other
+    /// record of the answered one; a prompt's request and notification alone are one notice.
+    #[test]
+    fn the_question_after_an_answer_is_announced() {
+        use crate::hooks::{NOTIFICATION, PERMISSION_REQUEST};
+        let (mut app, pane) = app_with_pane();
+        let tab = app.tabs.iter().position(|t| t.root.contains(pane)).expect("tab");
+        app.view = View::Bridge;
+        app.toasts.clear();
+        let now = crate::util::unix_now();
+        apply(&mut app, pane, rec(PERMISSION_REQUEST, now - 2, 0));
+        apply(&mut app, pane, rec(NOTIFICATION, now - 2, 0));
+        assert_eq!(app.toasts.len(), 1, "one notice for one prompt");
+        app.answer_prompt(pane);
+        app.tabs[tab].alert = None;
+        // A toast with the same text would replace the first one, so the screen is emptied first.
+        app.toasts.clear();
+        let next = app.agent_answered[&pane].at + 1;
+        apply(&mut app, pane, rec(PERMISSION_REQUEST, next, 0));
+        assert_eq!(app.toasts.len(), 1, "the second question");
+        assert_eq!(app.tabs[tab].alert, Some(TabAlert::Notice));
+    }
+
+    /// Records are timed in whole seconds: a new question in the second of the answer needs you, while the other
+    /// record of the answered prompt, in either order, stays quiet.
+    #[test]
+    fn a_question_in_the_second_of_the_answer_needs_you() {
+        use crate::hooks::{NOTIFICATION, PERMISSION_REQUEST};
+        for (first, late) in [(PERMISSION_REQUEST, NOTIFICATION), (NOTIFICATION, PERMISSION_REQUEST)] {
+            let (mut app, pane) = app_with_pane();
+            let now = crate::util::unix_now();
+            apply(&mut app, pane, rec(first, now - 2, 0));
+            app.answer_prompt(pane);
+            let at = app.agent_answered[&pane].at;
+            apply(&mut app, pane, rec(late, at, 0));
+            assert_eq!(app.agent_state(pane), Some(("claude", AgentState::Working)), "{first} then {late}");
+            assert!(app.inbox_items().is_empty());
+        }
+        let (mut app, pane) = app_with_pane();
+        let asks = |tool: &str, ts: i64| {
+            let mut r = rec(PERMISSION_REQUEST, ts, 0);
+            r.message = Some(format!("Claude asks to run {tool}"));
+            r
+        };
+        apply(&mut app, pane, asks("Bash", crate::util::unix_now() - 2));
+        app.answer_prompt(pane);
+        let at = app.agent_answered[&pane].at;
+        apply(&mut app, pane, asks("Edit", at));
+        assert_eq!(app.agent_state(pane), Some(("claude", AgentState::NeedsYou)));
+        assert_eq!(app.inbox_items().len(), 1);
     }
 
     /// An answer to a pane that does not show "needs you" changes nothing, and the answer of another agent's

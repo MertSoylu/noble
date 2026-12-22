@@ -58,9 +58,7 @@ impl App {
         self.keymap = Keymap::from_config(&self.cfg.keys);
         self.shell = resolve_shell(&self.cfg.terminal, &self.paths.data);
         self.launchers = launcher_availability(&self.cfg.launchers);
-        if !self.cfg.general.operator.trim().is_empty() {
-            self.operator = self.cfg.general.operator.trim().to_string();
-        }
+        self.operator = operator_name(&self.cfg);
         if let Some(s) = &self.services {
             if old.projects != self.cfg.projects {
                 if let Ok(mut c) = s.proj_cfg.lock() {

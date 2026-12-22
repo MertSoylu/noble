@@ -5,6 +5,7 @@
 
 use std::ops::Range;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -209,6 +210,17 @@ pub struct CompareState {
     pub scroll: [usize; 2],
 }
 
+impl CompareState {
+    /// The focused side's commands (`duel::side_commands`), as shown and copied.
+    pub fn commands(&self) -> Vec<String> {
+        let uncommitted = match self.report.as_ref().map(|r| r.side(self.side)) {
+            Some(r) => r.worktree_exists.then_some(r.uncommitted),
+            None => Some(0),
+        };
+        duel::side_commands(&self.rec, self.side, uncommitted)
+    }
+}
+
 /// What the end dialog is waiting for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EndStep {
@@ -337,16 +349,15 @@ impl App {
         }
         let agents = self.duel_agents();
         if agents.is_empty() {
-            return self.toast(
-                ToastLevel::Warn,
-                "no installed agent can start with a task — a duel needs claude, codex, copilot or opencode",
-            );
+            return self.toast(ToastLevel::Warn, "a duel needs claude, codex, copilot or opencode; none is installed");
         }
         let from = match &project.branch {
             Some(b) => format!("{b} (HEAD now)"),
             None => "HEAD now".into(),
         };
         let b = usize::from(agents.len() > 1);
+        // The form warns about uncommitted changes, so their count is asked for afresh.
+        self.request_git(project.path.clone(), Duration::from_secs(2));
         self.overlay = Some(Overlay::Duel(DuelView::Form(Box::new(DuelForm {
             project: project.path.clone(),
             name: project.name.clone(),
@@ -719,7 +730,7 @@ impl App {
 
     /// Copies the commands that inspect and merge the focused side to the clipboard.
     fn copy_duel_commands(&mut self, st: &CompareState) {
-        let text = duel::side_commands(&st.rec, st.side).join("\n");
+        let text = st.commands().join("\n");
         self.copy_notice(&text);
     }
 

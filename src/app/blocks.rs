@@ -7,7 +7,7 @@ use crate::term::blocks::{agent_payload, context_line, trim_blank_tail};
 impl App {
     /// The focused pane's view moves to the previous (`forward` false) or the next command.
     pub fn step_command(&mut self, forward: bool) {
-        let Some(id) = self.focused_pane() else { return };
+        let Some(id) = self.focused_pane() else { return self.no_pane() };
         let Some(pane) = self.panes.get(&id) else { return };
         let moved = pane.step_command(forward).is_some();
         let has_output = pane.last_output_block().is_some();
@@ -25,7 +25,7 @@ impl App {
 
     /// Copies the output of the focused pane's last finished command.
     pub fn copy_last_output(&mut self) {
-        let Some(id) = self.focused_pane() else { return };
+        let Some(id) = self.focused_pane() else { return self.no_pane() };
         let Some(pane) = self.panes.get(&id) else { return };
         let lines = pane.last_output_block().and_then(|b| pane.block_lines(&b));
         let Some(mut lines) = lines else { return self.no_command_output() };
@@ -40,7 +40,7 @@ impl App {
     /// one, led by the context line of that command (`~/app $ cargo test → exit 101`). The text is pasted, never
     /// run: the user presses Enter. The target is the agent in the same tab, else the one last sent to.
     pub fn send_last_output(&mut self) {
-        let Some(id) = self.focused_pane() else { return };
+        let Some(id) = self.focused_pane() else { return self.no_pane() };
         let Some(pane) = self.panes.get(&id) else { return };
         let block = pane.last_output_block();
         let selected = pane.selected_text();
@@ -75,10 +75,11 @@ impl App {
         in_tab.or_else(|| self.last_agent.filter(|p| agent(p)))
     }
 
+    fn no_pane(&mut self) {
+        self.no_op("no pane here — open a terminal tab first");
+    }
+
     fn no_command_output(&mut self) {
-        self.toast(
-            ToastLevel::Info,
-            "no command output in this pane (the shell sends no command marks, or nothing ran yet)",
-        );
+        self.toast(ToastLevel::Info, "no command output in this pane");
     }
 }

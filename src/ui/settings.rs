@@ -345,8 +345,9 @@ fn setting_row(buf: &mut Buffer, row: Rect, app: &App, key: SettingKey, selected
         let value = util::truncate(&app.setting_value(key), iw.saturating_sub(10) as usize);
         let vx = hud::put_right(buf, x + iw, y, &value, Style::default().fg(th.accent2).bg(bg));
         let end = draw_label(buf, vx.saturating_sub(x + 2));
+        // The hint is on the selected row's tint, where dim text would lose contrast.
         if selected && vx >= end + 12 {
-            hud::put_right(buf, vx, y, "⏎ choose  ", dim);
+            hud::put_right(buf, vx, y, "⏎ choose  ", Style::default().fg(th.fg).bg(bg));
         }
         return;
     }
@@ -381,7 +382,7 @@ fn chip(
     let x = span.right() - w;
     let hint = "⏎ choose  ";
     if selected && x >= span.x + util::width(hint) as u16 {
-        hud::put_right(buf, x, y, hint, th.dim().bg(row_bg));
+        hud::put_right(buf, x, y, hint, Style::default().fg(th.fg).bg(row_bg));
     }
     let rect = Rect::new(x, y, w, 1);
     hud::fill(buf, rect, Style::default().bg(bg).fg(fg));

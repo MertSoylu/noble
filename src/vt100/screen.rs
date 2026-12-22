@@ -7,6 +7,9 @@ const MODE_APPLICATION_CURSOR: u8 = 0b0000_0010;
 const MODE_HIDE_CURSOR: u8 = 0b0000_0100;
 const MODE_ALTERNATE_SCREEN: u8 = 0b0000_1000;
 const MODE_BRACKETED_PASTE: u8 = 0b0001_0000;
+// NOBLE: DECAWM turned off (inverted, so a new screen wraps) and insert mode (IRM)
+const MODE_NO_AUTOWRAP: u8 = 0b0010_0000;
+const MODE_INSERT: u8 = 0b0100_0000;
 
 /// The xterm mouse handling mode currently in use.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Default)]
@@ -77,6 +80,31 @@ pub enum CursorStyle {
     SteadyVerticalBar,
 }
 
+/// NOBLE: the G0 and G1 character sets (`true`: DEC special graphics, the line-drawing set ncurses programs use)
+/// and which of the two is shifted in (SO: G1, SI: G0).
+#[derive(Copy, Clone, Debug, Default)]
+struct Charsets {
+    special: [bool; 2],
+    shifted: bool,
+}
+
+impl Charsets {
+    /// `c` as the set that is shifted in shows it.
+    fn translate(self, c: char) -> char {
+        if !self.special[usize::from(self.shifted)] {
+            return c;
+        }
+        const GRAPHICS: [char; 32] = [
+            ' ', '◆', '▒', '␉', '␌', '␍', '␊', '°', '±', '␤', '␋', '┘', '┐', '┌', '└', '┼', '⎺', '⎻', '─', '⎼', '⎽',
+            '├', '┤', '┴', '┬', '│', '≤', '≥', 'π', '≠', '£', '·',
+        ];
+        match c {
+            '_'..='~' => GRAPHICS[usize::from(c as u8 - b'_')],
+            _ => c,
+        }
+    }
+}
+
 /// Represents the overall terminal state.
 #[derive(Clone, Debug)]
 pub struct Screen {
@@ -93,6 +121,9 @@ pub struct Screen {
 
     last_char: Option<char>,
     text_run: bool,
+
+    charsets: Charsets,
+    saved_charsets: Charsets,
 }
 
 impl Screen {
@@ -117,7 +148,29 @@ impl Screen {
 
             last_char: None,
             text_run: false,
+
+            charsets: Charsets::default(),
+            saved_charsets: Charsets::default(),
         }
+    }
+
+    /// NOBLE: whether text past the last column moves to the next row (DECAWM, on unless a program turned it off).
+    #[must_use]
+    pub fn autowrap(&self) -> bool {
+        !self.mode(MODE_NO_AUTOWRAP)
+    }
+
+    /// NOBLE: whether written text pushes the rest of the line to the right (insert mode, IRM).
+    #[must_use]
+    pub fn insert_mode(&self) -> bool {
+        self.mode(MODE_INSERT)
+    }
+
+    /// NOBLE: the program that ran is gone (the shell is back at its prompt): line drawing, autowrap off and insert
+    /// mode it may have left behind go, or the shell's own output would be garbled.
+    pub fn reset_program_modes(&mut self) {
+        self.charsets = Charsets::default();
+        self.clear_mode(MODE_NO_AUTOWRAP | MODE_INSERT);
     }
 
     /// Resizes the screen **without calling** the [`on_scroll`] callback.
@@ -762,11 +815,13 @@ impl Screen {
     fn save_cursor(&mut self) {
         self.grid_mut().save_cursor();
         self.saved_attrs = self.attrs;
+        self.saved_charsets = self.charsets;
     }
 
     fn restore_cursor(&mut self) {
         self.grid_mut().restore_cursor();
         self.attrs = self.saved_attrs;
+        self.charsets = self.saved_charsets;
     }
 
     fn set_mode(&mut self, mode: u8) {
@@ -1000,6 +1055,7 @@ impl<CB: crate::vt100::Callbacks> WrappedScreen<CB> {
 
     pub fn text(&mut self, c: char) {
         let screen = &mut self.screen;
+        let c = screen.charsets.translate(c);
         let pos = screen.grid().pos();
         let attrs = screen.attrs;
 
@@ -1025,11 +1081,18 @@ impl<CB: crate::vt100::Callbacks> WrappedScreen<CB> {
         let cell_was_wide;
 
         if width > 0 {
-            let wrap = screen.new_character_should_wrap(width);
-            let on_row = Self::on_row(screen, &mut self.callbacks);
-            screen.grid_mut().col_wrap(width, wrap, on_row);
-            // col_wrap always sets self.grid().pos() to a valid cell
+            if screen.autowrap() {
+                let wrap = screen.new_character_should_wrap(width);
+                let on_row = Self::on_row(screen, &mut self.callbacks);
+                screen.grid_mut().col_wrap(width, wrap, on_row);
+            } else {
+                screen.grid_mut().col_hold(width);
+            }
+            // col_wrap and col_hold leave self.grid().pos() on a valid cell
             base_pos = screen.grid().pos();
+            if screen.insert_mode() {
+                screen.grid_mut().insert_cells(width);
+            }
             cell_was_wide = screen.grid().drawing_cell(base_pos).unwrap().is_wide();
 
             screen.grid_mut().drawing_cell_mut(base_pos).unwrap().set(c, attrs);
@@ -1055,7 +1118,16 @@ impl<CB: crate::vt100::Callbacks> WrappedScreen<CB> {
 
             screen.grid_mut().drawing_cell_mut(base_pos).unwrap().append(c);
             let cell_is_wide = screen.grid().drawing_cell(base_pos).unwrap().is_wide();
-            if !cell_was_wide && cell_is_wide {
+            let cols = screen.grid().size().cols();
+            if !cell_was_wide && cell_is_wide && !screen.autowrap() && base_pos.col + 1 == cols && cols > 1 {
+                // NOBLE: a character that widens in the last column moves one cell left instead of wrapping
+                let attrs = screen.attrs;
+                let cell = screen.grid_mut().drawing_cell_mut(base_pos).unwrap();
+                let contents = cell.contents().to_string();
+                cell.clear(attrs);
+                base_pos.col -= 1;
+                screen.grid_mut().drawing_cell_mut(base_pos).unwrap().set_contents(&contents, attrs);
+            } else if !cell_was_wide && cell_is_wide {
                 let on_row = Self::on_row(screen, &mut self.callbacks);
                 screen.grid_mut().col_wrap(1, false, on_row);
                 // col_wrap always leaves self.grid().pos() on a valid cell,
@@ -1081,6 +1153,22 @@ impl<CB: crate::vt100::Callbacks> WrappedScreen<CB> {
 
     pub fn tab(&mut self) {
         self.screen.grid_mut().col_tab();
+    }
+
+    // CSI Z
+    pub fn cbt(&mut self, count: u16) {
+        self.screen.grid_mut().col_back_tab(count);
+    }
+
+    // SO / SI
+    pub(crate) fn shift_charset(&mut self, shifted: bool) {
+        self.screen.charsets.shifted = shifted;
+    }
+
+    // ESC ( x and ESC ) x
+    pub(crate) fn designate_charset(&mut self, slot: usize, designator: u8) {
+        // `0` is DEC special graphics; every other set is shown as ASCII
+        self.screen.charsets.special[slot] = designator == b'0';
     }
 
     pub fn lf(&mut self) {
@@ -1202,6 +1290,26 @@ impl<CB: crate::vt100::Callbacks> WrappedScreen<CB> {
         self.cha(col);
     }
 
+    // CSI h
+    pub(crate) fn sm(&mut self, params: &vte::Params, mut unhandled: impl FnMut(&mut Self)) {
+        for param in params {
+            match param {
+                [4] => self.screen.set_mode(MODE_INSERT),
+                _ => unhandled(self),
+            }
+        }
+    }
+
+    // CSI l
+    pub(crate) fn rm(&mut self, params: &vte::Params, mut unhandled: impl FnMut(&mut Self)) {
+        for param in params {
+            match param {
+                [4] => self.screen.clear_mode(MODE_INSERT),
+                _ => unhandled(self),
+            }
+        }
+    }
+
     // CSI b (REP - Repeat last printed character)
     pub(crate) fn rep(&mut self, count: u16) {
         if let Some(c) = self.screen.last_char {
@@ -1296,6 +1404,7 @@ impl<CB: crate::vt100::Callbacks> WrappedScreen<CB> {
             match param {
                 [1] => screen.set_mode(MODE_APPLICATION_CURSOR),
                 [6] => screen.grid_mut().set_origin_mode(true),
+                [7] => screen.clear_mode(MODE_NO_AUTOWRAP),
                 [9] => screen.set_mouse_mode(MouseProtocolMode::Press),
                 [25] => screen.clear_mode(MODE_HIDE_CURSOR),
                 [47] => screen.enter_alternate_grid(),
@@ -1330,6 +1439,7 @@ impl<CB: crate::vt100::Callbacks> WrappedScreen<CB> {
             match param {
                 [1] => screen.clear_mode(MODE_APPLICATION_CURSOR),
                 [6] => screen.grid_mut().set_origin_mode(false),
+                [7] => screen.set_mode(MODE_NO_AUTOWRAP),
                 [9] => screen.clear_mouse_mode(MouseProtocolMode::Press),
                 [25] => screen.set_mode(MODE_HIDE_CURSOR),
                 [47] => {

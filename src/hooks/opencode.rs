@@ -184,6 +184,12 @@ pub fn hook_arg(native: &str, input: &Value) -> Option<&'static str> {
             _ => None,
         };
     }
+    // The user interrupted the turn (Esc): OpenCode reports it as an error, but nothing failed.
+    if native == "session.error"
+        && input.pointer("/properties/error/name").and_then(Value::as_str) == Some("MessageAbortedError")
+    {
+        return Some(STOP);
+    }
     if native == "session.status" {
         return match input.pointer("/properties/status/type").and_then(Value::as_str)? {
             "busy" => Some(PROMPT),
@@ -529,6 +535,44 @@ mod tests {
         hook("session.unknown", "{}");
         let r = rec().unwrap();
         assert_eq!(r.event, "stop-failure", "unforwarded names change nothing");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// OpenCode 1.x reports a failed turn and then that the session is idle: the pane keeps the failure, until a new
+    /// prompt or another session. An interrupted turn (Esc) is reported as an error too, and is no failure.
+    #[test]
+    fn a_failed_turn_stays_failed_when_the_session_goes_idle() {
+        let data = temp("failed");
+        let hook = |native: &str, stdin: &str| run_cli(Agent::OpenCode, native, stdin, &data, Some("42"), Some("3"));
+        let event = || read_records(&data, 42).remove(&3).map(|r| r.event);
+        let status = |session: &str, kind: &str| {
+            let input = format!(r#"{{"properties":{{"sessionID":"{session}","status":{{"type":"{kind}"}}}}}}"#);
+            hook("session.status", &input);
+        };
+        let error = |name: &str| {
+            let input = format!(r#"{{"properties":{{"sessionID":"ses_1","error":{{"name":"{name}"}}}}}}"#);
+            hook("session.error", &input);
+        };
+        status("ses_1", "busy");
+        error("APIError");
+        status("ses_1", "idle");
+        hook("session.idle", r#"{"properties":{"sessionID":"ses_1"}}"#);
+        assert_eq!(event().as_deref(), Some("stop-failure"));
+        // The next turn ends as usual.
+        status("ses_1", "busy");
+        status("ses_1", "idle");
+        assert_eq!(event().as_deref(), Some("stop"));
+        // The idle status can come first: the error then replaces it.
+        error("APIError");
+        assert_eq!(event().as_deref(), Some("stop-failure"));
+        // Another session's idle is its own.
+        status("ses_2", "idle");
+        assert_eq!(event().as_deref(), Some("stop"));
+        status("ses_1", "busy");
+        error("MessageAbortedError");
+        assert_eq!(event().as_deref(), Some("stop"), "the user stopped it");
+        status("ses_1", "idle");
+        assert_eq!(event().as_deref(), Some("stop"));
         let _ = std::fs::remove_dir_all(&data);
     }
 

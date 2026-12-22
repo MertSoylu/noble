@@ -54,6 +54,24 @@ fn terminal_search_finds_scrollback() {
     app.run(Action::CloseTab);
 }
 
+/// Alt+digit is a tab shortcut in the search bar too, not text; a character typed with AltGr is text.
+#[test]
+fn alt_shortcuts_are_not_typed_into_the_search() {
+    let mut app = demo_app(110, 30);
+    app.new_tab(std::env::temp_dir(), None, Some("one".into()));
+    app.new_tab(std::env::temp_dir(), None, Some("two".into()));
+    app.run(Action::Search);
+    let press = |app: &mut App, c: char, mods: KeyModifiers| app.on_key(KeyEvent::new(KeyCode::Char(c), mods));
+    press(&mut app, '1', KeyModifiers::NONE);
+    press(&mut app, '@', KeyModifiers::CONTROL | KeyModifiers::ALT);
+    assert_eq!(app.search.as_ref().unwrap().query, "1@");
+    press(&mut app, '1', KeyModifiers::ALT);
+    assert!(app.search.is_none());
+    assert_eq!(app.view, noble::app::View::Term(0));
+    app.run(Action::CloseTab);
+    app.run(Action::CloseTab);
+}
+
 /// Output that arrives while the search bar is open must not throw the next jump off: the matches and
 /// the history length follow the output, so the match lands in the middle of the screen.
 #[test]

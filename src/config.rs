@@ -1039,29 +1039,93 @@ pub fn set_value_checked(text: &str, section: &str, key: &str, value_toml: &str)
     Ok(updated)
 }
 
+/// What an old `[[launchers]]` block held besides the keys NOBLE writes; it stays with the launcher of the same
+/// command.
+#[derive(Default)]
+struct OldLauncher {
+    command: Option<String>,
+    /// Comment lines above its header, after the launcher block before it.
+    lead: Vec<String>,
+    /// The block's own comments.
+    notes: Vec<String>,
+    /// Its other keys, with the lines of their values.
+    keys: Vec<String>,
+    /// Its lines, for reading `command`.
+    body: String,
+}
+
 /// Replaces every `[[launchers]]` block (also spelled `[[ launchers ]]`) with the given list; everything else
 /// (comments included) is preserved, and so are the file's line endings. The blocks go where the first one was,
-/// or at the end.
+/// or at the end. A block's comments and other keys stay with the launcher of the same command, the comments of a
+/// removed launcher after the blocks.
 pub fn set_launchers(text: &str, list: &[Launcher]) -> String {
     if let Some(rest) = text.strip_prefix(BOM) {
         return format!("{BOM}{}", set_launchers(rest, list));
     }
     let mut out: Vec<String> = Vec::new();
     let mut insert_at = None;
+    let mut old: Vec<OldLauncher> = Vec::new();
     let mut in_block = false;
+    // Comment and blank lines in a block, not placed yet: after its last key they belong to what follows.
+    let mut pending: Vec<String> = Vec::new();
+    let mut string_open: Option<&'static str> = None;
+    let mut depth = 0;
+    // The assignment whose value goes on is one NOBLE writes.
+    let mut ours = false;
     for line in text.lines() {
         let trimmed = line.trim();
-        if trimmed.starts_with('[') {
+        let (in_string, inside) = (string_open.is_some(), string_open.is_some() || depth > 0);
+        string_open = multiline_after(line, string_open);
+        depth = match (inside, in_string) {
+            (false, _) => value_depth(line),
+            (true, true) => depth,
+            (true, false) => bracket_depth(line, depth),
+        };
+        if !inside && trimmed.starts_with('[') {
             in_block = array_header_name(line).as_deref() == Some("launchers");
             if in_block {
-                // The block content (trailing blank lines included) is skipped.
                 insert_at.get_or_insert(out.len());
-                continue;
+                let mut block = OldLauncher::default();
+                let first = pending.iter().position(|l| !l.trim().is_empty());
+                let last = pending.iter().rposition(|l| !l.trim().is_empty());
+                if let (Some(first), Some(last)) = (first, last) {
+                    block.lead = pending[first..=last].to_vec();
+                }
+                pending.clear();
+                block.notes.extend(comment_start(line).map(|i| line[i..].to_string()));
+                old.push(block);
+            } else {
+                out.append(&mut pending);
+                out.push(line.to_string());
+            }
+            continue;
+        }
+        let Some(block) = old.last_mut().filter(|_| in_block) else {
+            out.push(line.to_string());
+            continue;
+        };
+        block.body.push_str(line);
+        block.body.push('\n');
+        if inside {
+            if !ours {
+                block.keys.push(line.to_string());
+            }
+        } else if trimmed.is_empty() || trimmed.starts_with('#') {
+            pending.push(line.to_string());
+        } else {
+            block.notes.extend(pending.drain(..).filter(|l| !l.trim().is_empty()));
+            ours = matches!(assignment_key(line).as_deref(), Some("key" | "name" | "command" | "show"));
+            if !ours {
+                block.keys.push(line.to_string());
+            } else {
+                block.notes.extend(comment_start(line).map(|i| line[i..].to_string()));
             }
         }
-        if !in_block {
-            out.push(line.to_string());
-        }
+    }
+    out.append(&mut pending);
+    for block in &mut old {
+        let table = toml::from_str::<toml::Table>(&block.body).ok();
+        block.command = table.and_then(|t| t.get("command")?.as_str().map(str::to_string));
     }
     let quote = |s: &str| toml::Value::String(s.to_string()).to_string();
     let mut blocks = Vec::new();
@@ -1069,12 +1133,24 @@ pub fn set_launchers(text: &str, list: &[Launcher]) -> String {
         if i > 0 {
             blocks.push(String::new());
         }
+        let found = old.iter().position(|o| o.command.as_deref() == Some(l.command.as_str()));
+        let mut kept = found.map(|at| old.remove(at)).unwrap_or_default();
+        blocks.append(&mut kept.lead);
         blocks.push("[[launchers]]".into());
+        blocks.append(&mut kept.notes);
         blocks.push(format!("key = {}", quote(&l.key)));
         blocks.push(format!("name = {}", quote(&l.name)));
         blocks.push(format!("command = {}", quote(&l.command)));
         if !l.show {
             blocks.push("show = false".into());
+        }
+        blocks.append(&mut kept.keys);
+    }
+    for gone in old {
+        let comments: Vec<String> = gone.lead.into_iter().chain(gone.notes).collect();
+        if !comments.is_empty() {
+            blocks.push(String::new());
+            blocks.extend(comments);
         }
     }
     let at = insert_at.unwrap_or_else(|| {
@@ -1460,6 +1536,29 @@ providers = [\"claude\", \"gemini\"]
         // No comment at all: only the new value remains.
         let out = set_value("[general]\noperator = \"a #b\"\n", "general", "operator", "\"c\"");
         assert_eq!(out, "[general]\noperator = \"c\"\n");
+    }
+
+    #[test]
+    fn set_launchers_keeps_comments_and_other_keys() {
+        let tail = "# my note about codex\n\n# ── My projects ──\n# keep these roots in sync\n[projects]\nroots = []\n";
+        let text = format!(
+            "# mine\n[[launchers]] # main\nkey = \"c\"\nname = \"claude\"\ncommand = \"claude\" # careful\n\
+             extra = [\n  1,\n]\n\n# aider below\n[[launchers]]\n# work account\nkey = \"a\"\nname = \"aider\"\n\
+             command = \"aider\"\n{tail}"
+        );
+        let mut list = parse(&text).unwrap().launchers;
+        list[0].show = false;
+        let out = set_launchers_checked(&text, &list).unwrap();
+        assert!(out.ends_with(tail), "what follows the blocks stays before the next section:\n{out}");
+        assert!(out.contains("# mine\n[[launchers]]\n# main\n# careful\nkey = \"c\""), "{out}");
+        assert!(out.contains("show = false\nextra = [\n  1,\n]\n"), "{out}");
+        assert!(out.contains("# aider below\n[[launchers]]\n# work account\nkey = \"a\""), "{out}");
+        assert_eq!(set_launchers(&out, &list), out, "a second save changes nothing");
+        // A removed launcher leaves its comments behind, and they join no other block's keys.
+        list.retain(|l| l.command != "aider");
+        let out = set_launchers_checked(&out, &list).unwrap();
+        assert!(out.contains("# aider below\n# work account\n") && !out.contains("name = \"aider\""), "{out}");
+        assert!(out.ends_with(tail), "{out}");
     }
 
     /// A section header with a trailing comment is still the section (no duplicate table).

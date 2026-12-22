@@ -2,31 +2,36 @@
 
 use std::path::PathBuf;
 
-use super::{App, Notice, Overlay, SettingItem, ToastLevel, ToastTarget, View};
+use super::{App, Notice, Overlay, SettingItem, SettingKey, ToastLevel, ToastTarget, View};
 use crate::keys::Action;
+use crate::term::TabId;
 use crate::util;
 
 /// Palette commands remembered for the empty query (`UiStateData::palette_recent`).
 const RECENT_LIMIT: usize = 10;
+/// How every Settings row of the palette starts; a query is matched against the name after it.
+const SETTING_PREFIX: &str = "Setting: ";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum PaletteCmd {
     Action(Action),
-    GoTab(usize),
+    /// Tabs, launchers and workspaces are named, not numbered: their places can change while the palette is open.
+    GoTab(TabId),
     OpenProject(PathBuf),
+    /// The launcher that runs `command`, in a new tab in `path`.
     Launch {
-        launcher: usize,
+        command: String,
         path: PathBuf,
     },
-    /// A launcher in a new split of the focused pane.
-    LaunchSplit(usize),
+    /// A launcher (by its command) in a new split of the focused pane.
+    LaunchSplit(String),
     /// A quick task of a project (`Project::tasks`) in a new tab in its folder.
     RunTask {
         path: PathBuf,
         command: String,
     },
     Theme(&'static str),
-    Workspace(usize),
+    Workspace(String),
     DeleteWorkspace(String),
     OpenDir(PathBuf),
     /// A past notification (`notifications`): Enter follows its target, as a click on the toast does, or copies
@@ -59,6 +64,10 @@ fn level_name(level: ToastLevel) -> &'static str {
 }
 
 pub struct PaletteState {
+    /// The box's title, set by what opened it: the command palette or one of its lists.
+    pub title: &'static str,
+    /// What the empty query line says.
+    pub placeholder: &'static str,
     pub query: String,
     pub selected: usize,
     pub all: Vec<PaletteItem>,
@@ -86,36 +95,152 @@ impl PaletteState {
             self.positions = vec![Vec::new(); matches.len()];
             self.matches = matches;
         } else {
-            let mut scored: Vec<(usize, i32, Vec<usize>)> = self
+            let mut scored: Vec<(Quality, u8, i32, usize, Vec<usize>)> = self
                 .all
                 .iter()
                 .enumerate()
                 .filter_map(|(i, it)| {
-                    let title = util::fuzzy_match(q, &it.title);
-                    // The group is matched too (`THEME`), and wins ties; only title letters are marked.
-                    let tagged = util::fuzzy_match(q, &format!("{} {}", it.group, it.title));
-                    let offset = it.group.chars().count() + 1;
-                    let (score, marks) = match (title, tagged) {
-                        (None, None) => return None,
-                        (Some(t), None) => t,
-                        (None, Some((s, p))) => (s - 4, p.into_iter().filter_map(|x| x.checked_sub(offset)).collect()),
-                        (Some(t), Some((s, p))) if s - 4 >= t.0 => {
-                            (s - 4, p.into_iter().filter_map(|x| x.checked_sub(offset)).collect())
-                        }
-                        (Some(t), Some(_)) => t,
-                    };
-                    Some((i, score, marks))
+                    let (quality, score, marks) = match_item(q, it)?;
+                    Some((quality, standing(&it.cmd), score, i, marks))
                 })
                 .collect();
-            scored.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-            self.matches = scored.iter().map(|(i, _, _)| *i).collect();
-            self.positions = scored.into_iter().map(|(_, _, marks)| marks).collect();
+            scored.sort_by_key(|(quality, standing, score, i, _)| (*quality, *standing, std::cmp::Reverse(*score), *i));
+            self.matches = scored.iter().map(|m| m.3).collect();
+            self.positions = scored.into_iter().map(|m| m.4).collect();
         }
         self.selected = self.selected.min(self.matches.len().saturating_sub(1));
     }
 
     pub fn current(&self) -> Option<&PaletteItem> {
         self.all.get(*self.matches.get(self.selected)?)
+    }
+}
+
+/// How well a query matches a row: the first thing the palette sorts by (lower is better).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Quality {
+    /// The query stands at the start of a word (or each of its words does, in order), or starts a hidden word.
+    Word,
+    /// The query stands somewhere inside a word.
+    Inside,
+    /// The query starts the row's group tag (`theme`, `set`).
+    Tag,
+    /// The query's letters are scattered through the title.
+    Scattered,
+}
+
+/// How `query` matches a row, if it does: the quality, `fuzzy_match`'s score (the order within a quality) and the
+/// title chars to mark.
+fn match_item(query: &str, it: &PaletteItem) -> Option<(Quality, i32, Vec<usize>)> {
+    // A setting is matched by its name only: not the prefix they all share, nor its value ("on" is no name).
+    let setting = it.title.strip_prefix(SETTING_PREFIX).filter(|_| matches!(it.cmd, PaletteCmd::Setting(_)));
+    let (text, before, name) = match setting {
+        Some(rest) => {
+            let text = rest.find(" (").map_or(rest, |at| &rest[..at]);
+            (text, SETTING_PREFIX.chars().count(), setting_name(query))
+        }
+        None => (it.title.as_str(), 0, query),
+    };
+    let fuzzy = util::fuzzy_match(name, text);
+    let score = fuzzy.as_ref().map_or(0, |m| m.0);
+    let shifted = |marks: Vec<usize>| marks.into_iter().map(|i| i + before).collect::<Vec<_>>();
+    let together = contiguous_match(name, text);
+    if let Some((Quality::Word, marks)) = together {
+        return Some((Quality::Word, score, shifted(marks)));
+    }
+    let typed = query.to_lowercase();
+    if let PaletteCmd::Action(a) = it.cmd
+        && let Some(word) = hidden_words(a).into_iter().find(|w| w.starts_with(&typed))
+    {
+        // Scored as a later word of the title would be; no title letters to mark.
+        let score = util::fuzzy_score(query, &format!(" {word}")).unwrap_or(0) - it.title.chars().count() as i32 / 8;
+        return Some((Quality::Word, score, Vec::new()));
+    }
+    if let Some((quality, marks)) = together {
+        return Some((quality, score, shifted(marks)));
+    }
+    let tag = it.group.to_lowercase().starts_with(&typed)
+        || matches!(it.cmd, PaletteCmd::Setting(_)) && "settings".starts_with(&typed);
+    if tag {
+        return Some((Quality::Tag, score, Vec::new()));
+    }
+    fuzzy.map(|(score, marks)| (Quality::Scattered, score, shifted(marks)))
+}
+
+/// `Word` or `Inside` when the query stands unbroken in `text` (or each of its words starts a later word of it), with
+/// the char positions it covers.
+fn contiguous_match(query: &str, text: &str) -> Option<(Quality, Vec<usize>)> {
+    // One lowercase char per char, as `util::fuzzy_match` does, so positions index `text` as it is written.
+    let lower = |c: char| c.to_lowercase().next().unwrap_or(c);
+    let orig: Vec<char> = text.chars().collect();
+    let hay: Vec<char> = orig.iter().map(|c| lower(*c)).collect();
+    let words: Vec<Vec<char>> = query.split_whitespace().map(|w| w.chars().map(lower).collect()).collect();
+    let phrase: Vec<char> = words.join(&' ');
+    if phrase.is_empty() {
+        return None;
+    }
+    let starts_word =
+        |i: usize| i == 0 || !orig[i - 1].is_alphanumeric() || (orig[i].is_uppercase() && orig[i - 1].is_lowercase());
+    let word_at =
+        |needle: &[char], from: usize| (from..hay.len()).find(|&i| starts_word(i) && hay[i..].starts_with(needle));
+    let covered = |at: usize| (at..at + phrase.len()).filter(|&i| hay[i] != ' ').collect::<Vec<_>>();
+    if let Some(at) = word_at(&phrase, 0) {
+        return Some((Quality::Word, covered(at)));
+    }
+    // "split right" names "Split Pane Right".
+    let mut from = 0;
+    let mut marks = Vec::new();
+    let in_order = words.len() > 1
+        && words.iter().all(|w| {
+            let at = word_at(w, from);
+            if let Some(at) = at {
+                marks.extend(at..at + w.len());
+                from = at + w.len();
+            }
+            at.is_some()
+        });
+    if in_order {
+        return Some((Quality::Word, marks));
+    }
+    let at = hay.windows(phrase.len()).position(|w| w == phrase)?;
+    Some((Quality::Inside, covered(at)))
+}
+
+/// The name in "setting <name>" (or "set", "settings"); the query itself otherwise.
+fn setting_name(query: &str) -> &str {
+    match query.split_once(char::is_whitespace) {
+        Some((word, name)) if word.len() >= 3 && "settings".starts_with(&word.to_lowercase()) => name.trim_start(),
+        _ => query,
+    }
+}
+
+/// Words that find an action besides its title: its id in config.toml and what else people call it.
+fn hidden_words(a: Action) -> Vec<String> {
+    let more: &[&str] = match a {
+        Action::Help => &["shortcuts", "keys"],
+        Action::Quit => &["exit"],
+        Action::Search => &["find"],
+        _ => &[],
+    };
+    std::iter::once(a.id()).chain(more.iter().map(|w| w.to_string())).collect()
+}
+
+/// The order of rows that match equally well: actions, launchers, tabs and the rest come before settings; saving a
+/// workspace comes after restoring one, and deleting one last.
+fn standing(cmd: &PaletteCmd) -> u8 {
+    match cmd {
+        PaletteCmd::Action(Action::SaveWorkspace) => 1,
+        PaletteCmd::Setting(_) | PaletteCmd::DeleteWorkspace(_) => 2,
+        _ => 0,
+    }
+}
+
+/// A setting's name in the palette: a row under "Show AI usage" says so ("AI usage · Codex" switches what Home
+/// shows, not Codex).
+fn setting_name_of(key: SettingKey) -> String {
+    match key.parent() {
+        Some(SettingKey::AiEnabled) => format!("AI usage · {}", key.label()),
+        _ => key.label().to_string(),
     }
 }
 
@@ -234,32 +359,32 @@ impl App {
                     .filter(|n| *n <= 9)
                     .and_then(|n| self.keymap.hint(Action::GoTab(n)))
                     .unwrap_or_default(),
-                cmd: PaletteCmd::GoTab(i + 1),
+                cmd: PaletteCmd::GoTab(self.tabs[i].id),
             });
         }
         if let Some(cwd) = self.focused_cwd().filter(|_| in_term) {
             // In a terminal the launchers act on the focused pane's directory, not on Home's selected project.
-            for (i, l) in self.quick_launchers() {
+            for (_, l) in self.quick_launchers() {
                 items.push(PaletteItem {
                     title: format!("Launch {} here", l.name),
                     group: "RUN",
                     hint: String::new(),
-                    cmd: PaletteCmd::Launch { launcher: i, path: cwd.clone() },
+                    cmd: PaletteCmd::Launch { command: l.command.clone(), path: cwd.clone() },
                 });
                 items.push(PaletteItem {
                     title: format!("Launch {} in split", l.name),
                     group: "RUN",
                     hint: String::new(),
-                    cmd: PaletteCmd::LaunchSplit(i),
+                    cmd: PaletteCmd::LaunchSplit(l.command.clone()),
                 });
             }
         } else if let Some(p) = self.selected_project().filter(|_| !in_term) {
-            for (i, l) in self.quick_launchers() {
+            for (_, l) in self.quick_launchers() {
                 items.push(PaletteItem {
                     title: format!("Launch {} in {}", l.name, p.name),
                     group: "RUN",
                     hint: l.key.clone(),
-                    cmd: PaletteCmd::Launch { launcher: i, path: p.path.clone() },
+                    cmd: PaletteCmd::Launch { command: l.command.clone(), path: p.path.clone() },
                 });
             }
             items.extend(task_items(p));
@@ -272,12 +397,12 @@ impl App {
                 cmd: PaletteCmd::OpenProject(p.path.clone()),
             });
         }
-        for (i, w) in self.workspaces.list.iter().enumerate() {
+        for w in &self.workspaces.list {
             items.push(PaletteItem {
-                title: format!("Restore workspace: {}", w.name),
+                title: format!("Restore Workspace: {}", w.name),
                 group: "WORK",
-                hint: format!("{} tabs", w.tabs.len()),
-                cmd: PaletteCmd::Workspace(i),
+                hint: if w.tabs.len() == 1 { "1 tab".into() } else { format!("{} tabs", w.tabs.len()) },
+                cmd: PaletteCmd::Workspace(w.name.clone()),
             });
             items.push(PaletteItem {
                 title: format!("Delete Workspace: {}", w.name),
@@ -302,7 +427,7 @@ impl App {
         for item in self.all_settings_items() {
             if let SettingItem::Setting(key) = item {
                 items.push(PaletteItem {
-                    title: format!("Setting: {} ({})", key.label(), self.setting_value(key)),
+                    title: format!("{SETTING_PREFIX}{} ({})", setting_name_of(key), self.setting_value(key)),
                     group: "SET",
                     hint: String::new(),
                     cmd: PaletteCmd::Setting(item),
@@ -348,12 +473,12 @@ impl App {
                 cmd: PaletteCmd::Notice { text: n.text.clone(), target: n.target.clone(), level: n.level },
             })
             .collect();
-        self.open_palette_on(items);
+        self.open_palette_on("NOTIFICATIONS", "filter notifications", items);
     }
 
     pub fn open_palette(&mut self) {
         let all = self.palette_items();
-        self.open_palette_on(all);
+        self.open_palette_on("COMMAND", "type a command, project, tab or theme", all);
     }
 
     /// The palette listing only the selected project's tasks: Home's `T`. Nothing opens without tasks.
@@ -361,17 +486,17 @@ impl App {
         let Some(p) = self.selected_project() else { return };
         let tasks = task_items(p);
         if !tasks.is_empty() {
-            self.open_palette_on(tasks);
+            self.open_palette_on("TASKS", "filter tasks", tasks);
         }
     }
 
     /// The palette listing only the tabs: the tab bar's "+N" chip, for the tabs the bar has no room for.
     pub fn open_tab_list(&mut self) {
         let tabs = self.palette_items().into_iter().filter(|i| matches!(i.cmd, PaletteCmd::GoTab(_))).collect();
-        self.open_palette_on(tabs);
+        self.open_palette_on("TABS", "filter tabs", tabs);
     }
 
-    fn open_palette_on(&mut self, all: Vec<PaletteItem>) {
+    fn open_palette_on(&mut self, title: &'static str, placeholder: &'static str, all: Vec<PaletteItem>) {
         // The recent commands that are in this list, as indices into it (most recent first).
         let keys: Vec<Option<String>> = all.iter().map(|i| self.palette_key(&i.cmd)).collect();
         let recent = self
@@ -381,8 +506,16 @@ impl App {
             .iter()
             .filter_map(|k| keys.iter().position(|key| key.as_deref() == Some(k.as_str())))
             .collect();
-        let mut st =
-            PaletteState { query: String::new(), selected: 0, all, matches: Vec::new(), positions: Vec::new(), recent };
+        let mut st = PaletteState {
+            title,
+            placeholder,
+            query: String::new(),
+            selected: 0,
+            all,
+            matches: Vec::new(),
+            positions: Vec::new(),
+            recent,
+        };
         st.refilter();
         self.overlay = Some(Overlay::Palette(st));
     }
@@ -395,22 +528,27 @@ impl App {
             PaletteCmd::Action(a) => a.id(),
             PaletteCmd::GoTab(_) | PaletteCmd::Notice { .. } => return None,
             PaletteCmd::OpenProject(p) => format!("project:{}", p.display()),
-            PaletteCmd::Launch { launcher, path } => {
-                let name = self.launchers.get(*launcher).map_or(launcher.to_string(), |(l, _)| l.name.clone());
-                format!("launch:{name}:{}", path.display())
+            PaletteCmd::Launch { command, path } => {
+                let (l, _) = &self.launchers[self.launcher_running(command)?];
+                format!("launch:{}:{}", l.name, path.display())
             }
-            PaletteCmd::LaunchSplit(i) => {
-                let name = self.launchers.get(*i).map_or(i.to_string(), |(l, _)| l.name.clone());
-                format!("launch_split:{name}")
+            PaletteCmd::LaunchSplit(command) => {
+                let (l, _) = &self.launchers[self.launcher_running(command)?];
+                format!("launch_split:{}", l.name)
             }
             PaletteCmd::RunTask { path, command } => format!("task:{}:{command}", path.display()),
             PaletteCmd::Theme(name) => format!("theme:{name}"),
-            PaletteCmd::Workspace(i) => format!("workspace:{}", self.workspaces.list.get(*i)?.name),
+            PaletteCmd::Workspace(name) => format!("workspace:{name}"),
             PaletteCmd::DeleteWorkspace(name) => format!("delete_workspace:{name}"),
             PaletteCmd::OpenDir(p) => format!("dir:{}", p.display()),
             PaletteCmd::Setting(SettingItem::Setting(key)) => format!("setting:{key:?}"),
             PaletteCmd::Setting(_) => return None,
         })
+    }
+
+    /// The index of the launcher that runs `command`; `None` once the config no longer has it.
+    fn launcher_running(&self, command: &str) -> Option<usize> {
+        self.launchers.iter().position(|(l, _)| l.command == command)
     }
 
     /// Puts a command first in the recent list (kept to `RECENT_LIMIT`, written to `state.json`).
@@ -426,15 +564,40 @@ impl App {
     pub fn run_palette(&mut self, cmd: PaletteCmd) {
         self.remember_palette_cmd(&cmd);
         match cmd {
-            PaletteCmd::Setting(item) => self.enter_setting(item),
+            PaletteCmd::Setting(item) => {
+                self.enter_setting(item);
+                // A switch flips without its row in view: say what it is now.
+                if let SettingItem::Setting(key) = item
+                    && key.is_toggle()
+                {
+                    let value = self.setting_value(key).to_lowercase();
+                    self.toast(ToastLevel::Info, format!("{}: {value}", setting_name_of(key)));
+                }
+            }
             PaletteCmd::Action(a) => self.run(a),
-            PaletteCmd::GoTab(n) => self.go_tab(n),
+            PaletteCmd::GoTab(id) => {
+                if let Some(i) = self.tab_index(id) {
+                    self.go_tab(i + 1);
+                }
+            }
             PaletteCmd::OpenProject(p) => self.open_project_shell(p),
-            PaletteCmd::Launch { launcher, path } => self.launch(launcher, Some(path)),
-            PaletteCmd::LaunchSplit(i) => self.launch_in_split(i),
+            PaletteCmd::Launch { command, path } => {
+                if let Some(i) = self.launcher_running(&command) {
+                    self.launch(i, Some(path));
+                }
+            }
+            PaletteCmd::LaunchSplit(command) => {
+                if let Some(i) = self.launcher_running(&command) {
+                    self.launch_in_split(i);
+                }
+            }
             PaletteCmd::RunTask { path, command } => self.run_task(path, &command),
             PaletteCmd::Theme(name) => self.set_theme(name),
-            PaletteCmd::Workspace(i) => self.restore_workspace(i),
+            PaletteCmd::Workspace(name) => {
+                if let Some(i) = self.workspaces.list.iter().position(|w| w.name == name) {
+                    self.restore_workspace(i);
+                }
+            }
             PaletteCmd::DeleteWorkspace(name) => self.request_delete_workspace(name),
             PaletteCmd::Notice { text, target, .. } => match target {
                 Some(target) if self.toast_target_open(&target) => self.follow_toast(target),
@@ -467,8 +630,16 @@ mod tests {
     }
 
     fn state(query: &str, all: Vec<PaletteItem>, recent: Vec<usize>) -> PaletteState {
-        let mut st =
-            PaletteState { query: query.into(), selected: 0, all, matches: Vec::new(), positions: Vec::new(), recent };
+        let mut st = PaletteState {
+            title: "COMMAND",
+            placeholder: "",
+            query: query.into(),
+            selected: 0,
+            all,
+            matches: Vec::new(),
+            positions: Vec::new(),
+            recent,
+        };
         st.refilter();
         st
     }
@@ -492,5 +663,24 @@ mod tests {
         let st = state("tab", vec![item("TAB", "Open Folder")], Vec::new());
         assert_eq!(st.matches, vec![0]);
         assert!(st.positions[0].is_empty());
+    }
+
+    #[test]
+    fn whole_words_come_before_pieces_and_scattered_letters() {
+        let all = vec![
+            item("A", "Copy text on select"),
+            item("A", "Retab the file"),
+            item("TAB", "Open Folder"),
+            item("A", "Close Tab"),
+        ];
+        // A word start, then inside a word, then the group tag; "Copy text on select" has no t-a-b at all.
+        let st = state("tab", all.clone(), Vec::new());
+        assert_eq!(st.matches, vec![3, 1, 2]);
+        assert_eq!(st.positions[0], vec![6, 7, 8]);
+        assert_eq!(st.positions[1], vec![2, 3, 4]);
+        // Each word of the query starting a word of the title counts as a word match.
+        let st = state("co sel", all, Vec::new());
+        assert_eq!(st.matches, vec![0]);
+        assert_eq!(st.positions[0], vec![0, 1, 13, 14, 15]);
     }
 }

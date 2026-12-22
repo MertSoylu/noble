@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 
-use super::input::ctrl_held;
+use super::input::{alt_held, ctrl_held};
 use super::{App, Hit, LinkHover, SearchState, ToastLevel};
 use crate::term::layout::PaneId;
 use crate::term::link;
@@ -217,7 +217,8 @@ impl App {
                 s.detached = None;
                 self.refresh_search();
             }
-            KeyCode::Char(c) if !ctrl => {
+            // An Alt shortcut (alt+1 …) runs as anywhere else; a character typed with AltGr is text.
+            KeyCode::Char(c) if !ctrl && !alt_held(&k) => {
                 if s.query.chars().count() < 80 {
                     s.query.push(c);
                 }

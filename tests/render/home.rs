@@ -261,7 +261,9 @@ fn project_card_shows_pull_request_and_ports() {
         checks,
     };
     let answer = |app: &mut App, info: Option<PrInfo>| {
-        app.prs.insert(project.path.clone(), PrEntry { branch: project.branch.clone(), info, fetched: Instant::now() });
+        let (asked, branch) = (project.branch.clone().unwrap_or_default(), project.branch.clone());
+        app.prs
+            .insert(project.path.clone(), PrEntry { asked, branch, confirmed: false, info, fetched: Instant::now() });
     };
     answer(&mut app, Some(pr(Checks { passed: 12, failed: 0, pending: 0 })));
     app.ports.insert(project.path.clone(), vec![3000, 5173]);
@@ -313,9 +315,10 @@ fn footer_pull_request_is_drawn_whole_or_not_at_all() {
         branch: project.branch.clone().unwrap_or_default(),
         checks: Checks { passed: 12, failed: 0, pending: 0 },
     };
+    let (asked, branch) = (project.branch.clone().unwrap_or_default(), project.branch.clone());
     app.prs.insert(
         project.path.clone(),
-        PrEntry { branch: project.branch.clone(), info: Some(info), fetched: Instant::now() },
+        PrEntry { asked, branch, confirmed: false, info: Some(info), fetched: Instant::now() },
     );
     app.ports.insert(project.path.clone(), vec![3000, 5173]);
     let mut footer_pr = false;
@@ -447,7 +450,8 @@ fn bridge_shows_agent_sessions_and_usage_graph() {
     let text = render(&mut app, 160, 45);
     save("bridge-agents-160x45", &text);
     assert!(text.contains("claude running"), "{text}");
-    assert!(text.contains("agentdemo ●"), "{text}");
+    // The same mark as its tab and pane title: ○ for an agent known by name only.
+    assert!(text.contains("agentdemo ○") && text.contains("○ claude"), "{text}");
     assert!(!text.contains("24h"), "{text}");
     for (w, h) in SIZES {
         render(&mut app, w, h);
@@ -1031,7 +1035,7 @@ fn remove_and_add_projects() {
     click(&mut app, row.x + 1, row.y);
     // Removing asks first and names the project; nothing changes until Yes.
     let text = render(&mut app, 110, 30);
-    assert!(text.contains("REMOVE PROJECT") && text.contains("“demo”") && text.contains("A on Home adds it back"));
+    assert!(text.contains("REMOVE PROJECT") && text.contains("“demo”") && text.contains("a on Home adds it back"));
     assert!(app.projects.iter().any(|p| p.path == demo), "still listed before the confirm");
     key(&mut app, KeyCode::Char('y'));
     assert!(app.overlay.is_none());
@@ -1495,7 +1499,7 @@ fn bridge_lists_background_claude_sessions() {
     assert!(text.contains("BACKGROUND"), "{text}");
     assert!(!text.contains("claude bg"), "the rows do not repeat the label: {text}");
     let row = |name: &str| text.lines().find(|l| l.contains(name)).unwrap_or_default().to_string();
-    assert!(row("Fix the build").contains("● Fix the build") && row("Fix the build").contains("running"), "{text}");
+    assert!(row("Fix the build").contains("… Fix the build") && row("Fix the build").contains("running"), "{text}");
     assert!(row("Broken migration").contains("✗ Broken migration") && row("Broken migration").contains("failed"));
     let header = text.lines().position(|l| l.contains("BACKGROUND")).expect("header row");
     let first = text.lines().position(|l| l.contains("Fix the build")).expect("first row");

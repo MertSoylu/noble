@@ -89,14 +89,14 @@ impl App {
         } else if !self.agents_found.contains(&agent) {
             self.toast(ToastLevel::Warn, format!("{} is not installed on this machine", agent.name()));
         } else if self.agent_settings_file(agent).is_some() {
-            self.install_agent_hooks(&[agent]);
+            self.install_agent_hooks(&[agent], false);
         }
     }
 
-    /// Installs the hooks of each agent given (the offer's accept, a popup row). One toast names the agents that got
-    /// them, failures are toasts too, and Codex's trust notice follows its install (it runs user hooks only after
-    /// `/hooks` trusts them).
-    pub(super) fn install_agent_hooks(&mut self, agents: &[Agent]) {
+    /// Installs the hooks of each agent given (the offer's accept when `offer`, else a popup row). One toast names
+    /// the agents that got them, failures are toasts too, and Codex's trust notice follows its install (it runs user
+    /// hooks only after `/hooks` trusts them).
+    pub(super) fn install_agent_hooks(&mut self, agents: &[Agent], offer: bool) {
         let base = crate::hooks::command_base();
         let mut done = Vec::new();
         for &agent in agents {
@@ -109,9 +109,8 @@ impl App {
                 Err(e) => self.toast(ToastLevel::Error, e),
             }
         }
-        let names: Vec<&str> = done.iter().filter(|a| **a != Agent::Codex).map(|a| a.name()).collect();
-        if !names.is_empty() {
-            self.toast(ToastLevel::Ok, format!("hooks installed for {} · applies to new sessions", names.join(", ")));
+        if let Some(note) = installed_note(&done, offer) {
+            self.toast(ToastLevel::Ok, note);
         }
         if done.contains(&Agent::Codex) {
             self.announce_hook_install(Agent::Codex);
@@ -130,10 +129,34 @@ impl App {
     }
 }
 
+/// The toast after an install. The one-time offer writes into several agents' settings at one click, so it names
+/// them all and says where to turn them off; a popup row names its own agent (Codex's trust notice speaks for Codex).
+fn installed_note(done: &[Agent], offer: bool) -> Option<String> {
+    let names: Vec<&str> = done.iter().filter(|a| offer || **a != Agent::Codex).map(|a| a.name()).collect();
+    let after = if offer { "change in Settings" } else { "applies to new sessions" };
+    let added = if offer { "status hooks added for" } else { "hooks installed for" };
+    (!names.is_empty()).then(|| format!("{added} {} · {after}", names.join(", ")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::Config;
+
+    #[test]
+    fn the_install_toast_names_what_happened() {
+        let both = [Agent::Claude, Agent::Codex];
+        assert_eq!(
+            installed_note(&both, true).as_deref(),
+            Some("status hooks added for Claude Code, Codex · change in Settings")
+        );
+        assert_eq!(
+            installed_note(&both, false).as_deref(),
+            Some("hooks installed for Claude Code · applies to new sessions")
+        );
+        assert_eq!(installed_note(&[Agent::Codex], false), None, "Codex's trust notice says it");
+        assert_eq!(installed_note(&[], true), None);
+    }
 
     #[test]
     fn counts_only_the_agents_installed_here() {
@@ -157,7 +180,7 @@ mod tests {
     fn headless_install_never_writes_an_agent_file() {
         let mut app = App::headless(Config::default(), (100, 30));
         app.agents_found = Agent::ALL.to_vec();
-        app.install_agent_hooks(&Agent::ALL);
+        app.install_agent_hooks(&Agent::ALL, true);
         assert!(app.hooks_on.is_empty(), "headless apps have no services and touch no settings");
         assert!(app.missing_hooks().is_empty());
     }

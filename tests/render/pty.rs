@@ -1190,6 +1190,54 @@ fn synchronized_frame_is_never_drawn_half_written() {
     app.on_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
 }
 
+/// A program that writes frames back to back, each write ending inside the next one, leaves a block open whenever
+/// NOBLE looks. The pane still shows new frames. The program is this test binary again (`sync_child_stream`).
+#[test]
+fn back_to_back_synchronized_frames_still_show() {
+    let exe = std::env::current_exe().expect("the test binary").display().to_string();
+    let mut app = demo_app(110, 30);
+    app.shell = ShellSpec::new(exe, vec!["--ignored".into(), "--nocapture".into(), "sync_child_stream".into()]);
+    app.run(Action::NewTab);
+    let id = app.tabs[0].focus;
+    pump_until(&mut app, "the first frame is drawn", |app| screen_text(app, id).contains("BASE-FRAME"));
+    render(&mut app, 110, 30);
+    pump_until(&mut app, "the frames begin", |app| screen_text(app, id).contains("FRAME-0"));
+    let mut seen = std::collections::BTreeSet::new();
+    let end = std::time::Instant::now() + Duration::from_millis(1500);
+    while std::time::Instant::now() < end {
+        app.pump();
+        app.tick();
+        let shown = render(&mut app, 110, 30);
+        if let Some(at) = shown.find("FRAME-0") {
+            seen.insert(shown[at..].chars().take(12).collect::<String>());
+        }
+        std::thread::sleep(Duration::from_millis(16));
+    }
+    assert!(seen.len() >= 3, "only {seen:?} of the frames showed");
+    app.run(Action::CloseTab);
+    app.on_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+}
+
+/// The program of `back_to_back_synchronized_frames_still_show`: 3 seconds of frames with no gap between the end of
+/// one and the start of the next in any write.
+#[test]
+#[ignore = "a child program of back_to_back_synchronized_frames_still_show"]
+fn sync_child_stream() {
+    use std::io::Write;
+    let mut out = sync_child_start();
+    let start = std::time::Instant::now();
+    let mut frame = 0;
+    while start.elapsed() < Duration::from_secs(3) {
+        frame += 1;
+        write!(out, "\x1b[?2026l\x1b[?2026h\x1b[HFRAME-{frame:06}").expect("the pane");
+        out.flush().expect("the pane");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    write!(out, "\x1b[?2026l").expect("the pane");
+    out.flush().expect("the pane");
+    std::thread::sleep(Duration::from_secs(60));
+}
+
 /// A program that opens a block and never closes it is not frozen: after the timeout (about 150 ms) its frame is drawn
 /// and the held-back output event is sent, with no more bytes coming.
 #[test]

@@ -172,8 +172,9 @@ fn agent_row(
     if !item.place.is_empty() {
         identity.push_str(&format!(" · {}", item.place));
     }
+    // In a split, the number the pane's title shows (and `noble send` takes).
     if item.panes_in_tab > 1 {
-        identity.push_str(&format!(" · pane {}/{}", item.pane_no, item.panes_in_tab));
+        identity.push_str(&format!(" · #{}", item.pane));
     }
     if room(cx) > 4 {
         let text = util::truncate(&format!("  {identity}"), room(cx));

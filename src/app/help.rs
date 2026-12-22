@@ -206,10 +206,16 @@ pub fn sections(app: &App) -> Vec<Section> {
     });
     // The config file's location and where the keys are changed: rows of their own, below the groups.
     let config = util::tilde(&app.paths.config);
-    out.push(Section {
-        title: String::new(),
-        rows: plain(&[("config", &config), ("change keys", "Settings → Key bindings")]),
-    });
+    let mut rows = plain(&[("config", &config), ("change keys", "Settings → Key bindings")]);
+    // It has no default key, and it is the keyboard way to clear an error notification, which stays until then. A
+    // bound one has its row above.
+    if !by_action.iter().any(|(a, _)| *a == Action::Notifications)
+        && !app.keymap.direct_map.values().any(|a| *a == Action::Notifications)
+    {
+        let desc = format!("{}: read, copy and clear them", Action::Notifications.title());
+        rows.insert(0, row("palette".into(), desc, Some(Action::Notifications)));
+    }
+    out.push(Section { title: String::new(), rows });
     out
 }
 
