@@ -58,7 +58,7 @@ signal-hook = "0.4.4"
 # Kills background commands' process groups (`ai::run_command`); already in the tree, so no new crate.
 libc = "0.2.191"
 # The vendored PTY layer's termios and `access` calls (`src/pty`). 0.31 is the newest release; it needs Rust 1.69.
-nix = { version = "0.31.3", features = ["fs", "term"] }
+nix = { version = "0.32.0", features = ["fs", "term"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [
