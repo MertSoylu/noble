@@ -63,7 +63,9 @@ fn alt_shortcuts_are_not_typed_into_the_search() {
     app.run(Action::Search);
     let press = |app: &mut App, c: char, mods: KeyModifiers| app.on_key(KeyEvent::new(KeyCode::Char(c), mods));
     press(&mut app, '1', KeyModifiers::NONE);
-    press(&mut app, '@', KeyModifiers::CONTROL | KeyModifiers::ALT);
+    // Windows reports AltGr as Ctrl+Alt; elsewhere the terminal sends the plain character, and Ctrl+Alt is a shortcut.
+    let altgr = if cfg!(windows) { KeyModifiers::CONTROL | KeyModifiers::ALT } else { KeyModifiers::NONE };
+    press(&mut app, '@', altgr);
     assert_eq!(app.search.as_ref().unwrap().query, "1@");
     press(&mut app, '1', KeyModifiers::ALT);
     assert!(app.search.is_none());
