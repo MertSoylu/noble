@@ -12,7 +12,7 @@ use crate::keys::{Action, Chord, legacy_key};
 use crate::sensors::ProcInfo;
 use crate::term::input::{encode_key, encode_mouse};
 use crate::term::layout::{PaneId, ratio_from_point};
-use crate::term::pane::{Selection, key_mode};
+use crate::term::pane::key_mode;
 use crate::theme::THEMES;
 
 /// Ctrl held as a shortcut modifier. A character typed with AltGr (Ctrl+Alt on
@@ -184,8 +184,16 @@ impl App {
                     None if in_term && self.pass_once() && self.keymap.direct_map.contains_key(&chord) => {
                         self.term_key(raw)
                     }
-                    None => self
-                        .toast(ToastLevel::Warn, format!("{} {chord} is not bound — ? for keys", self.keymap.prefix)),
+                    None => {
+                        // In a terminal a plain ? goes to the shell, so the hint is the key that reaches NOBLE.
+                        let help = if in_term {
+                            self.keymap.term_hint(Action::Help, self.focused_locked())
+                        } else {
+                            self.keymap.hint(Action::Help)
+                        };
+                        let help = help.map(|h| format!(" · {h} for keys")).unwrap_or_default();
+                        self.toast(ToastLevel::Warn, format!("{} {chord} is not bound{help}", self.keymap.prefix));
+                    }
                 }
             }
             return;
@@ -222,8 +230,9 @@ impl App {
             return;
         }
         self.edit_ui_state(|d| d.shell_keys_told.push(key.clone()));
+        let opens = if action == Action::Palette { " for commands" } else { "" };
         let text = match self.keymap.prefix_key(action) {
-            Some(k) => format!("{key} went to the shell · NOBLE: {} {k}", self.keymap.prefix),
+            Some(k) => format!("{key} went to the shell · NOBLE: {} {k}{opens}", self.keymap.prefix),
             None => format!("{key} went to the shell · Settings → Leave shell keys to the shell"),
         };
         self.toast(ToastLevel::Info, text);
@@ -273,6 +282,13 @@ impl App {
         let Some(mut ov) = self.overlay.take() else { return };
         let ctrl = ctrl_held(&k);
         let keep = match &mut ov {
+            // The shortcut that opens the palette closes it again (a plain character is text, not a shortcut).
+            Overlay::Palette(_)
+                if (ctrl || alt_held(&k) || !matches!(k.code, KeyCode::Char(_)))
+                    && self.keymap.direct_map.get(&Chord::from_event(&k)) == Some(&Action::Palette) =>
+            {
+                false
+            }
             Overlay::Palette(st) => match k.code {
                 KeyCode::Esc => false,
                 KeyCode::Enter => {
@@ -334,7 +350,7 @@ impl App {
                     st.refilter();
                     true
                 }
-                KeyCode::Char(c) if !ctrl => {
+                KeyCode::Char(c) if !ctrl && !alt_held(&k) => {
                     st.query.push(c);
                     st.selected = 0;
                     st.refilter();
@@ -553,7 +569,7 @@ impl App {
                     st.scroll = 0;
                     true
                 }
-                KeyCode::Char(c) if !ctrl => {
+                KeyCode::Char(c) if !ctrl && !alt_held(&k) => {
                     st.query.push(c);
                     st.selected = 0;
                     st.scroll = 0;
@@ -625,7 +641,7 @@ impl App {
                     p.clear();
                     true
                 }
-                KeyCode::Char(c) if !ctrl => {
+                KeyCode::Char(c) if !ctrl && !alt_held(&k) => {
                     p.insert(c.encode_utf8(&mut [0u8; 4]));
                     true
                 }
@@ -689,7 +705,7 @@ impl App {
                 }
                 KeyCode::Up => self.move_project(-1),
                 KeyCode::Down => self.move_project(1),
-                KeyCode::Char(c) if !ctrl => {
+                KeyCode::Char(c) if !ctrl && !alt_held(&k) => {
                     self.bridge.filter.push(c);
                     self.bridge.proj_sel = 0;
                 }
@@ -815,7 +831,7 @@ impl App {
                 }
                 KeyCode::Up => self.move_proc(-1),
                 KeyCode::Down => self.move_proc(1),
-                KeyCode::Char(c) if !ctrl => self.system.filter.push(c),
+                KeyCode::Char(c) if !ctrl && !alt_held(&k) => self.system.filter.push(c),
                 _ => {}
             }
             return;
@@ -1230,7 +1246,7 @@ impl App {
                                 }
                             } else {
                                 if let Some(p) = self.panes.get_mut(&pane) {
-                                    p.selection = Some(Selection { anchor: at, head: at });
+                                    p.selection = Some(p.selection_at(at.0, at.1));
                                 }
                                 self.drag = Some(Drag::Select { pane, inner });
                             }
@@ -1439,10 +1455,8 @@ impl App {
                 let (pane, inner) = (*pane, *inner);
                 let row = y.clamp(inner.y, inner.bottom().saturating_sub(1)) - inner.y;
                 let col = x.clamp(inner.x, inner.right().saturating_sub(1)) - inner.x;
-                if let Some(p) = self.panes.get_mut(&pane)
-                    && let Some(sel) = &mut p.selection
-                {
-                    sel.head = (row, col);
+                if let Some(p) = self.panes.get_mut(&pane) {
+                    p.drag_selection(row, col);
                 }
             }
             Some(Drag::Forward { pane, inner }) => {
@@ -1551,6 +1565,12 @@ impl App {
             } else {
                 (st.selected + 1).min(st.matches.len().saturating_sub(1))
             };
+            return;
+        }
+        // A menu taller than the window scrolls with its selection, so the wheel moves that.
+        if let Some(Overlay::Menu(menu)) = &mut self.overlay {
+            let last = menu.items.len().saturating_sub(1);
+            menu.selected = if dir > 0 { menu.selected.saturating_sub(1) } else { (menu.selected + 1).min(last) };
             return;
         }
         if self.overlay.is_some() {

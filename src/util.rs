@@ -503,6 +503,46 @@ pub fn append_log_line(path: &Path, cap: u64, line: &str) {
     }
 }
 
+/// Git Bash on Windows (other platforms have their own bash): `bin\bash.exe` of the Git installation that owns `git`
+/// on PATH, else of one in the usual folders, Program Files or the user's own `%LOCALAPPDATA%\Programs`.
+pub fn git_bash() -> Option<PathBuf> {
+    let folder = |name: &str| std::env::var_os(name).map(PathBuf::from);
+    git_bash_in(which("git"), folder("ProgramFiles"), folder("LOCALAPPDATA"))
+}
+
+fn git_bash_in(git: Option<PathBuf>, programs: Option<PathBuf>, local: Option<PathBuf>) -> Option<PathBuf> {
+    // `git` is `<Git>\cmd\git.exe`.
+    let of_git = git.and_then(|g| Some(g.parent()?.parent()?.to_path_buf()));
+    let usual = [programs.map(|p| p.join("Git")), local.map(|p| p.join("Programs").join("Git"))];
+    let mut installs = of_git.into_iter().chain(usual.into_iter().flatten());
+    installs.find_map(|git| Some(git.join("bin").join("bash.exe")).filter(|bash| bash.is_file()))
+}
+
+/// The command-line tool of an editor: on PATH, or on macOS inside its app bundle (`bundle_cli`). Windows and Linux
+/// installers put the command on PATH.
+pub fn editor_cli(name: &str) -> Option<PathBuf> {
+    which(name).or_else(|| {
+        if !cfg!(target_os = "macos") {
+            return None;
+        }
+        let user_apps = dirs::home_dir().map(|h| h.join("Applications"));
+        bundle_cli(name, [Some(PathBuf::from("/Applications")), user_apps].into_iter().flatten())
+    })
+}
+
+/// macOS: an editor installed by dragging it to Applications has its command-line tool inside the app bundle, often
+/// without a PATH entry ("Install 'code' command" is a separate step). `folders` are the Applications folders.
+fn bundle_cli(name: &str, mut folders: impl Iterator<Item = PathBuf>) -> Option<PathBuf> {
+    let inner = match name {
+        "code" => "Visual Studio Code.app/Contents/Resources/app/bin/code",
+        "cursor" => "Cursor.app/Contents/Resources/app/bin/cursor",
+        "windsurf" => "Windsurf.app/Contents/Resources/app/bin/windsurf",
+        "zed" => "Zed.app/Contents/MacOS/cli",
+        _ => return None,
+    };
+    folders.find_map(|folder| Some(folder.join(inner)).filter(|p| p.is_file()))
+}
+
 /// Finds an executable on PATH (checks PATHEXT on Windows).
 pub fn which(name: &str) -> Option<PathBuf> {
     let candidate = Path::new(name);
@@ -666,6 +706,45 @@ pub fn base64_decode(input: &[u8]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn git_bash_is_found_next_to_git_or_in_the_usual_folders() {
+        let base = std::env::temp_dir().join(format!("noble-gitbash-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let install = |git: PathBuf| {
+            std::fs::create_dir_all(git.join("bin")).unwrap();
+            std::fs::write(git.join("bin").join("bash.exe"), "").unwrap();
+            git.join("bin").join("bash.exe")
+        };
+        let (scoop, programs, local) = (base.join("apps"), base.join("programs"), base.join("local"));
+        let find = |git: Option<&PathBuf>| {
+            git_bash_in(git.map(|g| g.join("cmd").join("git.exe")), Some(programs.clone()), Some(local.clone()))
+        };
+        assert_eq!(find(None), None);
+        let own = install(local.join("Programs").join("Git"));
+        assert_eq!(find(None), Some(own.clone()), "a per-user install");
+        let machine = install(programs.join("Git"));
+        assert_eq!(find(None), Some(machine.clone()), "Program Files before it");
+        let on_path = install(scoop.clone());
+        assert_eq!(find(Some(&scoop)), Some(on_path), "the install git on PATH belongs to comes first");
+        assert_eq!(find(Some(&base.join("elsewhere"))), Some(machine));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn an_editor_without_a_path_entry_is_found_in_its_app_bundle() {
+        let base = std::env::temp_dir().join(format!("noble-bundle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (system, user) = (base.join("system"), base.join("user"));
+        let folders = || [system.clone(), user.clone()].into_iter();
+        assert_eq!(bundle_cli("code", folders()), None);
+        let code = user.join("Visual Studio Code.app/Contents/Resources/app/bin/code");
+        std::fs::create_dir_all(code.parent().unwrap()).unwrap();
+        std::fs::write(&code, "").unwrap();
+        assert_eq!(bundle_cli("code", folders()), Some(code));
+        assert_eq!(bundle_cli("vim", folders()), None);
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn gui_programs_do_not_inherit_the_pane_identity() {

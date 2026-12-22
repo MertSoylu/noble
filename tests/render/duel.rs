@@ -100,7 +100,7 @@ fn the_form_needs_a_repository_and_an_agent_that_can_start_with_a_task() {
     app.launchers = vec![launcher("antigravity", "agy"), launcher("cursor", "cursor-agent")];
     app.run(Action::StartDuel);
     assert!(app.overlay.is_none());
-    assert!(render(&mut app, 110, 30).contains("no installed agent can start with a task"));
+    assert!(render(&mut app, 110, 30).contains("a duel needs claude, codex, copilot or opencode"));
     // No project selected.
     let mut cfg = Config::default();
     cfg.general.animations = false;
@@ -627,4 +627,51 @@ fn the_overlays_answer_clicks() {
     click(&mut app, row.x + 3, row.y);
     assert!(render(&mut app, 110, 34).contains("● also delete both branches"));
     assert!(find_hit(&app, |h| *h == Hit::Duel(DuelHit::Confirm)).is_some());
+}
+
+#[test]
+fn the_form_says_uncommitted_changes_stay_behind() {
+    let dir = TempDir::new("duel-form-dirty");
+    let mut app = app_with_project(dir.path(), (110, 30), true);
+    let set_dirty = |app: &mut App, dirty| {
+        let path = app.projects[0].path.clone();
+        let git = noble::projects::GitInfo { dirty, branch: Some("main".into()), ..Default::default() };
+        app.handle(AppEvent::Git(path, git));
+    };
+    set_dirty(&mut app, 0);
+    app.run(Action::StartDuel);
+    assert!(!render(&mut app, 110, 30).contains("uncommitted"));
+    set_dirty(&mut app, 3);
+    let text = render(&mut app, 110, 30);
+    save("duel-form-dirty-110x30", &text);
+    assert!(text.contains("both start from main (HEAD now) · 3 uncommitted changes not included"), "{text}");
+    // Narrow: the warning is kept.
+    let text = render(&mut app, 56, 18);
+    save("duel-form-dirty-56x18", &text);
+    assert!(text.contains("3 uncommitted not included"), "{text}");
+}
+
+#[test]
+fn the_compare_commands_commit_what_no_commit_has_yet() {
+    let dir = TempDir::new("duel-compare-commands");
+    let mut app = app_with_project(dir.path(), (120, 40), true);
+    let rec = record(dir.path(), &app.paths.data.clone());
+    app.ui_state.modify(|d| d.duels.push(rec.clone()));
+    app.run(Action::CompareDuel);
+    let report = CompareReport {
+        id: rec.id.clone(),
+        a: report_side("claude", &rec.a.branch, Path::new(&rec.a.worktree), ("src", 6), 0),
+        b: report_side("codex", &rec.b.branch, Path::new(&rec.b.worktree), ("lib", 0), 1),
+    };
+    app.handle(AppEvent::Duel(noble::app::DuelEvent::Compared(rec.id.clone(), Box::new(report))));
+    let commands = |app: &App| match &app.overlay {
+        Some(Overlay::Duel(DuelView::Compare(st))) => st.commands(),
+        _ => panic!("compare overlay"),
+    };
+    let a = commands(&app);
+    assert!(a.iter().any(|c| c.ends_with("add -A")), "{a:?}");
+    assert!(a.iter().any(|c| c.ends_with("commit -m \"duel k3x9qa a\"")), "{a:?}");
+    key(&mut app, KeyCode::Right);
+    let b = commands(&app);
+    assert!(!b.iter().any(|c| c.contains("commit") || c.contains("add -A")), "{b:?}");
 }

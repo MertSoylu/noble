@@ -438,8 +438,8 @@ impl App {
             self.toast(ToastLevel::Info, format!("opening {} in VS Code", crate::util::tilde(path)));
             return;
         }
-        let Some(code) = crate::util::which("code") else {
-            self.toast(ToastLevel::Warn, "VS Code (code) is not on PATH");
+        let Some(code) = crate::util::editor_cli("code") else {
+            self.toast(ToastLevel::Warn, "VS Code was not found");
             return;
         };
         let mut cmd = crate::util::command_for(&code);

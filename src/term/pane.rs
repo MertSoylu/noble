@@ -89,24 +89,42 @@ pub fn process_label(title: &str, fallback: &str) -> String {
     if source.is_empty() {
         return "shell".into();
     }
-    let head = source.split(" - ").next().unwrap_or(source).split(" | ").next().unwrap_or(source).trim();
+    let head = title_head(source);
     // If it looks like a path, take the last segment.
     let leaf = if head.contains('\\') || head.contains('/') {
         head.replace('\\', "/").trim_end_matches('/').rsplit('/').next().unwrap_or(head).to_string()
     } else {
         head.to_string()
     };
-    // Compared by bytes: `to_lowercase` can change the length ("İ", "K") and the cut would miss.
-    let bare = [".exe", ".cmd", ".bat", ".com"]
-        .iter()
-        .find_map(|ext| {
-            let cut = leaf.len().checked_sub(ext.len())?;
-            leaf.get(cut..).filter(|tail| tail.eq_ignore_ascii_case(ext)).map(|_| leaf[..cut].to_string())
-        })
-        .unwrap_or(leaf);
-    let bare = bare.trim();
+    let bare = strip_program_ext(&leaf).unwrap_or(&leaf).trim();
     let label = if bare.is_empty() { "shell" } else { bare };
     util::truncate(label, 28)
+}
+
+/// The part of a title that names the program: what stands before ` - ` or ` | ` (`vim - notes.md`).
+fn title_head(title: &str) -> &str {
+    title.split(" - ").next().unwrap_or(title).split(" | ").next().unwrap_or(title).trim()
+}
+
+/// `name` without its program file extension; `None` when it has none.
+fn strip_program_ext(name: &str) -> Option<&str> {
+    // Compared by bytes: `to_lowercase` can change the length ("İ", "K") and the cut would miss.
+    [".exe", ".cmd", ".bat", ".com"].iter().find_map(|ext| {
+        let cut = name.len().checked_sub(ext.len())?;
+        name.get(cut..).filter(|tail| tail.eq_ignore_ascii_case(ext)).map(|_| &name[..cut])
+    })
+}
+
+/// Whether a window title names a folder rather than a program: it holds a path (a shell that titles its prompt with
+/// the folder, `MINGW64:/c/x/claude-app`; an editor's `notes.md (~/claude-app) - VIM`) or has bash's
+/// `user@host: folder` form (also what an `ssh` session shows). A path to a program file is the program itself.
+fn names_a_folder(title: &str) -> bool {
+    let head = title_head(title.trim());
+    let user_at_host = head.split_once(':').is_some_and(|(who, _)| {
+        !who.contains(char::is_whitespace)
+            && who.split_once('@').is_some_and(|(user, host)| !user.is_empty() && !host.is_empty())
+    });
+    user_at_host || (head.contains(['/', '\\']) && strip_program_ext(head).is_none())
 }
 
 /// The command on a command block's typed line, past the prompt before it (`~/app $ cargo test` → `cargo test`).
@@ -529,26 +547,79 @@ pub fn resolve_shell(cfg: &TerminalCfg, data: &Path) -> ShellSpec {
     spec
 }
 
-/// Mouse selection; (row, col) coordinates inside the pane.
+/// Mouse selection; (line, col) of its two ends. Lines have their stable numbers (`screen_base`), so it stays on its
+/// text while output arrives and the view scrolls. On the alternate screen, which has no history, a line number is the
+/// row itself.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Selection {
-    pub anchor: (u16, u16),
-    pub head: (u16, u16),
+    pub anchor: (usize, u16),
+    pub head: (usize, u16),
+    /// The screen it was made on and that screen's line numbering (`holds`).
+    pub alternate: bool,
+    pub epoch: u64,
 }
 
 impl Selection {
-    pub fn ordered(&self) -> ((u16, u16), (u16, u16)) {
+    pub fn ordered(&self) -> ((usize, u16), (usize, u16)) {
         if self.anchor <= self.head { (self.anchor, self.head) } else { (self.head, self.anchor) }
     }
 
-    pub fn contains(&self, row: u16, col: u16) -> bool {
+    pub fn contains(&self, line: usize, col: u16) -> bool {
         let (s, e) = self.ordered();
-        (row, col) >= s && (row, col) <= e
+        (line, col) >= s && (line, col) <= e
     }
 
     pub fn is_empty(&self) -> bool {
         self.anchor == self.head
     }
+
+    /// Whether its lines still are the ones it was made on: the same screen, no reflow or reset since, and none of
+    /// them dropped from the history.
+    pub fn holds(&self, screen: &crate::vt100::Screen) -> bool {
+        self.alternate == screen.alternate_screen()
+            && self.epoch == screen.reflow_epoch()
+            && self.ordered().0.0 >= screen.history_dropped()
+    }
+}
+
+/// The stable number (`screen_base`) of the line on row `row` of the view.
+pub fn view_line(screen: &crate::vt100::Screen, row: u16) -> usize {
+    screen_base(screen) - screen.scrollback() + usize::from(row)
+}
+
+/// The text of the selected cells, lines out of the view included. The view stays where it is.
+fn selection_contents(screen: &mut crate::vt100::Screen, sel: Selection) -> String {
+    let ((first, from), (last, to)) = sel.ordered();
+    let (rows, cols) = crate::term::screen_size(screen);
+    let (shown, history, dropped) = (screen.scrollback(), screen.scrollback_len(), screen.history_dropped());
+    // The pane can be drawn larger than its screen for a moment (the PTY is resized only when a divider drag ends), so
+    // the selection is kept inside the screen.
+    let bottom = (dropped + history + usize::from(rows)).saturating_sub(1);
+    let (first, last) = (first.min(bottom), last.min(bottom));
+    let mut text = String::new();
+    let mut line = first;
+    while line <= last {
+        // A view that starts at this line, or the live screen when the line is on it.
+        let index = line.saturating_sub(dropped);
+        let top = index.min(history);
+        screen.set_scrollback(history - top);
+        for row in (index - top) as u16..rows {
+            if line > last {
+                break;
+            }
+            let start = if line == first { from.min(cols) } else { 0 };
+            let end = if line == last { to.saturating_add(1).min(cols) } else { cols };
+            if end > start {
+                text.push_str(&screen.rows(start, end - start).nth(usize::from(row)).unwrap_or_default());
+            }
+            if line != last && !screen.row_wrapped(row) {
+                text.push('\n');
+            }
+            line += 1;
+        }
+    }
+    screen.set_scrollback(shown);
+    text
 }
 
 /// The word around `col` in a row of characters (blank = ' ', the second half of a wide character =
@@ -763,6 +834,9 @@ pub struct Pane {
     /// The shell marks when a command starts (`OSC 133;C` seen at least once). Then only that mark
     /// starts the clock and counts a command as run; Enter keys are not looked at.
     pub start_marks: bool,
+    /// An Enter reached the pane since the shell's last prompt, however it was sent (a key, a paste without bracketed
+    /// paste): for a shell without start marks a command may run now (`at_prompt`).
+    pub entered: std::cell::Cell<bool>,
     /// A command start mark arrived since the last prompt: the shell ran what was typed.
     pub ran: bool,
     /// When output last arrived (set on the main thread): a working agent's spinner only turns
@@ -889,8 +963,9 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// moves, and the answers the chunk asks for (DSR/DA) are queued to the writer like keys, so they keep their place
 /// among the input. Never blocks on the program.
 ///
-/// Returns whether a synchronized-output block is open after the chunk (`Callbacks::sync_open`): the caller then holds
-/// the redraw back, and `held` says so to the main thread (set under the parser lock, which `Pane::release_sync` takes).
+/// Returns whether the redraw is to be held back after the chunk (`Callbacks::hold_frame`: a synchronized-output block
+/// is open and its time is not up): `held` says so to the main thread (set under the parser lock, which
+/// `Pane::release_sync` takes).
 fn process_output(
     parser: &Mutex<crate::vt100::Parser<Callbacks>>,
     output_gen: &AtomicU64,
@@ -904,7 +979,7 @@ fn process_output(
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| feed(&mut p, chunk)));
         // Bumped under the same lock `scroll_text` reads it with: a new value means new output.
         output_gen.fetch_add(1, Ordering::Release);
-        let hold = p.callbacks().sync_open();
+        let hold = p.callbacks_mut().hold_frame();
         held.store(hold, Ordering::Release);
         (std::mem::take(&mut p.callbacks_mut().responses), hold)
     };
@@ -1174,6 +1249,7 @@ impl Pane {
             prompted: false,
             edited: false,
             start_marks: false,
+            entered: Default::default(),
             ran: false,
             last_output: None,
             last_result: None,
@@ -1184,6 +1260,9 @@ impl Pane {
     /// Queues `bytes` for the program and returns at once (see `PtyInput`). `false` when they were refused:
     /// the program has not read more than `MAX_QUEUED_INPUT` already, or it has exited.
     pub fn write(&self, bytes: &[u8]) -> bool {
+        if bytes.contains(&b'\r') {
+            self.entered.set(true);
+        }
         self.input.send(bytes)
     }
 
@@ -1193,6 +1272,9 @@ impl Pane {
         self.edited = true;
         let bracketed = lock(&self.parser).screen().bracketed_paste();
         let (head, body, tail) = paste_parts(text, bracketed);
+        if !bracketed && body.contains('\r') {
+            self.entered.set(true);
+        }
         self.input.send_paste(head, &body, tail)
     }
 
@@ -1234,15 +1316,15 @@ impl Pane {
         true
     }
 
-    /// Announces the output held back by a synchronized block whose time is up (the program never sent the `l`). The
+    /// Announces the output held back by a synchronized block whose time is up (`Callbacks::hold_left`). The
     /// reader thread does it itself when a byte ends the block; this covers the case where no byte comes. Called from
     /// `App::tick`; costs one atomic load when nothing is held.
     pub fn release_sync(&self) {
         if !self.held.load(Ordering::Acquire) {
             return;
         }
-        let open = lock(&self.parser).callbacks().sync_open();
-        if !open && self.held.swap(false, Ordering::AcqRel) && !self.dirty.swap(true, Ordering::AcqRel) {
+        let holds = lock(&self.parser).callbacks().hold_left().is_some();
+        if !holds && self.held.swap(false, Ordering::AcqRel) && !self.dirty.swap(true, Ordering::AcqRel) {
             let _ = self.events.send(AppEvent::PtyOutput);
         }
     }
@@ -1252,7 +1334,7 @@ impl Pane {
         if !self.held.load(Ordering::Acquire) {
             return None;
         }
-        Some(lock(&self.parser).callbacks().sync_left().unwrap_or_default())
+        Some(lock(&self.parser).callbacks().hold_left().unwrap_or_default())
     }
 
     /// Keeps a copy of the content just drawn (`inner` of `buf`), its cursor cell, and whether it is the main screen
@@ -1267,15 +1349,14 @@ impl Pane {
             }
         }
         *lock(&self.view) = Some((copy, cursor, main));
+        lock(&self.parser).callbacks_mut().frame_shown();
     }
 
     /// While a synchronized block is open: draws the last complete content into `buf` and returns its cursor cell
-    /// (`Some(cursor)`). `None` when no block is open, or no copy exists (the first block of the pane). A copy of
-    /// another size is cut or padded to `inner` (`draw_copy`).
+    /// (`Some(cursor)`). `None` when no block is open or its time is up (`Callbacks::hold_left`), or no copy exists
+    /// (the first block of the pane). A copy of another size is cut or padded to `inner` (`draw_copy`).
     pub fn held_view(&self, buf: &mut Buffer, inner: Rect) -> Option<Option<(u16, u16)>> {
-        if !lock(&self.parser).callbacks().sync_open() {
-            return None;
-        }
+        lock(&self.parser).callbacks().hold_left()?;
         let view = lock(&self.view);
         let (copy, cursor, _) = view.as_ref()?;
         Some(draw_copy(buf, inner, copy, *cursor))
@@ -1340,6 +1421,21 @@ impl Pane {
     pub fn label(&self) -> String {
         let p = lock(&self.parser);
         process_label(&p.callbacks().title, &self.shell_label)
+    }
+
+    /// The label to guess the running program from (`App::agent_state`): empty when the title names a folder, since
+    /// a folder named like a program (`~/claude-app`) is none.
+    pub fn program_label(&self) -> String {
+        let p = lock(&self.parser);
+        let title = &p.callbacks().title;
+        if names_a_folder(title) { String::new() } else { process_label(title, &self.shell_label) }
+    }
+
+    /// The shell waits at its prompt, so no program runs: it has signalled a prompt and nothing was started since. A
+    /// shell that marks command starts (`start_marks`) is believed; for one that does not (cmd.exe, bash 3.2) an Enter
+    /// since the prompt may have started a command.
+    pub fn at_prompt(&self) -> bool {
+        self.prompted && self.command_started.is_none() && (self.start_marks || !self.entered.get())
     }
 
     /// The folder commands and the UI act on: the directory the shell reported when it is usable, otherwise the
@@ -1583,17 +1679,50 @@ impl Pane {
             .collect()
     }
 
+    /// A selection of the columns `from` to `to` on row `row` of the view.
+    fn select_on_row(&self, row: u16, from: u16, to: u16) -> Selection {
+        let p = lock(&self.parser);
+        let screen = p.screen();
+        let line = view_line(screen, row);
+        Selection {
+            anchor: (line, from),
+            head: (line, to),
+            alternate: screen.alternate_screen(),
+            epoch: screen.reflow_epoch(),
+        }
+    }
+
+    /// An empty selection on the cell (row, col) of the view, where a drag starts.
+    pub fn selection_at(&self, row: u16, col: u16) -> Selection {
+        self.select_on_row(row, col, col)
+    }
+
+    /// Moves the selection's end to the cell (row, col) of the view.
+    pub fn drag_selection(&mut self, row: u16, col: u16) {
+        let line = view_line(lock(&self.parser).screen(), row);
+        if let Some(sel) = &mut self.selection {
+            sel.head = (line, col);
+        }
+    }
+
+    /// Forgets a selection whose lines are gone (`Selection::holds`), so it cannot come back over other text.
+    pub fn drop_stale_selection(&mut self) {
+        if self.selection.is_some_and(|s| !s.holds(lock(&self.parser).screen())) {
+            self.selection = None;
+        }
+    }
+
     /// Selection of the word under (row, col), for a double click.
     pub fn word_selection(&self, row: u16, col: u16) -> Option<Selection> {
         let (s, e) = word_range(&self.row_chars(row), col as usize)?;
-        Some(Selection { anchor: (row, s as u16), head: (row, e as u16) })
+        Some(self.select_on_row(row, s as u16, e as u16))
     }
 
     /// Selection of the whole row up to its last character, for a triple click.
     pub fn line_selection(&self, row: u16) -> Option<Selection> {
         let chars = self.row_chars(row);
         let end = chars.iter().rposition(|c| *c != ' ')?;
-        Some(Selection { anchor: (row, 0), head: (row, end as u16) })
+        Some(self.select_on_row(row, 0, end as u16))
     }
 
     pub fn selected_text(&self) -> Option<String> {
@@ -1601,14 +1730,11 @@ impl Pane {
         if sel.is_empty() {
             return None;
         }
-        let ((r0, c0), (r1, c1)) = sel.ordered();
-        let p = lock(&self.parser);
-        // The pane can be drawn larger than its screen for a moment (the PTY is resized only when a
-        // divider drag ends); vt100 panics on columns past the screen, so the selection is kept inside.
-        let (rows, cols) = crate::term::screen_size(p.screen());
-        let (r0, r1) = (r0.min(rows.saturating_sub(1)), r1.min(rows.saturating_sub(1)));
-        let (c0, c1) = (c0.min(cols), c1.saturating_add(1).min(cols));
-        let text = p.screen().contents_between(r0, c0, r1, c1);
+        let mut p = lock(&self.parser);
+        if !sel.holds(p.screen()) {
+            return None;
+        }
+        let text = selection_contents(p.screen_mut(), sel);
         let text: Vec<&str> = text.lines().map(|l| l.trim_end()).collect();
         let joined = text.join("\n");
         (!joined.trim().is_empty()).then_some(joined)
@@ -1808,9 +1934,6 @@ pub struct ScrollText {
     size: (u16, u16),
 }
 
-/// Resizes the emulator's screen and moves the output generation with it, under the lock `scroll_text` reads both
-/// with. Without the bump a copy taken before a resize stays valid after it, even when the size returns to the one
-/// it was read at (A → B → A with no output in between).
 /// Keep native resize success separate so failure can retry without reflowing the emulator again.
 fn sync_pty_size(current: &mut (u16, u16), requested: (u16, u16), resize: impl FnOnce(PtySize) -> Result<()>) {
     if *current != requested {
@@ -1822,6 +1945,9 @@ fn sync_pty_size(current: &mut (u16, u16), requested: (u16, u16), resize: impl F
     }
 }
 
+/// Resizes the emulator's screen and moves the output generation with it, under the lock `scroll_text` reads both
+/// with. Without the bump a copy taken before a resize stays valid after it, even when the size returns to the one
+/// it was read at (A → B → A with no output in between).
 fn set_screen_size(parser: &Mutex<crate::vt100::Parser<Callbacks>>, output_gen: &AtomicU64, rows: u16, cols: u16) {
     let mut p = lock(parser);
     // vt100 returns to the live screen on a resize (as xterm does); a pane scrolled back stays where it was.
@@ -2042,6 +2168,23 @@ mod tests {
         // Titles whose lowercase form has a different byte length must not panic.
         assert_eq!(process_label("\u{212A}x.exe", "x"), "\u{212A}x");
         assert_eq!(process_label("İİİİİ.exe", "x"), "İİİİİ");
+    }
+
+    #[test]
+    fn a_title_with_a_folder_names_no_program() {
+        for folder in [
+            "MINGW64:/c/x/claude-app",
+            "~/codex-fork",
+            r"C:\Users\me\claude",
+            "mert@box: ~/claude-app",
+            "mert@claude-box: ~",
+            "notes.md (~/claude-app) - VIM",
+        ] {
+            assert!(names_a_folder(folder), "{folder}");
+        }
+        for program in ["Claude Code", "codex", "claude-app", "", r"C:\Tools\claude.EXE", "Administrator: codex"] {
+            assert!(!names_a_folder(program), "{program}");
+        }
     }
 
     #[test]
@@ -2606,7 +2749,7 @@ Claude needs your permission",
 
     #[test]
     fn selection_order() {
-        let s = Selection { anchor: (3, 5), head: (1, 2) };
+        let s = Selection { anchor: (3, 5), head: (1, 2), alternate: false, epoch: 0 };
         assert_eq!(s.ordered(), ((1, 2), (3, 5)));
         assert!(s.contains(2, 0));
         assert!(!s.contains(3, 6));
@@ -2803,6 +2946,35 @@ Claude needs your permission",
         // The next chunk, whatever it is, is announced again.
         assert!(!process_output(&parser, &output, &held, &input, b"more"));
         assert!(!held.load(Ordering::Acquire));
+    }
+
+    /// Frames written back to back, every read ending inside the next one, keep a block open whenever NOBLE looks. The
+    /// redraw still comes: the wait is counted from the last frame shown, not only from the newest block.
+    #[test]
+    fn back_to_back_split_frames_are_still_announced() {
+        use std::time::{Duration, Instant};
+        let parser = Mutex::new(test_parser(10, 40, 0));
+        lock(&parser).callbacks_mut().set_sync_timeout(Some(Duration::from_millis(100)));
+        let output = AtomicU64::new(0);
+        let held = AtomicBool::new(false);
+        let (input, _queue) = PtyInput::channel();
+        let start = Instant::now();
+        let mut announced = 0;
+        let mut frame = 0;
+        while announced < 3 {
+            assert!(start.elapsed() < Duration::from_secs(20), "{announced} of {frame} chunks announced");
+            frame += 1;
+            let chunk = format!("\x1b[?2026l\x1b[?2026h\x1b[Hframe {frame}");
+            if !process_output(&parser, &output, &held, &input, chunk.as_bytes()) {
+                announced += 1;
+                assert!(lock(&parser).callbacks().hold_left().is_none(), "drawing takes the screen as it is");
+                lock(&parser).callbacks_mut().frame_shown();
+                assert!(lock(&parser).callbacks().hold_left().is_some(), "and then holds again");
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // The chunk after a shown frame is held again, however slow the machine.
+        assert!(announced <= frame / 2, "{announced} of {frame} chunks announced");
     }
 
     /// Input is written in the order it was queued, and nothing is queued past the cap: the program that does

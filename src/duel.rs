@@ -20,7 +20,7 @@ pub const MAX_PROMPT: usize = 4000;
 pub const MAX_FILES: usize = 400;
 /// Quick git questions (`rev-parse`, `status`, `diff --numstat`).
 const GIT_QUICK: Duration = Duration::from_secs(20);
-/// `git worktree add` checks out the whole tree: a big repository takes a while.
+/// `git worktree add` checks out the whole tree, `git worktree remove` deletes it: a big repository takes a while.
 const GIT_CHECKOUT: Duration = Duration::from_secs(180);
 /// Counting the lines of an untracked file reads at most this much of it.
 const COUNT_LIMIT: u64 = 1 << 20;
@@ -684,15 +684,27 @@ fn compare_side(rec: &DuelRecord, side: Side) -> SideReport {
 }
 
 /// The git commands that look at a side and take it into the project, for the compare overlay to show and copy.
-/// Never run by NOBLE.
-pub fn side_commands(rec: &DuelRecord, side: Side) -> Vec<String> {
+/// Never run by NOBLE. `uncommitted`: how many files of the side's worktree have changes that no commit has; `None`
+/// when the worktree folder is gone, so only the branch is left. A merge takes commits only, so with such files the
+/// commit that takes them comes first (on two lines: Windows PowerShell 5.1 has no `&&`).
+pub fn side_commands(rec: &DuelRecord, side: Side, uncommitted: Option<usize>) -> Vec<String> {
     let s = rec.side(side);
     let (project, worktree) = (crate::hooks::quote_for_shell(&rec.project), crate::hooks::quote_for_shell(&s.worktree));
-    vec![
-        format!("git -C {project} diff {}...{}", rec.base_short(), s.branch),
-        format!("git -C {worktree} status -s"),
-        format!("git -C {project} merge {}", s.branch),
-    ]
+    let base = rec.base_short();
+    let merge = format!("git -C {project} merge {}", s.branch);
+    let Some(uncommitted) = uncommitted else {
+        return vec![format!("git -C {project} diff {base}...{}", s.branch), merge];
+    };
+    let mut commands = Vec::new();
+    if uncommitted > 0 {
+        commands.push(format!("git -C {worktree} add -A"));
+        commands.push(format!("git -C {worktree} commit -m \"duel {} {}\"", rec.id, side.letter()));
+    }
+    // From the worktree, so the diff has what is committed and what is not.
+    commands.push(format!("git -C {worktree} diff {base}"));
+    commands.push(format!("git -C {worktree} status -s"));
+    commands.push(merge);
+    commands
 }
 
 // ─── Ending ─────────────────────────────────────────────────────────────────────────────────────
@@ -724,11 +736,16 @@ pub fn dirty_counts(rec: &DuelRecord) -> Result<(usize, usize), String> {
         if !path.is_dir() {
             return Ok(0);
         }
-        git_checked(path, &["status", "--porcelain=v1", "--untracked-files=all"], GIT_QUICK)
-            .map(|t| t.lines().filter(|l| !l.trim().is_empty()).count())
-            .map_err(|e| clean_git_error(&e))
+        uncommitted(path)
     };
     Ok((count(Side::A)?, count(Side::B)?))
+}
+
+/// How many files of the worktree at `path` have uncommitted changes.
+fn uncommitted(path: &Path) -> Result<usize, String> {
+    git_checked(path, &["status", "--porcelain=v1", "--untracked-files=all"], GIT_QUICK)
+        .map(|t| t.lines().filter(|l| !l.trim().is_empty()).count())
+        .map_err(|e| clean_git_error(&e))
 }
 
 /// What ending a duel did to one side.
@@ -763,17 +780,17 @@ impl EndReport {
     }
 }
 
-/// `git worktree remove`. Windows: a pane that was closed a moment ago may still hold its folder, so a refusal that is
-/// not about uncommitted changes is tried again for a few seconds. Linux and macOS remove a folder a process still
-/// has open at once, so they ask once.
-fn remove_worktree(project: &Path, args: &[&str]) -> Result<String, String> {
+/// `git worktree remove`, stopped after `timeout`. Windows: a pane that was closed a moment ago may still hold its
+/// folder, so a refusal that is not about uncommitted changes is tried again for a few seconds. Linux and macOS
+/// remove a folder a process still has open at once, so they ask once.
+fn remove_worktree(project: &Path, args: &[&str], timeout: Duration) -> Result<String, String> {
     let tries = if cfg!(windows) { 6 } else { 1 };
     let mut last = Err(String::new());
     for n in 0..tries {
-        last = git_checked(project, args, GIT_QUICK);
+        last = git_checked(project, args, timeout);
         let about_changes =
             last.as_ref().err().is_some_and(|e| e.contains("modified or untracked") || e.contains("--force"));
-        if last.is_ok() || about_changes {
+        if last.is_ok() || about_changes || timed_out(&last) {
             break;
         }
         if n + 1 < tries {
@@ -787,6 +804,12 @@ fn remove_worktree(project: &Path, args: &[&str]) -> Result<String, String> {
 /// to delete. A worktree that is already gone is only pruned. The branches of the others stay: they hold the work.
 /// Background thread only.
 pub fn end(rec: &DuelRecord, force: bool, delete: DeleteBranches) -> EndReport {
+    end_within(rec, force, delete, GIT_CHECKOUT)
+}
+
+/// `end` with the longest the first removal of a worktree may take (tests make it time out).
+#[doc(hidden)]
+pub fn end_within(rec: &DuelRecord, force: bool, delete: DeleteBranches, removal: Duration) -> EndReport {
     let project = Path::new(&rec.project);
     let one = |side: Side| -> SideEnd {
         let s = rec.side(side);
@@ -802,8 +825,20 @@ pub fn end(rec: &DuelRecord, force: bool, delete: DeleteBranches) -> EndReport {
                 args.push("--force");
             }
             args.push(p);
-            match remove_worktree(project, &args) {
+            let clean = force || uncommitted(path) == Ok(0);
+            let mut removed = remove_worktree(project, &args, removal);
+            // Stopped on the way, git has deleted part of the tree, which then reads as changes. Nothing was
+            // uncommitted before, so forcing the rest loses nothing.
+            if clean && timed_out(&removed) && path.exists() {
+                removed = remove_worktree(project, &["worktree", "remove", "--force", p], GIT_CHECKOUT);
+            }
+            match removed {
                 Ok(_) => out.removed = true,
+                // Git can finish while it is being stopped.
+                Err(_) if !path.exists() => {
+                    let _ = git_checked(project, &["worktree", "prune"], GIT_QUICK);
+                    out.removed = true;
+                }
                 Err(e) => {
                     out.error = Some(clean_git_error(&e));
                     return out;
@@ -830,6 +865,11 @@ pub fn end(rec: &DuelRecord, force: bool, delete: DeleteBranches) -> EndReport {
         }
     }
     report
+}
+
+/// The command was stopped for taking too long (`ai::run_command_checked`).
+fn timed_out(result: &Result<String, String>) -> bool {
+    result.as_ref().is_err_and(|e| e == "timeout")
 }
 
 #[cfg(test)]
@@ -1107,10 +1147,26 @@ mod tests {
             },
             ..Default::default()
         };
-        let cmds = side_commands(&rec, Side::A);
+        // Everything committed: no commit step.
+        let cmds = side_commands(&rec, Side::A, Some(0));
         assert_eq!(cmds.len(), 3);
-        assert!(cmds[0].contains("diff 1a2b3c4...noble/duel-k3x9qa-a"), "{}", cmds[0]);
+        assert!(cmds[0].contains("diff 1a2b3c4") && cmds[0].contains("app-k3x9qa"), "{}", cmds[0]);
         assert!(cmds[1].contains("status -s") && cmds[1].contains("app-k3x9qa"), "{}", cmds[1]);
         assert!(cmds[2].contains("merge noble/duel-k3x9qa-a"), "{}", cmds[2]);
+        assert!(!cmds.iter().any(|c| c.contains("commit") || c.contains("add -A")), "{cmds:?}");
+
+        // Uncommitted files: a merge would not take them, so they are committed first, one command a line.
+        let cmds = side_commands(&rec, Side::A, Some(2));
+        assert_eq!(cmds.len(), 5);
+        assert!(cmds[0].contains("add -A") && cmds[0].contains("app-k3x9qa"), "{}", cmds[0]);
+        assert!(cmds[1].ends_with("commit -m \"duel k3x9qa a\""), "{}", cmds[1]);
+        assert!(cmds[4].contains("merge noble/duel-k3x9qa-a"), "{}", cmds[4]);
+        assert!(!cmds.iter().any(|c| c.contains("&&")), "{cmds:?}");
+
+        // The worktree folder is gone: only what the project can tell about the branch.
+        let cmds = side_commands(&rec, Side::A, None);
+        assert_eq!(cmds.len(), 2);
+        assert!(cmds[0].contains("diff 1a2b3c4...noble/duel-k3x9qa-a"), "{}", cmds[0]);
+        assert!(cmds[1].contains("merge noble/duel-k3x9qa-a"), "{}", cmds[1]);
     }
 }

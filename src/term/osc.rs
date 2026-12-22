@@ -61,6 +61,10 @@ pub struct Callbacks {
     /// When the program opened the synchronized-output block it is in (`CSI ? 2026 h`); `None` outside one.
     /// A block that outlives `sync_timeout` no longer counts as open (see `sync_left`).
     sync_since: Option<std::time::Instant>,
+    /// When output was first held back for a block since the pane last showed a finished frame (`hold_frame`,
+    /// `frame_shown`). Frames written back to back can leave a block open after every read, so the wait is bounded by
+    /// this and not only by the current block.
+    held_since: Option<std::time::Instant>,
     /// Replaces `SYNC_TIMEOUT` (tests make the block long or short).
     sync_timeout: Option<std::time::Duration>,
     /// The last chunk of output ended in ESC, so a `c` at the start of the next one is a full reset (RIS).
@@ -118,7 +122,9 @@ impl Callbacks {
     /// the window title it set no longer describes the pane (a shell that titles its
     /// prompt sets a new one right after). Only shells emit these marks; agents such as
     /// Claude Code set a title (OSC 0) and progress (OSC 9;4) but never OSC 7 / 9;9 / 133.
-    fn shell_prompt(&mut self) {
+    fn shell_prompt(&mut self, screen: &mut crate::vt100::Screen) {
+        // Line drawing, autowrap off or insert mode a crashed program left behind would garble the shell.
+        screen.reset_program_modes();
         self.prompt = true;
         self.title.clear();
         // The program that reported its progress has exited with the prompt (a bar left behind would read as busy).
@@ -288,7 +294,7 @@ impl crate::vt100::Callbacks for Callbacks {
                     let path = parse_cwd_url(&url);
                     self.cwd = Some(if cfg!(windows) { windows_cwd(&path) } else { path });
                 }
-                self.shell_prompt();
+                self.shell_prompt(screen);
             }
             // OSC 9;9: Windows Terminal's cwd report. A network path is not taken (see `is_network_path`): the
             // pane falls back to the folder it started in, and nothing ever probes the share.
@@ -296,7 +302,7 @@ impl crate::vt100::Callbacks for Callbacks {
                 let reported = join(rest);
                 let dir = reported.trim_matches(|c: char| c == '"' || c.is_whitespace());
                 self.cwd = (!is_network_path(dir)).then(|| dir.to_string());
-                self.shell_prompt();
+                self.shell_prompt(screen);
             }
             // OSC 9;4;<state>[;<progress>]: ConEmu's progress report (`Progress`). It is no notification.
             [b"9", b"4", state, rest @ ..] => self.set_progress(state, rest.first().copied()),
@@ -356,7 +362,7 @@ impl crate::vt100::Callbacks for Callbacks {
                     }
                     self.close_block(screen, code);
                 }
-                self.shell_prompt();
+                self.shell_prompt(screen);
             }
             // OSC 133;C: the command line typed at the prompt starts running.
             [b"133", kind, ..] if kind.first() == Some(&b'C') => {
@@ -420,7 +426,7 @@ impl crate::vt100::Callbacks for Callbacks {
                 };
                 self.responses.extend_from_slice(format!("\x1b[?{first};{pm}$y").as_bytes());
             }
-            // DECRQM for ANSI modes: `CSI Ps $ p` → `CSI Ps ; Pm $ y`. NOBLE tracks no ANSI mode yet, so none is
+            // DECRQM for ANSI modes: `CSI Ps $ p` → `CSI Ps ; Pm $ y`. NOBLE reports no ANSI mode, so none is
             // recognized.
             (Some(b'$'), None, 'p') => self.responses.extend_from_slice(format!("\x1b[{first};0$y").as_bytes()),
             // Kitty keyboard protocol, on the stack of the screen that is shown now: push (`CSI > f u`), pop
@@ -511,6 +517,30 @@ impl Callbacks {
         self.sync_left().is_some()
     }
 
+    /// The reader thread's step after a chunk: whether the redraw waits for the open block. It does not once no
+    /// finished frame was shown for a whole timeout.
+    pub fn hold_frame(&mut self) -> bool {
+        if !self.sync_open() {
+            self.held_since = None;
+            return false;
+        }
+        self.held_since.get_or_insert_with(std::time::Instant::now);
+        self.hold_left().is_some()
+    }
+
+    /// How long drawing may still keep the last finished frame instead of the screen; `None` when it may not.
+    pub fn hold_left(&self) -> Option<std::time::Duration> {
+        let block = self.sync_left()?;
+        let Some(since) = self.held_since else { return Some(block) };
+        let limit = self.sync_timeout.unwrap_or(SYNC_TIMEOUT);
+        limit.checked_sub(since.elapsed()).filter(|left| !left.is_zero()).map(|left| left.min(block))
+    }
+
+    /// The screen was drawn as it is: the next wait is counted from now.
+    pub fn frame_shown(&mut self) {
+        self.held_since = None;
+    }
+
     /// Sets the longest a block may stay open; `None` restores `SYNC_TIMEOUT`. For tests.
     pub fn set_sync_timeout(&mut self, timeout: Option<std::time::Duration>) {
         self.sync_timeout = timeout;
@@ -528,6 +558,7 @@ impl Callbacks {
     pub fn reset_modes(&mut self) {
         self.tracked_modes.clear();
         self.sync_since = None;
+        self.held_since = None;
         self.kitty = Default::default();
         self.kitty_asked = false;
         // `win32_input` is deliberately kept: ConPTY asked for it once at startup, not the program (see the field).
@@ -572,6 +603,7 @@ impl Callbacks {
         let encoding = screen.mouse_protocol_encoding();
         Some(match mode {
             1 => screen.application_cursor(),
+            7 => screen.autowrap(),
             // DECTCEM: set (1) while the cursor is shown.
             25 => !screen.hide_cursor(),
             9 => mouse == MouseProtocolMode::Press,

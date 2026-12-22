@@ -86,6 +86,8 @@ impl App {
                     visible: visible.contains(id),
                     bell: pane.take_bell(),
                     notice: pane.take_notice(),
+                    // A program's own notification (OSC 9 / 777) asks for the user.
+                    notice_mark: TabAlert::Notice,
                     started,
                     finished: prompt.and_then(|_| started.or(pane.command_started).map(|t| t.elapsed())),
                     cwd: prompt.map(|_| pane.cwd()),
@@ -100,6 +102,7 @@ impl App {
         for mut sig in signals {
             if let Some(p) = self.panes.get_mut(&sig.id) {
                 p.last_output = Some(Instant::now());
+                p.drop_stale_selection();
                 // The shell marks command starts: from now on only that mark starts the clock.
                 if let Some(t) = sig.started {
                     p.start_marks = true;
@@ -124,6 +127,7 @@ impl App {
                     p.command_started = None;
                     p.edited = false;
                     p.ran = false;
+                    p.entered.set(false);
                     p.prompted = true;
                 }
             }
@@ -176,7 +180,8 @@ impl App {
         // The marker on the tab strip: the most urgent thing that happened. A short command that
         // fails leaves a marker only (no toast, no bell): failures of quick commands are routine.
         let kind = [
-            (sig.notice.is_some() || sig.bell, TabAlert::Notice),
+            (sig.notice.is_some(), sig.notice_mark),
+            (sig.bell, TabAlert::Notice),
             (sig.failed, TabAlert::Failed),
             (long.is_some(), TabAlert::Done),
         ]
@@ -192,8 +197,10 @@ impl App {
             return;
         }
         tab.activity = true;
-        if let Some(kind) = kind {
-            tab.raise(kind);
+        match kind {
+            Some(TabAlert::Notice) => tab.raise_notice(sig.id),
+            Some(kind) => tab.raise(kind),
+            None => {}
         }
         let Some(message) = message else { return };
         if self.cfg.terminal.notify {
@@ -312,6 +319,7 @@ mod tests {
             visible,
             bell: false,
             notice: None,
+            notice_mark: TabAlert::Notice,
             started: None,
             finished: None,
             cwd: None,

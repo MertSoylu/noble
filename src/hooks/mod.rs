@@ -72,7 +72,6 @@ impl Agent {
     }
 }
 
-/// Where each agent keeps its hooks and how they are written. The agent modules do the work.
 /// The environment variables that move an agent's settings folder. `from_process` reads them for the running
 /// app; `noble doctor` gets them through its `Scope`, so its tests never read the real environment.
 #[derive(Clone, Debug, Default)]
@@ -92,6 +91,7 @@ impl HookEnv {
     }
 }
 
+/// Where each agent keeps its hooks and how they are written. The agent modules do the work.
 impl Agent {
     /// The agent's hook settings file (OpenCode's is its plugin file); `None` when `ai::isolated` is set or there
     /// is no home folder.
@@ -603,6 +603,10 @@ pub fn run_cli(agent: Agent, event: &str, stdin: &str, data: &Path, instance: Op
         }
         return;
     }
+    // OpenCode 1.x ends a failed turn with `session.error` and then `session.status` idle: the failure stays.
+    if agent == Agent::OpenCode && event == STOP && failed_turn(&file, resume::session_id(agent, &input)) {
+        return;
+    }
     // Reminders that ask nothing of the user leave the state as it is (`None`).
     let message = match agent {
         Agent::Claude => claude::record_message(event, &input),
@@ -633,6 +637,14 @@ pub fn run_cli(agent: Agent, event: &str, stdin: &str, data: &Path, instance: Op
             let _ = std::fs::remove_file(&tmp);
         }
     }
+}
+
+/// Whether the record in `file` is a failed turn of `session` (a record without a session id counts for any). Its
+/// next prompt replaces it, so no prompt came since.
+fn failed_turn(file: &Path, session: Option<String>) -> bool {
+    let record = std::fs::read_to_string(file).ok().and_then(|text| serde_json::from_str::<HookRecord>(&text).ok());
+    record
+        .is_some_and(|r| r.event == STOP_FAILURE && (r.session.is_none() || session.is_none() || r.session == session))
 }
 
 /// What `noble hook` prints on stdout for an event, for an agent that reads a reply (Antigravity, Cursor): `None`

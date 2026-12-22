@@ -1019,6 +1019,22 @@ impl Grid {
         self.col_clamp();
     }
 
+    /// NOBLE: back to the previous tab stop, `count` times.
+    pub fn col_back_tab(&mut self, count: u16) {
+        for _ in 0..count.min(self.size.cols()) {
+            self.pos.col = self.pos.col.saturating_sub(1) / 8 * 8;
+        }
+    }
+
+    /// NOBLE: `col_wrap` with autowrap off: a character `width` cells wide that does not fit after the cursor is
+    /// written over the last cells of the row, which then does not continue on the next one.
+    pub fn col_hold(&mut self, width: u16) {
+        if self.pos.col > self.size.cols() - width {
+            self.pos.col = self.size.cols() - width;
+            self.current_row_mut().wrap(false);
+        }
+    }
+
     pub fn col_wrap<F>(&mut self, width: u16, wrap: bool, on_row: F)
     where
         F: FnMut(&crate::vt100::row::Row),

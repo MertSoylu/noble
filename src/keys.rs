@@ -811,15 +811,16 @@ impl Keymap {
         self.hint_where(action, |k| !locked && !self.shell_first.contains(k))
     }
 
-    /// The key that follows the prefix for an action (the shortest; a tie goes to the default binding
-    /// order, so "t" wins over "c" for a new tab). `None` when the action has no prefix binding.
+    /// The key that follows the prefix for an action (the shortest, punctuation that reads as such last; a tie goes
+    /// to the default binding order, so "t" wins over "c" for a new tab). `None` when the action has no prefix
+    /// binding.
     pub fn prefix_key(&self, action: Action) -> Option<String> {
         let order: Vec<Chord> = default_prefix_bindings().into_iter().map(|(k, _)| k).collect();
         self.prefix_map
             .iter()
             .filter(|(_, a)| **a == action)
             .map(|(k, _)| (k.to_string(), order.iter().position(|d| d == k).unwrap_or(usize::MAX)))
-            .min_by_key(|(s, pos)| (s.chars().count(), *pos, s.clone()))
+            .min_by_key(|(s, pos)| (reads_as_punctuation(s), s.chars().count(), *pos, s.clone()))
             .map(|(s, _)| s)
     }
 
@@ -849,12 +850,14 @@ impl Keymap {
     }
 
     fn hint_where(&self, action: Action, direct_ok: impl Fn(&Chord) -> bool) -> Option<String> {
+        // The shortest key, and of equally short ones the same every time (the maps have no order of their own).
+        let by_length = |s: &String| (s.len(), s.clone());
         let direct = self
             .direct_map
             .iter()
             .filter(|(k, a)| **a == action && direct_ok(k))
             .map(|(k, _)| k.to_string())
-            .min_by_key(|s| s.len());
+            .min_by_key(by_length);
         if let Some(d) = direct {
             return Some(d);
         }
@@ -862,9 +865,15 @@ impl Keymap {
             .iter()
             .filter(|(_, a)| **a == action)
             .map(|(k, _)| k.to_string())
-            .min_by_key(|s| (s.len(), s.clone()))
+            .min_by_key(|s| (reads_as_punctuation(s), s.len(), s.clone()))
             .map(|k| format!("{} {k}", self.prefix))
     }
+}
+
+/// Whether a key shown after the prefix looks like punctuation of the sentence ("ctrl+a :" does not read as a key
+/// to press), so another key of the same action is shown instead.
+fn reads_as_punctuation(key: &str) -> bool {
+    matches!(key, ":" | "," | ".")
 }
 
 #[cfg(test)]
@@ -883,6 +892,17 @@ mod tests {
         }
         assert_eq!(Chord::new(KeyCode::BackTab, KeyModifiers::NONE).config_name(), "shift+tab");
         assert_eq!(c("alt+x").config_name(), "alt+x");
+    }
+
+    #[test]
+    fn a_hint_with_two_equal_keys_is_always_the_same() {
+        let mut cfg = crate::config::KeysCfg::default();
+        cfg.direct_bindings.insert("alt+t".into(), "new_tab".into());
+        cfg.direct_bindings.insert("alt+n".into(), "new_tab".into());
+        // Every map gets its own hashing order.
+        for _ in 0..50 {
+            assert_eq!(Keymap::from_config(&cfg).hint(Action::NewTab).as_deref(), Some("alt+n"));
+        }
     }
 
     #[test]

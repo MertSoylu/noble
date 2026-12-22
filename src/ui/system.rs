@@ -219,13 +219,9 @@ fn processes(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit)
         SortKey::Pid => "PID",
         SortKey::Name => "NAME",
     };
-    let tag = if area.width < 40 {
-        format!("{total}")
-    } else if app.system.filter.is_empty() {
-        format!("{total} · sort {sort_name} {arrow}")
-    } else {
-        format!("{}/{total} · sort {sort_name} {arrow}", procs.len())
-    };
+    // The frame says how many processes the filter keeps.
+    let shown = if app.system.filter.is_empty() { format!("{total}") } else { format!("{}/{total}", procs.len()) };
+    let tag = if area.width < 40 { shown } else { format!("{shown} · sort {sort_name} {arrow}") };
     let inner = hud::frame(buf, area, "Processes", &tag, true, th);
     if inner.height < 3 || inner.width < 24 {
         return;
@@ -235,14 +231,8 @@ fn processes(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit)
     let mut y = inner.y;
     if app.system.filtering || !app.system.filter.is_empty() {
         let cursor = if app.system.filtering { "▏" } else { "" };
-        let count = format!("{} match", procs.len());
-        let room = w.saturating_sub(util::width(&count) as u16 + 2);
-        let query = util::truncate_left(&app.system.filter, room.saturating_sub(3) as usize);
-        hud::put_spans(buf, x, y, &[("/ ", th.accent()), (&query, th.accent_bold()), (cursor, th.accent())], room);
-        // Match count on the right while a filter is active.
-        if !app.system.filter.is_empty() {
-            hud::put_right(buf, x + w, y, &count, th.dim());
-        }
+        let query = util::truncate_left(&app.system.filter, w.saturating_sub(3) as usize);
+        hud::put_spans(buf, x, y, &[("/ ", th.accent()), (&query, th.accent_bold()), (cursor, th.accent())], w);
         y += 1;
     }
     // Columns: PID | NAME | CPU% + bar | MEM. NAME keeps its natural width (the longest listed name plus 2, at

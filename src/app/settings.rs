@@ -56,7 +56,7 @@ pub enum SettingItem {
 }
 
 impl SettingItem {
-    /// The row's name; the Settings filter matches it.
+    /// The row's name; the Settings filter matches it (and a setting's description).
     pub fn label(&self) -> &'static str {
         match self {
             SettingItem::Setting(key) => key.label(),
@@ -123,7 +123,8 @@ impl SettingKey {
         }
     }
 
-    /// One short line about the setting, shown under the list while it is selected.
+    /// One short line about the setting (at most 70 columns, so it fits under its row), shown while it is
+    /// selected. The Settings filter looks here too.
     pub fn description(&self) -> &'static str {
         match self {
             SettingKey::Theme => "Color theme of the whole interface",
@@ -136,32 +137,26 @@ impl SettingKey {
             SettingKey::Tips => "Hints about the current screen in the status bar",
             SettingKey::Shell => "Program that new terminal panes start",
             SettingKey::Restore => "Reopen the tabs of the last session on launch",
-            SettingKey::ResumeAgents => {
-                "Restored Claude, Codex, Copilot, OpenCode and Antigravity panes resume their conversation"
-            }
-            SettingKey::PaneMessages => {
-                "Agents in one tab talk with `noble send <pane|left|right|up|down>`; palette: Introduce Agents"
-            }
+            SettingKey::ResumeAgents => "Restored agent panes resume their conversation",
+            SettingKey::PaneMessages => "Let agents in one tab message each other (noble send)",
             SettingKey::CopySelect => "Copy a mouse selection as soon as you release it",
             SettingKey::Osc52Write => "Let programs in a pane set the clipboard (OSC 52, e.g. over SSH)",
             SettingKey::TabFollowsCwd => "Name tabs after the folder the shell is in",
             SettingKey::DimInactive => "Fade the text of the split panes without the focus",
             SettingKey::FocusMode => "Hide the top and bottom bars on terminal tabs",
-            SettingKey::Notify => "Alert when a long command ends in a background tab",
+            SettingKey::Notify => "Alerts and notifications: commands ending, bells, agents that need you",
             SettingKey::TermColors => "Color scheme used inside terminal panes",
             SettingKey::Prefix => "Key that starts NOBLE's command chords",
             SettingKey::Passthrough => "Which shortcuts full-screen apps receive",
-            SettingKey::ShellFirst => "Keep editing keys such as ctrl+w for the shell",
-            SettingKey::KeyBindings => "Change the prefix and direct keys of every action",
+            SettingKey::ShellFirst => "Keep alt+. alt+, alt+t alt+s alt+p for the shell",
+            SettingKey::KeyBindings => "Change keyboard shortcuts: prefix and direct keys of every action",
             SettingKey::AiEnabled => "Show AI quota cards on Home",
             SettingKey::Claude | SettingKey::Codex | SettingKey::Antigravity => "Show this provider's usage on Home",
             SettingKey::OpenCodeGo | SettingKey::Kilo | SettingKey::CommandCode => "Show this provider's usage on Home",
             SettingKey::QuickLaunch => "Choose the AI CLIs offered as launchers",
             SettingKey::AiRefresh => "How often usage is fetched while Home is open",
             SettingKey::AiWarn => "Warn when a quota reaches this percentage",
-            SettingKey::AgentHooks => {
-                "Show each agent's live state (Claude Code, Codex, Copilot, OpenCode, Antigravity, Cursor) on its tab"
-            }
+            SettingKey::AgentHooks => "Show each AI agent's live state on its tab",
             SettingKey::Updates => "Look for a newer NOBLE release once a day",
         }
     }
@@ -216,12 +211,11 @@ pub fn shell_options() -> Vec<String> {
         if cfg!(windows) { &["pwsh", "powershell", "cmd"] } else { &["bash", "zsh", "fish", "pwsh", "nu"] };
     let mut v = vec![String::new()];
     v.extend(names.iter().filter(|n| crate::util::which(n).is_some()).map(|n| n.to_string()));
-    if cfg!(windows) {
-        // Git Bash is rarely on PATH (and `bash` there may be the WSL launcher): use its full path.
-        let git = std::env::var_os("ProgramFiles").map(|p| std::path::PathBuf::from(p).join(r"Git\bin\bash.exe"));
-        if let Some(git) = git.filter(|p| p.is_file()) {
-            v.push(git.display().to_string().replace('\\', "/"));
-        }
+    // Git Bash is rarely on PATH (and `bash` there may be the WSL launcher): use its full path.
+    if cfg!(windows)
+        && let Some(git) = crate::util::git_bash()
+    {
+        v.push(git.display().to_string().replace('\\', "/"));
     }
     v
 }
@@ -251,13 +245,18 @@ fn holds_repos_in_time(path: PathBuf, probe: fn(&Path, &[String]) -> bool, exclu
 impl App {
     /// The page's sections and their items, in display order, narrowed by the filter (`/`); a
     /// section with no matching row is left out. The drawing and the selection use the same list.
+    /// A row matches by its name, its section's title or its description.
     pub fn settings_sections(&self) -> Vec<(&'static str, Vec<SettingItem>)> {
         let q = self.settings_filter.trim().to_lowercase();
+        let has = |text: &str| text.to_lowercase().contains(&q);
         self.settings_layout()
             .into_iter()
             .map(|(title, items)| {
-                let items: Vec<SettingItem> =
-                    items.into_iter().filter(|i| q.is_empty() || i.label().to_lowercase().contains(&q)).collect();
+                let whole = q.is_empty() || has(title);
+                let items: Vec<SettingItem> = items
+                    .into_iter()
+                    .filter(|i| whole || has(i.label()) || matches!(i, SettingItem::Setting(k) if has(k.description())))
+                    .collect();
                 (title, items)
             })
             .filter(|(_, items)| !items.is_empty())
@@ -639,7 +638,10 @@ impl App {
                         ("ai", "refresh_minutes", c.ai.refresh_minutes.to_string())
                     }
                     SettingKey::Shell => {
-                        c.terminal.shell = cycle(&shell_options(), &c.terminal.shell, dir);
+                        if !shell_options().contains(&c.terminal.shell) {
+                            self.hand_set_shell = Some(c.terminal.shell.clone());
+                        }
+                        c.terminal.shell = cycle(&self.shell_choices(), &c.terminal.shell, dir);
                         let escaped = c.terminal.shell.replace('\\', "\\\\").replace('"', "\\\"");
                         ("terminal", "shell", format!("\"{escaped}\""))
                     }
@@ -701,12 +703,9 @@ impl App {
             .position(|s| crate::theme::find_scheme(std::slice::from_ref(s), &current).is_some())
             .map(|i| i + 1)
             .unwrap_or(0);
-        let mut shells = shell_options();
-        // A shell set in the config that is not in the list stays selectable (and selected), so
-        // ⏎ never replaces it with "auto".
-        if !shells.contains(&self.cfg.terminal.shell) {
-            shells.push(self.cfg.terminal.shell.clone());
-        }
+        // A shell set in the config that is not installed stays selectable (and selected), so ⏎ never replaces it with
+        // "auto".
+        let shells = self.shell_choices();
         let shell = shells.iter().position(|s| *s == self.cfg.terminal.shell).unwrap_or(0);
         super::WelcomeSetup {
             row: 0,
@@ -732,6 +731,18 @@ impl App {
             w.row = row.min(w.rows().len() - 1);
             self.overlay = Some(super::Overlay::Welcome(w));
         }
+    }
+
+    /// The shells offered by Settings and the welcome card: the installed ones and those set by hand (the configured
+    /// one, and one stepped away from in this run), so choosing another can be undone.
+    fn shell_choices(&self) -> Vec<String> {
+        let mut shells = shell_options();
+        for set in self.hand_set_shell.iter().chain([&self.cfg.terminal.shell]) {
+            if !shells.contains(set) {
+                shells.push(set.clone());
+            }
+        }
+        shells
     }
 
     /// Display name of a shell option (`shell_options`): "" is auto, a full path is Git Bash.
@@ -947,7 +958,7 @@ impl App {
         self.bridge.proj_act = None;
         let n = self.visible_projects().len();
         self.bridge.proj_sel = selected.min(n.saturating_sub(1));
-        self.toast(ToastLevel::Ok, format!("removed {name} from Projects · A on Home adds it back"));
+        self.toast(ToastLevel::Ok, format!("removed {name} from Projects · a on Home adds it back"));
     }
 
     /// Changes `state.json` (see `UiState::modify`). The write also reads back what other
@@ -1156,6 +1167,61 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A narrow page shows the selected row's description on one line under it: every one must fit there.
+    #[test]
+    fn descriptions_fit_one_row() {
+        use SettingKey::*;
+        let keys = [
+            Theme,
+            Transparent,
+            Boot,
+            Animations,
+            AnimBattery,
+            Clock24,
+            Seconds,
+            Tips,
+            Shell,
+            Restore,
+            ResumeAgents,
+            PaneMessages,
+            CopySelect,
+            Osc52Write,
+            TabFollowsCwd,
+            DimInactive,
+            FocusMode,
+            TermColors,
+            Notify,
+            Prefix,
+            Passthrough,
+            ShellFirst,
+            KeyBindings,
+            AiEnabled,
+            Claude,
+            Codex,
+            Antigravity,
+            QuickLaunch,
+            OpenCodeGo,
+            Kilo,
+            CommandCode,
+            AiRefresh,
+            AiWarn,
+            AgentHooks,
+            Updates,
+        ];
+        for key in keys {
+            // A new key belongs in the list above too: this match stops the build until it is added here.
+            match key {
+                Theme | Transparent | Boot | Animations | AnimBattery | Clock24 | Seconds | Tips | Shell | Restore
+                | ResumeAgents | PaneMessages | CopySelect | Osc52Write | TabFollowsCwd | DimInactive | FocusMode
+                | TermColors | Notify | Prefix | Passthrough | ShellFirst | KeyBindings | AiEnabled | Claude
+                | Codex | Antigravity | QuickLaunch | OpenCodeGo | Kilo | CommandCode | AiRefresh | AiWarn
+                | AgentHooks | Updates => {}
+            }
+            let text = key.description();
+            assert!(crate::util::width(text) <= 70, "{key:?}: {} columns: {text}", crate::util::width(text));
+        }
+    }
 
     /// A scheme name with a quote or a backslash is saved, and reads back as the same name.
     #[test]

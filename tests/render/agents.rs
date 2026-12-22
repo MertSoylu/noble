@@ -1050,6 +1050,97 @@ fn check_agent_messages(shell: &str) {
     app.on_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
 }
 
+/// A folder named like an agent makes no shell an agent: not at its prompt, whatever title the prompt sets, and not
+/// from a path or a `user@host: folder` title while something else runs. A message queued for such a shell is refused,
+/// so its text never reaches the shell's command line.
+#[test]
+fn a_folder_named_like_an_agent_is_no_agent() {
+    use noble::app::{AgentState, App};
+    use noble::term::layout::PaneId;
+    let data = TempDir::new("noble-agent-folder");
+    let mut app = demo_app(160, 45);
+    app.paths.data = data.path().to_path_buf();
+    app.new_tab(std::env::temp_dir(), None, Some("shells".into()));
+    let a = app.tabs[0].focus;
+    app.run(Action::SplitRight);
+    let b = app.tabs[0].focus;
+    // The shells' own prompt marks would undo what is fed below, so the first prompts are waited out.
+    pump_until(&mut app, "first prompts", |app| app.panes[&a].prompted && app.panes[&b].prompted);
+    wait_idle(&mut app, a);
+    wait_idle(&mut app, b);
+    let feed = |app: &mut App, pane: PaneId, bytes: &[u8]| {
+        app.panes[&pane].parser().process(bytes);
+        app.panes[&pane].dirty.store(true, std::sync::atomic::Ordering::Release);
+        app.handle(AppEvent::PtyOutput);
+    };
+
+    // Two agents typed at their prompts; a message from one to the other is queued.
+    feed(&mut app, a, b"\x1b]133;C\x07\x1b]0;codex\x07\x1b[?2004h");
+    feed(&mut app, b, b"\x1b]133;C\x07\x1b]0;Claude Code\x07\x1b[?2004h");
+    assert_eq!(app.agent_state(b), Some(("claude", AgentState::Running)), "a running command's title counts");
+    app.share_peers();
+    let ids = noble::mail::PaneIds {
+        instance: Some(std::process::id().to_string()),
+        window: Some(noble::mail::window_token().to_string()),
+        pane: Some(a.to_string()),
+    };
+    let argv = vec!["send".to_string(), b.to_string(), "hello; echo INJECTED".to_string()];
+    noble::mail::cli(&argv, &app.paths.data.clone(), ids, || Ok(String::new()), noble::util::unix_now()).unwrap();
+
+    // The agent exits and the shell titles its prompt with the folder before the message is delivered.
+    feed(&mut app, b, b"\x1b]133;D\x07\x1b]0;MINGW64:/c/x/claude-app\x07\x1b[?2004h");
+    assert_eq!(app.agent_state(b), None, "the folder in the prompt's title is no agent");
+    app.toasts.clear();
+    app.poll_mail();
+    let toasts = toast_texts(&app);
+    assert!(toasts.iter().any(|t| t.contains("not delivered: no agent runs there")), "{toasts:?}");
+
+    // A prompt that titles with the bare folder name: nothing runs there.
+    feed(&mut app, b, b"\x1b]0;claude-app\x07");
+    assert_eq!(app.agent_state(b), None);
+    // While something else runs, a folder in its title is still no agent.
+    for title in ["mert@box: ~/claude-app", "notes.md (~/claude-app) - VIM", "~/codex-fork"] {
+        feed(&mut app, b, format!("\x1b]133;C\x07\x1b]0;{title}\x07").as_bytes());
+        assert_eq!(app.agent_state(b), None, "{title}");
+    }
+}
+
+/// A bell marks the agent of its own pane, not every agent of the split, and opening the tab clears it.
+#[test]
+fn a_bell_marks_only_its_own_agent() {
+    use noble::app::{AgentState, App};
+    use noble::term::layout::PaneId;
+    let mut app = demo_app(160, 45);
+    app.new_tab(std::env::temp_dir(), None, Some("agents".into()));
+    let a = app.tabs[0].focus;
+    app.run(Action::SplitRight);
+    let b = app.tabs[0].focus;
+    pump_until(&mut app, "first prompts", |app| app.panes[&a].prompted && app.panes[&b].prompted);
+    wait_idle(&mut app, a);
+    wait_idle(&mut app, b);
+    let feed = |app: &mut App, pane: PaneId, bytes: &[u8]| {
+        app.panes[&pane].parser().process(bytes);
+        app.panes[&pane].dirty.store(true, std::sync::atomic::Ordering::Release);
+        app.handle(AppEvent::PtyOutput);
+    };
+    app.view = View::Bridge;
+    feed(&mut app, a, b"\x1b]133;C\x07\x1b]0;claude\x07");
+    feed(&mut app, b, b"\x1b]133;C\x07\x1b]0;codex\x07");
+    feed(&mut app, a, b"\x07");
+    assert_eq!(app.agent_state(a), Some(("claude", AgentState::NeedsYou)));
+    assert_eq!(app.agent_state(b), Some(("codex", AgentState::Running)));
+    assert_eq!(app.agents_waiting(), 1);
+    app.view = View::Term(0);
+    app.tick();
+    assert_eq!(app.agent_state(a), Some(("claude", AgentState::Running)));
+    // The next bell is the other pane's alone.
+    app.view = View::Bridge;
+    feed(&mut app, b, b"\x07");
+    assert_eq!(app.agent_state(a), Some(("claude", AgentState::Running)));
+    assert_eq!(app.agent_state(b), Some(("codex", AgentState::NeedsYou)));
+    app.run(Action::CloseTab);
+}
+
 /// The Enter that submits a delivered message is not sent when the agent exited in the moment after the paste: it
 /// would run whatever is on the shell's input line (`App::send_due_enters`). Every installed shell is checked.
 #[test]
@@ -1127,9 +1218,17 @@ fn check_enter_after_agent_exit(shell: &str) {
     run_for_pumping(&mut app, Duration::from_millis(300));
     app.panes[&b].write(b"echo LEAK42");
     app.panes[&b].parser().process(b"\x1b[?2004h");
-    run_for_pumping(&mut app, Duration::from_millis(1000));
-    let typed = app.panes[&b].parser().screen().contents();
-    assert!(typed.contains("echo LEAK42"), "{shell}: the command was not typed:\n{typed}");
+    // The echo can take a while on a busy machine; `tick` stays out of it, so the Enter is not sent yet.
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        app.pump();
+        let typed = app.panes[&b].parser().screen().contents();
+        if typed.contains("echo LEAK42") {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{shell}: the command was not typed:\n{typed}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
     assert!(app.agent_state(b).is_none(), "{shell}: the agent is back");
 
     // The Enter is due now. It must not run the command (the output is a line of its own; the typed one has the

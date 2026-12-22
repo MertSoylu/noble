@@ -207,7 +207,7 @@ fn closed_tab_reopens_with_its_panes() {
     app.on_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
     assert_eq!(app.tabs.len(), 1, "the split tab closed");
     let key = app.keymap.hint(Action::ReopenTab).expect("T is bound");
-    let hint = format!("tab closed · {key} reopens it (launch commands run again, agent conversations resume)");
+    let hint = format!("tab closed · {key} reopens it");
     assert!(
         app.toasts.iter().any(|t| t.text == hint),
         "toast {hint:?}: {:?}",
@@ -697,10 +697,32 @@ fn hidden_tabs_chip_opens_the_tab_list() {
     assert_eq!(st.query, "");
     let listed: Vec<PaletteCmd> = st.matches.iter().map(|i| st.all[*i].cmd.clone()).collect();
     // The tab bar hides the last tabs: the palette lists all of them, and nothing else.
-    assert_eq!(listed, (1..=12).map(PaletteCmd::GoTab).collect::<Vec<_>>());
+    assert_eq!(listed, app.tabs.iter().map(|t| PaletteCmd::GoTab(t.id)).collect::<Vec<_>>());
+    assert_eq!(listed.len(), 12);
     let text = render(&mut app, 80, 24);
     save("palette-hidden-tabs-80x24", &text);
     assert!(text.contains("Tab 12: tab11"), "{text}");
+}
+
+/// A tab row of the open palette goes to its own tab, also after a tab before it closed; the row of a closed tab does
+/// nothing.
+#[test]
+fn palette_tab_row_follows_its_tab() {
+    let mut app = demo_app(110, 30);
+    for name in ["alpha", "beta", "gamma"] {
+        named_tab(&mut app, name);
+    }
+    let row = app.palette_items().into_iter().find(|i| i.title.ends_with("beta")).expect("beta row").cmd;
+    app.remove_tab(0);
+    app.view = View::Bridge;
+    app.run_palette(row.clone());
+    assert_eq!(app.view, View::Term(0));
+    assert_eq!(app.tab_title(0), "beta");
+    app.remove_tab(0);
+    app.view = View::Bridge;
+    app.run_palette(row);
+    assert_eq!(app.view, View::Bridge);
+    app.run(Action::CloseTab);
 }
 
 /// Only the active tab and the tab under the pointer show their close button "×". The other tabs leave the cell

@@ -283,6 +283,45 @@ fn settings_back_arrows_scroll_and_dim() {
     }
 }
 
+/// ← → on the Shell row never loses a shell set by hand in the config: it stays one of the choices.
+#[test]
+fn a_hand_set_shell_stays_selectable() {
+    use noble::app::{SettingItem, SettingKey};
+    let mut app = demo_app(110, 30);
+    let by_hand = "C:/tools/nu.exe";
+    let mut cfg = app.cfg.clone();
+    cfg.terminal.shell = by_hand.into();
+    app.apply_config(cfg);
+    app.run(Action::Settings);
+    let row = SettingItem::Setting(SettingKey::Shell);
+    app.settings_sel = app.settings_items().iter().position(|i| *i == row).expect("the Shell row");
+    let key = |app: &mut App, code| app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
+    for (there, back) in [(KeyCode::Right, KeyCode::Left), (KeyCode::Left, KeyCode::Right)] {
+        key(&mut app, there);
+        key(&mut app, there);
+        assert_ne!(app.cfg.terminal.shell, by_hand);
+        key(&mut app, back);
+        key(&mut app, back);
+        assert_eq!(app.cfg.terminal.shell, by_hand);
+    }
+}
+
+/// Clearing the operator name in the config goes back to the login name at once, not only after a restart.
+#[test]
+fn a_cleared_operator_name_goes_back_to_the_login_name() {
+    let mut app = demo_app(110, 30);
+    let mut cfg = app.cfg.clone();
+    cfg.general.operator = String::new();
+    app.apply_config(cfg.clone());
+    let login = app.operator.clone();
+    cfg.general.operator = "bob-the-operator".into();
+    app.apply_config(cfg.clone());
+    assert_eq!(app.operator, "bob-the-operator");
+    cfg.general.operator = "  ".into();
+    app.apply_config(cfg);
+    assert_eq!(app.operator, login);
+}
+
 #[test]
 fn every_provider_is_configurable() {
     use noble::app::{PROVIDER_KEYS, SettingItem};

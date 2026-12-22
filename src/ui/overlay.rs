@@ -189,7 +189,8 @@ fn dim_backdrop(buf: &mut Buffer, area: Rect, th: &Theme, fade: f64) {
 }
 
 /// Right-click menu: next to the clicked point, kept inside the screen. An item with `sep` gets a rule row above
-/// it (none above the first item), so the menu is as tall as its items and rules; a rule row is not a hit.
+/// it (none above the first item), so the menu is as tall as its items and rules; a rule row is not a hit. A menu
+/// taller than the window scrolls with the selection, and an arrow on the border says where more rows are.
 fn menu(buf: &mut Buffer, area: Rect, app: &App, m: &crate::app::Menu, hits: &mut Vec<(Rect, Hit)>) {
     let th = &app.theme;
     let label_w = m.items.iter().map(|i| util::width(&i.label)).max().unwrap_or(4) as u16;
@@ -208,17 +209,33 @@ fn menu(buf: &mut Buffer, area: Rect, app: &App, m: &crate::app::Menu, hits: &mu
     hits.push((rect, Hit::Inert));
     let inner = boxed(buf, rect, &util::truncate(&m.title, (w as usize).saturating_sub(6)), th, th.accent_dim);
     let glide = app.fx.glide("menu", m.selected);
-    let mut ry = inner.y;
+    // The rows of the whole menu: each item, after a rule row (`None`) when it has one.
+    let mut lines: Vec<Option<usize>> = Vec::new();
     for (i, it) in m.items.iter().enumerate() {
-        // A rule and its item go together: when only one row is left, neither is drawn.
-        let rule = i > 0 && it.sep;
-        if ry.saturating_add(if rule { 2 } else { 1 }) > inner.bottom() {
-            break;
+        if i > 0 && it.sep {
+            lines.push(None);
         }
-        if rule {
+        lines.push(Some(i));
+    }
+    // Scrolled as the palette's list is: the selected item's row is always inside the box.
+    let view = usize::from(inner.height);
+    let selected_row = lines.iter().position(|l| *l == Some(m.selected)).unwrap_or(0);
+    let offset = (selected_row + 1).saturating_sub(view);
+    if rect.width >= 4 && view > 0 {
+        let arrow_x = rect.right() - 3;
+        if offset > 0 {
+            hud::put(buf, arrow_x, rect.y, "↑", th.accent(), 1);
+        }
+        if offset + view < lines.len() {
+            hud::put(buf, arrow_x, rect.bottom() - 1, "↓", th.accent(), 1);
+        }
+    }
+    for (ry, line) in (inner.y..inner.bottom()).zip(lines.iter().skip(offset)) {
+        let Some(i) = *line else {
             hud::hline(buf, inner.x, ry, inner.width, "─", th.line().bg(th.raised));
-            ry += 1;
-        }
+            continue;
+        };
+        let it = &m.items[i];
         let row = Rect::new(inner.x, ry, inner.width, 1);
         let selected = i == m.selected;
         let bg = glide.bg(i, th.raised, th.sel_bg);
@@ -241,7 +258,6 @@ fn menu(buf: &mut Buffer, area: Rect, app: &App, m: &crate::app::Menu, hits: &mu
             hud::put_right(buf, row.right() - 1, ry, &it.hint, th.dim().bg(bg));
         }
         hits.push((row, Hit::MenuItem(i)));
-        ry += 1;
     }
 }
 
@@ -409,6 +425,11 @@ fn welcome(buf: &mut Buffer, area: Rect, app: &App, ws: &crate::app::WelcomeSetu
     // A description is cut at a word boundary with "…". A row with no room for its first word is left out
     // whole: a key on its own beside a fragment reads as a broken hint.
     let avail = (iw as usize).saturating_sub(key_w);
+    // These keys act on Home, after the card closes, and the heading says so; a card with no spare row drops it.
+    if usize::from(bottom.saturating_sub(y)) > keys.len() {
+        line(buf, y, &[("THEN, ON HOME", th.accent_bold())]);
+        y += 1;
+    }
     for (key, what) in &keys {
         let shown = fit_words(what, avail);
         if shown.is_empty() {
@@ -653,7 +674,8 @@ fn launchers(buf: &mut Buffer, area: Rect, app: &App, selected: usize, hits: &mu
 fn agent_hooks(buf: &mut Buffer, area: Rect, app: &App, selected: usize, hits: &mut Vec<(Rect, Hit)>) {
     let th = &app.theme;
     let agents = crate::hooks::Agent::ALL;
-    let w = 46.min(area.width.saturating_sub(2));
+    // Wide enough for the note under the rows on one line.
+    let w = 63.min(area.width.saturating_sub(2));
     let h = (agents.len() as u16 + 5).min(area.height.saturating_sub(2));
     let rect = centered(area, w, h);
     hits.push((rect, Hit::Inert));
@@ -701,6 +723,14 @@ fn agent_hooks(buf: &mut Buffer, area: Rect, app: &App, selected: usize, hits: &
         hits.push((line, Hit::AgentHook(n)));
     }
     let by = inner.bottom() - 1;
+    // What turning one on does, in the free rows between the list and the key hints; a low box has none.
+    let note = wrap_text("Adds NOBLE's hooks to each agent's settings (backup kept)", usize::from(iw));
+    let top = by.saturating_sub(note.len() as u16);
+    if top >= inner.y + agents.len() as u16 {
+        for (row, line) in (top..).zip(&note) {
+            hud::put(buf, x, row, line, th.dim(), iw);
+        }
+    }
     hud::key_hints(buf, x, by, iw, &[("space", "on/off"), ("esc", "close")], th);
 }
 
@@ -861,7 +891,7 @@ fn palette(buf: &mut Buffer, area: Rect, app: &App, st: &crate::app::PaletteStat
     }
     let rect = centered(area, w, h);
     hits.push((rect, Hit::Inert));
-    let inner = boxed(buf, rect, "COMMAND", th, th.accent);
+    let inner = boxed(buf, rect, st.title, th, th.accent);
     let x = inner.x + 1;
     let iw = inner.width.saturating_sub(2);
     let cursor = if app.cursor_lit() { "▏" } else { " " };
@@ -870,7 +900,7 @@ fn palette(buf: &mut Buffer, area: Rect, app: &App, st: &crate::app::PaletteStat
     let room = iw.saturating_sub(util::width(&count) as u16 + 1);
     hud::set_bg_row(buf, inner.x, inner.y, inner.width, th.bg);
     let query = util::truncate_left(&st.query, room.saturating_sub(3) as usize);
-    let prompt = if room >= 40 { "type a command, project, tab or theme" } else { "Search…" };
+    let prompt = if util::width(st.placeholder) + 3 <= room as usize { st.placeholder } else { "Search…" };
     hud::put_spans(
         buf,
         x,
@@ -888,7 +918,38 @@ fn palette(buf: &mut Buffer, area: Rect, app: &App, st: &crate::app::PaletteStat
     let list_y = inner.y + 2;
     // A rule above the key hints when there is room for it.
     let footer_rule = inner.height >= 8;
-    let rows = inner.bottom().saturating_sub(list_y + 1 + u16::from(footer_rule)) as usize;
+    let mut rows = inner.bottom().saturating_sub(list_y + 1 + u16::from(footer_rule)) as usize;
+    // The selected notification in full under the list, when its row has no room for it (up to half the list).
+    let group_w = 6u16;
+    let detail = match st.current() {
+        Some(item) if rows >= 3 => match &item.cmd {
+            crate::app::PaletteCmd::Notice { text, .. } => {
+                let hint_w = util::width(&item.hint) as u16;
+                let title_w = iw.saturating_sub(2 + group_w + if hint_w > 0 { hint_w + 2 } else { 0 });
+                if util::width(&item.title) > usize::from(title_w) {
+                    let mut lines = wrap_text(text, usize::from(iw));
+                    let most = rows / 2;
+                    if lines.len() > most {
+                        let rest = lines.split_off(most - 1).join(" ");
+                        lines.push(util::truncate(&rest, usize::from(iw)));
+                    }
+                    lines
+                } else {
+                    Vec::new()
+                }
+            }
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    };
+    if !detail.is_empty() {
+        rows -= detail.len() + 1;
+        let top = list_y + rows as u16;
+        hud::hline(buf, inner.x, top, inner.width, "─", th.line());
+        for (row, line) in (top + 1..).zip(&detail) {
+            hud::put(buf, x, row, line, th.text(), iw);
+        }
+    }
     let offset = if st.selected >= rows { st.selected + 1 - rows } else { 0 };
     let glide = app.fx.glide("palette", st.selected);
     for (row, idx) in st.matches.iter().enumerate().skip(offset).take(rows) {
@@ -902,7 +963,6 @@ fn palette(buf: &mut Buffer, area: Rect, app: &App, st: &crate::app::PaletteStat
             hud::put(buf, inner.x, y, "▌", th.accent().bg(bgc), 1);
         }
         let cx = x + 2;
-        let group_w = 6u16;
         // A notification's group is its level, colored as its toast is (see `toasts`); other groups use accent2.
         let group_color = match &item.cmd {
             crate::app::PaletteCmd::Notice { level, .. } => match level {

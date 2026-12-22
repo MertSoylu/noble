@@ -15,6 +15,8 @@ All notable changes to NOBLE are documented here. The format is based on
   `noble send` takes.
 - System: the CPU graph shows the average and peak of its samples; a single-column System screen shows memory use and
   transfer rates under the graph.
+- The palette finds Keyboard Reference, Quit NOBLE and Search Scrollback by `help`, `shortcuts`, `exit` and `find`.
+- The keyboard reference lists Show Notifications, the keyboard way to read and clear an error that stays on screen.
 
 ### Changed
 - The project list sizes its name column to the names, so branch names and the long git status (`✓ clean`,
@@ -33,6 +35,52 @@ All notable changes to NOBLE are documented here. The format is based on
 - The Settings page is at most 80 columns wide below 140, so labels and values stay close.
 - Page transitions take 180 ms instead of 240 ms; pane titles, buttons and bars use the second accent color and a
   lighter track.
+- Home marks agent states with the same glyphs as tabs and pane titles.
+- Long notifications wrap to up to three rows, and the notification list shows the selected one in full.
+- A switch flipped from the palette shows its new value, AI usage rows read `AI usage · …`, and the notification,
+  task and tab lists have their own titles.
+- The quit dialog names what is still running and says that tabs reopen next time.
+- Settings descriptions are shorter, and the Settings filter also matches section names and descriptions.
+- The Agent Inbox names a split pane by its `#` number.
+- The agent status hooks popup and offer say that they change the agents' settings files.
+- Prefix hints show `ctrl+a space` for the palette instead of `ctrl+a :`, and the welcome card says its keys work on
+  Home.
+- Several messages and hints are reworded, and an unknown word on the command line points to `--help`.
+
+### Fixed
+- Typing `claude`, `settings` or `system` in the palette puts the command first instead of a setting switch, which
+  Enter then flipped, or a loose letter match.
+- A palette row opens the tab, launcher or workspace it names, even if the list changed while the palette was open.
+- A shell in a folder named like an agent (`claude-app`, `codex-fork`) is no longer taken for that agent, so agent
+  messages are not typed into it.
+- A finished agent in a background tab is marked ✓ (✗ after an error), no longer ◆ "needs you", and a bell in one
+  pane no longer marks every agent in the split as needing you.
+- Claude's next question after an answered one is announced, also when it arrives within the same second.
+- A failed OpenCode turn stays an error instead of reading as finished, and interrupting a turn with Esc is no
+  longer an error.
+- Programs that draw with the DEC line drawing set (ncurses programs) show box lines instead of letters on Linux and
+  macOS. Panes there also handle autowrap off, insert mode, back tab, `CSI s` / `CSI u` and `ESC D` / `ESC E`, so
+  text no longer lands in the wrong place.
+- A program that redraws without a pause using synchronized output no longer freezes its pane.
+- A mouse selection stays on its text while output arrives or the view scrolls.
+- Window titles that contain `;` are no longer ignored.
+- Alt shortcuts are no longer typed into the palette, key reference, prompts, filters or scrollback search, and
+  `alt+p` closes the palette.
+- Home no longer runs `gh pr view` over and over when the pull request's branch has another name than the local one,
+  and it shows that pull request.
+- The git status on Home no longer stays stale after two commands in quick succession.
+- Changing a launcher in Settings keeps the comments and unknown keys around the launcher blocks.
+- Changing the Shell setting no longer loses a shell set by hand, and clearing `operator` in the config takes effect
+  without a restart.
+- Settings and the welcome card offer Git Bash from per-user and other installations, as `noble doctor` does.
+- macOS: Open in VS Code finds an installation that has no `code` command on PATH.
+- Agent Duel: the compare commands commit uncommitted work before the merge, the start form says how many
+  uncommitted changes are left out, and ending a duel on a large worktree no longer stops halfway.
+- A menu taller than the window scrolls with its selection.
+- Branch names on Home and the `⏎ choose` hint in Settings are easier to read.
+- Command block actions on Home and System say to open a terminal tab instead of doing nothing.
+- The shortcut shown for an action with two equally short keys no longer changes between starts.
+- Linux and macOS: closing a tab whose shells ignore the hangup signal no longer freezes the screen for a moment.
 
 ### Tests
 - Render tests no longer open the file manager, browser or editor: a headless app starts no program outside NOBLE

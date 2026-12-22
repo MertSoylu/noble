@@ -17,7 +17,7 @@ use crate::util;
 /// Longest wait for `gh auth status`; past it the login state is "unknown".
 const GH_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Shells looked up on PATH, in the order the report lists them. Git Bash is looked up next to `git` on Windows.
+/// Shells looked up on PATH, in the order the report lists them. Git Bash is looked up apart (`util::git_bash`).
 const SHELLS: [&str; 6] = ["pwsh", "powershell", "cmd", "bash", "zsh", "fish"];
 
 /// The reason shown for every machine-wide probe that is not run.
@@ -197,9 +197,9 @@ fn terminal() -> Terminal {
 fn probe_shells(data: &Path) -> Vec<Shell> {
     let mut found: Vec<(String, Option<PathBuf>)> =
         SHELLS.iter().map(|name| (name.to_string(), util::which(name))).collect();
-    // Windows only: Git Bash is not on PATH by itself, so it is found through `git`. Other platforms have bash.
+    // Windows only: Git Bash is not on PATH by itself. Other platforms have bash.
     if cfg!(windows) {
-        found.push(("git bash".into(), git_bash()));
+        found.push(("git bash".into(), util::git_bash()));
     }
     found
         .into_iter()
@@ -209,13 +209,6 @@ fn probe_shells(data: &Path) -> Vec<Shell> {
             program,
         })
         .collect()
-}
-
-/// `bin\bash.exe` of the Git installation that owns `git` on PATH (`...\Git\cmd\git.exe`).
-fn git_bash() -> Option<PathBuf> {
-    let git = util::which("git")?;
-    let bash = git.parent()?.parent()?.join("bin").join("bash.exe");
-    bash.is_file().then_some(bash)
 }
 
 /// Whether NOBLE's shell integration would reach the shell at `program`, started with no arguments.
