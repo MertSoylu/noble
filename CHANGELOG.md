@@ -6,6 +6,8 @@ All notable changes to NOBLE are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.16.3] - 2026-12-22
+
 ### Added
 - Home: beside the large clock, rows to start a terminal, open the Agent Inbox or the keyboard reference, with their
   keys. The status bar leaves those keys out while the rows are shown.
@@ -1281,7 +1283,8 @@ First public release.
 - `install.cmd` installs the working tree as `noble-dev`, next to a stable `noble`.
 - `cargo run --example screenshots` regenerates the README images.
 
-[Unreleased]: https://github.com/MertSoylu/noble/compare/v1.16.2...HEAD
+[Unreleased]: https://github.com/MertSoylu/noble/compare/v1.16.3...HEAD
+[1.16.3]: https://github.com/MertSoylu/noble/compare/v1.16.2...v1.16.3
 [1.16.2]: https://github.com/MertSoylu/noble/compare/v1.16.1...v1.16.2
 [1.16.1]: https://github.com/MertSoylu/noble/compare/v1.16.0...v1.16.1
 [1.16.0]: https://github.com/MertSoylu/noble/compare/v1.15.0...v1.16.0
