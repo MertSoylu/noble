@@ -106,7 +106,7 @@ fn demo(theme: &str, w: u16, h: u16) -> App {
     let mut app = App::headless(cfg, (w, h));
     app.operator = "ada".into();
     // A fixed time, so the images change only when the screens do.
-    app.clock = jiff::civil::date(2026, 9, 30).at(18, 20, 0, 0).to_zoned(jiff::tz::TimeZone::system()).ok();
+    app.clock = jiff::civil::date(2026, 9, 30).at(18, 20, 0, 0).to_zoned_datetime(jiff::tz::TimeZone::system()).ok();
     // Show the screen tips, not the first-run prefix hint.
     app.ui_state.data.prefix_used = true;
     // The image must not depend on which CLIs are installed on this machine.

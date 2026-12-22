@@ -79,8 +79,8 @@ pub fn forecasts(history: &UsageHistory, p: &ProviderState, now: i64) -> Vec<For
 /// A moment as a local clock time: "14:20" on the day of `now`, "Thu 14:20" on another day (a weekly window fills days
 /// ahead). 24-hour on every platform and locale.
 pub fn clock(ts: i64, now: i64, tz: &TimeZone) -> String {
-    let Ok(at) = Timestamp::from_second(ts).map(|t| t.to_zoned(tz.clone())) else { return String::new() };
-    let same_day = Timestamp::from_second(now).is_ok_and(|n| n.to_zoned(tz.clone()).date() == at.date());
+    let Ok(at) = Timestamp::from_second(ts).map(|t| t.to_zoned_datetime(tz.clone())) else { return String::new() };
+    let same_day = Timestamp::from_second(now).is_ok_and(|n| n.to_zoned_datetime(tz.clone()).date() == at.date());
     if same_day { at.strftime("%H:%M").to_string() } else { at.strftime("%a %H:%M").to_string() }
 }
 

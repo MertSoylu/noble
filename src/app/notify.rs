@@ -19,7 +19,12 @@ impl App {
             ToastLevel::Warn => Some(Duration::from_secs(4)),
             _ => Some(Duration::from_secs(3)),
         };
-        self.notices.push_back(Notice { text: text.clone(), level, at: jiff::Zoned::now(), target: target.clone() });
+        self.notices.push_back(Notice {
+            text: text.clone(),
+            level,
+            at: jiff::ZonedDateTime::now(),
+            target: target.clone(),
+        });
         while self.notices.len() > NOTICE_HISTORY {
             self.notices.pop_front();
         }

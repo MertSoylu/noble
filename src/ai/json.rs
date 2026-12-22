@@ -43,7 +43,7 @@ pub fn reset_at(v: &Value, keys: &[&str]) -> Option<i64> {
                 if s.len() == 10
                     && let Ok(d) = s.parse::<jiff::civil::Date>()
                 {
-                    return d.to_zoned(jiff::tz::TimeZone::UTC).ok().map(|z| z.timestamp().as_second());
+                    return d.to_zoned_datetime(jiff::tz::TimeZone::UTC).ok().map(|z| z.timestamp().as_second());
                 }
                 // A number in a string counts like a number: only a positive, finite one is a time ("0", "-5", "NaN"
                 // and "inf" are not, and the next key is tried).

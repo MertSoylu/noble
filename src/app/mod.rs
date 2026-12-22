@@ -410,7 +410,7 @@ impl Toast {
 pub struct Notice {
     pub text: String,
     pub level: ToastLevel,
-    pub at: jiff::Zoned,
+    pub at: jiff::ZonedDateTime,
     /// Where choosing it in the list leads (as the toast's click does).
     pub target: Option<ToastTarget>,
 }
@@ -869,7 +869,7 @@ pub struct App {
     pub operator: String,
     /// The time the clocks show instead of now (the README screenshots); `None` in the app.
     #[doc(hidden)]
-    pub clock: Option<jiff::Zoned>,
+    pub clock: Option<jiff::ZonedDateTime>,
     /// Repos whose git status was requested and when (to thin out repeats).
     git_requested: HashMap<PathBuf, Instant>,
     pub search: Option<SearchState>,

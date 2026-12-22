@@ -14,7 +14,7 @@
 //!   `win/pseudocon.rs`, and the DLL search is limited to the folder of the executable and System32 (the default
 //!   search also used the current folder and PATH; see there). `winreg` is windows-sys registry calls in
 //!   `cmdbuilder.rs`, with the same reads, order and skipping.
-//! - `nix` is 0.31.3 (the commit: 0.29); `access` and `tcgetattr` are the same calls.
+//! - `nix` is 0.32.0 (the commit: 0.29); `access` and `tcgetattr` are the same calls.
 //! - The ConPTY function pointers are `extern "system"` where `shared_library` used `extern "C"` (identical on x64
 //!   and arm64, the Windows convention elsewhere).
 //! - Edition 2024 and clippy: explicit `unsafe` blocks inside `unsafe fn`, a `Send` wrapper captured as a whole, a
