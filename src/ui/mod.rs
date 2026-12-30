@@ -681,7 +681,7 @@ fn hints(app: &App, shortcuts: bool) -> Vec<(String, String)> {
             // ⏎, the launchers (c, x) and "/ search" are already on the Projects
             // panel's buttons; only shortcuts not in the panel appear here.
             if app.bridge.filtering {
-                return vec![h("type", "search"), h("↑↓", "select"), h("esc", "clear")];
+                return vec![h("type", "search"), h("↑↓", "select"), h("tab", "actions"), h("esc", "clear")];
             }
             if app.bridge.proj_act.is_some() {
                 return vec![h("←→", "choose"), h("⏎", "apply"), h("esc", "back")];
@@ -712,8 +712,14 @@ fn hints(app: &App, shortcuts: bool) -> Vec<(String, String)> {
                 return vec![h("type", "filter"), h("⏎", "done"), h("esc", "clear")];
             }
             // "/ Filter" and "K Terminate" are buttons on the Processes panel. Esc clears a kept filter
-            // first (see `system_key`), then goes home.
-            let back = if app.system.filter.is_empty() { "home" } else { "clear" };
+            // first (see `system_key`), then returns to where System was opened from.
+            let back = if !app.system.filter.is_empty() {
+                "clear"
+            } else if matches!(app.system_back, Some((View::Term(_) | View::Settings, _))) {
+                "back"
+            } else {
+                "home"
+            };
             vec![h("↑↓", "select"), h("c m p n", "sort"), h("esc", back)]
         }
         View::Settings => {
@@ -738,6 +744,9 @@ fn hints(app: &App, shortcuts: bool) -> Vec<(String, String)> {
         }
         View::Term(_) if app.search.is_some() => {
             vec![h("type", "search"), h("⏎ ↑", "older"), h("↓", "newer"), h("esc", "close")]
+        }
+        View::Term(_) if app.focused_pane().and_then(|id| app.panes.get(&id)).is_some_and(|p| p.is_exited()) => {
+            vec![h("⏎", "restart"), h("x", "close"), (app.keymap.prefix.to_string(), "menu".into())]
         }
         View::Term(_) if app.pass_next.is_some() && app.pass_next == app.focused_pane() => {
             vec![h("any key", "goes to the app")]

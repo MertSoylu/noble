@@ -412,7 +412,7 @@ impl PaneChild {
     pub(crate) fn watch(
         child: PaneProcess,
         thread_name: String,
-        on_exit: impl FnOnce() + Send + 'static,
+        on_exit: impl FnOnce(Option<ExitStatus>) + Send + 'static,
     ) -> IoResult<Self> {
         let thread = std::thread::Builder::new().name(thread_name);
         #[cfg(unix)]
@@ -421,8 +421,8 @@ impl PaneChild {
             let child = std::sync::Arc::new((std::sync::Mutex::new(Some(child)), std::sync::Condvar::new()));
             let mut control = Self { closed: false, child: child.clone() };
             let waiter = thread.spawn(move || {
-                wait_for_pane_child(pid, &child);
-                on_exit();
+                let status = wait_for_pane_child(pid, &child);
+                on_exit(status);
             });
             if let Err(err) = waiter {
                 control.closed = true;
@@ -440,8 +440,8 @@ impl PaneChild {
             let mut child = child;
             let control = Self { closed: false, killer: child.clone_killer() };
             thread.spawn(move || {
-                let _ = child.wait();
-                on_exit();
+                let status = child.wait().ok();
+                on_exit(status);
             })?;
             Ok(control)
         }
@@ -526,7 +526,7 @@ impl Drop for PaneChild {
 }
 
 #[cfg(unix)]
-fn wait_for_pane_child(pid: Option<u32>, child: &PaneWait) {
+fn wait_for_pane_child(pid: Option<u32>, child: &PaneWait) -> Option<ExitStatus> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if let Some(pid) = pid {
         // Wait without reaping. Only the mutex-protected try_wait below can free the PID.
@@ -549,10 +549,13 @@ fn wait_for_pane_child(pid: Option<u32>, child: &PaneWait) {
             match slot.as_mut().map(|child| child.try_wait()) {
                 Some(Ok(None)) => {}
                 Some(Err(err)) if err.kind() == std::io::ErrorKind::Interrupted => {}
-                _ => {
+                other => {
                     *slot = None;
                     child.1.notify_all();
-                    return;
+                    return match other {
+                        Some(Ok(Some(status))) => Some(status),
+                        _ => None,
+                    };
                 }
             }
         }
@@ -576,7 +579,7 @@ fn closing_pane_terminates_child_that_ignores_hangup() {
     BufReader::new(child.stdout.take().unwrap()).read_line(&mut ready).unwrap();
     assert_eq!(ready, "ready\n");
     let (tx, rx) = std::sync::mpsc::channel();
-    let control = PaneChild::watch(Box::new(child), "test-pane-wait".into(), move || tx.send(()).unwrap()).unwrap();
+    let control = PaneChild::watch(Box::new(child), "test-pane-wait".into(), move |_| tx.send(()).unwrap()).unwrap();
     assert!(matches!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
     let start = std::time::Instant::now();
     drop(control);

@@ -13,7 +13,8 @@ pub enum AppEvent {
     Input(crossterm::event::Event),
     /// Output arrived in one or more panes (a per-pane `dirty` flag is kept).
     PtyOutput,
-    PtyExit(PaneId),
+    /// A pane's shell exited, with its exit status when the OS reported one.
+    PtyExit(PaneId, Option<crate::pty::ExitStatus>),
     /// Whether the folder a pane's shell reported is usable: the answer to `Pane::cwd`'s background check.
     PaneCwd {
         pane: PaneId,

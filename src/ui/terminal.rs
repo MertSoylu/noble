@@ -67,9 +67,11 @@ pub fn draw(
         let c = pane_content(buf, inner, pane, th, &pal, shown, &marks);
         if let Some(s) = marks.search {
             search_bar(buf, inner, s, th);
+        } else if let Some(exit) = &pane.exited_early {
+            exit_bar(buf, inner, pane, exit, th, hits);
         }
         scroll_helpers(buf, inner, pane, marks.search, th, &pal, hits);
-        if focused && marks.search.is_none() {
+        if focused && marks.search.is_none() && !pane.is_exited() {
             cursor = c;
         }
     }
@@ -878,7 +880,8 @@ fn scroll_helpers(
     if offset == 0 || inner.width == 0 {
         return;
     }
-    let bottom = inner.height.saturating_sub(u16::from(search.is_some() && search_bar_fits(inner)));
+    let has_bottom_bar = (search.is_some() && search_bar_fits(inner)) || pane.is_exited();
+    let bottom = inner.height.saturating_sub(u16::from(has_bottom_bar));
     if bottom == 0 {
         return;
     }
@@ -992,6 +995,73 @@ fn search_bar(buf: &mut Buffer, inner: Rect, s: &SearchState, th: &Theme) {
     }
     let color = if s.matches.is_empty() && !s.query.is_empty() { th.warn } else { th.accent2 };
     hud::put_right(buf, rx, y, &count, Style::default().fg(color).bg(bg).add_modifier(Modifier::BOLD));
+}
+
+/// Bottom bar of a pane kept open after an early shell exit: why it exited and clickable restart / close chips.
+fn exit_bar(
+    buf: &mut Buffer,
+    inner: Rect,
+    pane: &Pane,
+    exit: &crate::term::pane::EarlyExit,
+    th: &Theme,
+    hits: &mut Vec<(Rect, Hit)>,
+) {
+    if inner.height == 0 || inner.width < 4 {
+        return;
+    }
+    let y = inner.bottom() - 1;
+    let bg = th.raised;
+    hud::fill(buf, Rect::new(inner.x, y, inner.width, 1), Style::default().bg(bg).fg(th.fg));
+    let accent = if exit.failed() { th.crit } else { th.warn };
+    let x0 = hud::put(buf, inner.x, y, "▌", Style::default().fg(accent).bg(bg), 1);
+
+    let key_style = th.accent().bg(bg).add_modifier(Modifier::BOLD);
+    let dim_style = th.dim().bg(bg);
+    let sep_style = th.line().bg(bg);
+
+    // Draw the clickable action chips at the right end, shortening them on very narrow panes.
+    let mut right = inner.right();
+    let (restart_k, restart_v, close_k, close_v) = if inner.width >= 26 {
+        ("⏎", " restart", "x", " close")
+    } else if inner.width >= 10 {
+        ("⏎", "", "x", "")
+    } else {
+        ("", "", "", "")
+    };
+    if !close_k.is_empty() {
+        let close_w = (1 + util::width(close_k) + util::width(close_v) + 1) as u16;
+        let cx = right.saturating_sub(close_w);
+        if cx > x0 {
+            hud::put_spans(
+                buf,
+                cx,
+                y,
+                &[(" ", dim_style), (close_k, key_style), (close_v, dim_style), (" ", dim_style)],
+                close_w,
+            );
+            hits.push((Rect::new(cx, y, close_w, 1), Hit::PaneCloseExited(pane.id)));
+            right = cx;
+        }
+        let restart_w = (1 + util::width(restart_k) + util::width(restart_v) + 1) as u16;
+        let rx = right.saturating_sub(restart_w + 1);
+        if rx > x0 {
+            hud::put(buf, right.saturating_sub(1), y, "·", sep_style, 1);
+            hud::put_spans(
+                buf,
+                rx,
+                y,
+                &[(" ", dim_style), (restart_k, key_style), (restart_v, dim_style), (" ", dim_style)],
+                restart_w,
+            );
+            hits.push((Rect::new(rx, y, restart_w, 1), Hit::PaneRestart(pane.id)));
+            right = rx;
+        }
+    }
+    let room = right.saturating_sub(x0 + 1);
+    if room > 0 {
+        let summary = util::truncate(&exit.summary(&pane.label()), room as usize);
+        hud::put(buf, x0 + 1, y, &summary, Style::default().fg(accent).bg(bg).add_modifier(Modifier::BOLD), room);
+    }
 }
 
 /// While a pane's title is dragged (`Drag::Pane`): the place a release would give it, tinted and outlined in the accent

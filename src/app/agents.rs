@@ -112,12 +112,9 @@ impl App {
         states
     }
 
-    /// Processes the hook records: notifies when a changed state is in a background tab.
+    /// Processes the hook records: notifies when a changed state is not seen by the user.
     pub fn apply_hook_records(&mut self, records: HashMap<PaneId, crate::hooks::HookRecord>) {
-        let visible: Vec<PaneId> = match self.view {
-            View::Term(i) => self.tabs.get(i).map(|t| t.panes()).unwrap_or_default(),
-            _ => Vec::new(),
-        };
+        let visible = self.visible_panes();
         let mut changed = Vec::new();
         let mut live = HashMap::new();
         for (pane, rec) in records {
@@ -202,11 +199,15 @@ impl App {
                 _ => None,
             };
             let Some((notice, notice_mark)) = notice else { continue };
-            let sig = PaneSignal {
+            let pane_visible = visible.contains(&pane);
+            if pane_visible && self.window_focused != Some(false) {
+                continue;
+            }
+            let signal = PaneSignal {
                 id: pane,
-                visible: visible.contains(&pane),
+                visible: pane_visible,
                 bell: false,
-                notice: None,
+                notice: Some(notice),
                 notice_mark,
                 started: None,
                 finished: None,
@@ -214,10 +215,6 @@ impl App {
                 exit: None,
                 failed: false,
             };
-            if sig.visible {
-                continue;
-            }
-            let signal = PaneSignal { notice: Some(notice), ..sig };
             self.notify(&signal);
         }
     }
@@ -269,6 +266,9 @@ impl App {
             return Some((rec.agent().id(), state));
         }
         let p = self.panes.get(&pane)?;
+        if p.is_exited() {
+            return None;
+        }
         // Once the launcher command has exited, the pane runs whatever was typed at the prompt.
         let command = p.command.as_deref().filter(|_| p.launch_running());
         // A shell at its prompt runs no program, whatever its title says (a prompt that titles with the folder).

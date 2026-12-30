@@ -11,11 +11,36 @@ All notable changes to NOBLE are documented here. The format is based on
   alone does what it did; below it are the projects, recent folders and home, filtered as you type (a full folder
   path works too). Nothing is started until you choose, and `esc` or a click outside cancels. A split asks where the
   new pane will appear. `terminal.project_picker = false` (Settings → Project picker) turns it off.
+- `last_tab` action (prefix `l`, palette: Last Tab): returns to the last terminal tab from another screen and toggles
+  between the two most recently visited tabs. `esc` on System returns to where it was opened from, and `esc` on Home
+  without a filter returns to the last terminal tab.
 
 ### Changed
 - Panes have one minimum size, 24×6 cells with the frame. Splits, dividers, the resize keys, equalize and moving
   panes stop there, also for panes nested inside a split; a refused split says what it needs. A window made smaller
   can still shrink panes: their shares are kept, and a divider can always be moved to make them larger.
+- Home project search (`/`): `tab` (or `→`) ends typing while keeping the filter and selection so launcher letters,
+  `o`, `T` and `→` act on the found project; `esc` clears the filter while keeping that project selected in the full
+  list. While typing, letter buttons hide their keys and the status bar hints `tab actions`.
+- Alerts for long commands, bells and agents now fire whenever the pane is not seen: when the NOBLE window lost focus
+  (ringing the bell, sending the desktop notification and recording it in the list, without piling toasts on the
+  visible tab; existing command time thresholds stay) and when another pane in the same tab is zoomed.
+- Quick-launch agent tabs save their launcher and conversation resume id only while the launcher still runs or its
+  agent is still detected; an agent you already quit restores as a plain shell.
+- Closing one window while another runs lets the next window opened take over that closed window's saved tabs while
+  leaving running windows' tabs untouched.
+
+### Fixed
+- Agent-to-agent messages (`noble send`) wait and retry while the target agent is waiting for the user or holds an
+  unsent draft, and re-check just before Enter; if the state changed after pasting, Enter is skipped and a warning
+  toast tells you. `noble send` notes when a queued message is waiting.
+- A shell that exits right after starting (or with an error before its first prompt) without having been used keeps
+  its pane and error output on screen with `⏎ restart` and `x close`, and preserves the saved session; a shell ended
+  with `exit` or `ctrl+d` closes as before.
+- Picking a non-switch, non-popup setting (such as `Setting: Prefix key`, `Pass keys to the app`, `Refresh every`,
+  `Warn when usage reaches` or `Shell`) in the command palette opens Settings on that row instead of changing it
+  silently.
+- `ctrl+c` in the scrollback search bar closes the search instead of reaching the running program.
 
 ## [1.16.3] - 2026-12-22
 

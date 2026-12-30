@@ -213,7 +213,14 @@ keys and the config schema, and `CONTRIBUTING.md` for the contributor guide.
   `Chord::from_event` normalizes Alt+Shift+letter chords.
 - **Notifications to panes:** every pane notification goes through `App::notify` with a `ToastTarget::Pane { tab,
   pane }`; a click (`toast_clicked`) or `⏎` in the notification list (`PaletteCmd::Notice`) switches to it, a closed
-  tab or pane only dismisses; `ctrl+y` copies.
+  tab or pane only dismisses; `ctrl+y` copies. A pane is "seen" only when it is in `App::visible_panes` (zoom counts)
+  and `window_focused != Some(false)`: when only window focus is missing, `notify` rings, sends `outer_notice` and
+  appends to `notices` without piling toasts onto the visible tab.
+- **Early shell exit:** `AppEvent::PtyExit` carries `Option<ExitStatus>` from `PaneChild::watch`. When an unused pane
+  (`Pane::used == false`) exits within `EARLY_EXIT_WINDOW` (2 s) or fails before its first prompt (`should_keep_on_exit`),
+  it stays open with `Pane::exited_early` showing its output and `exit_bar` (`Hit::PaneRestart`, `Hit::PaneCloseExited`;
+  `⏎`/`r` calls `App::restart_pane` in place, `x` closes), keeping the saved session intact. A user-ended shell
+  (`used == true`) closes immediately as before.
 - **`noble doctor`:** `doctor.rs` (`gather` probes read-only and bounded, `render` is a pure function of `Facts`),
   run from `main.rs` before the terminal opens; it must stay free of secrets and honor `ai::isolated`.
 - **Prompt signal:** `term/osc.rs` `Callbacks` sets the `prompt` flag on every prompt (OSC 7 / 9;9 / 133 A or D);
@@ -249,8 +256,9 @@ keys and the config schema, and `CONTRIBUTING.md` for the contributor guide.
   takes the CLI session id, not the `conversation_id` its hooks carry) into
   `HookRecord.session`; `valid_id` keeps only `[A-Za-z0-9_-]` up to 128 characters, also when a session file is read
   back. `App::agent_resume` keeps the last id per pane (dropped in `forget_agent`). `save_node` writes
-  `SavedNode::Leaf.resume` only when the launcher runs that agent
-  (`resume_command`); `build_node` restores it through the launcher's own command, so session restore, workspaces and
+  `SavedNode::Leaf.launch` and `.resume` only while the launcher still runs (`Pane::launch_running`), its agent is
+  still detected, or the pane is kept after an early exit (`Pane::is_exited`), and `.resume` only when the launcher
+  runs that agent (`resume_command`); `build_node` restores it through the launcher's own command, so session restore, workspaces and
   prefix `T` share it. `[terminal] resume_agents` (default on) turns both off. Home: `projects::claude_activity` stats
   `~/.claude/projects/<claude_folder_name>` in the scan thread (never a transcript; `None` under `ai::isolated`);
   `Hit::ClaudeContinue` runs `continue_command`.
@@ -373,8 +381,12 @@ keys and the config schema, and `CONTRIBUTING.md` for the contributor guide.
   `peer_list` uses `agent_state`; the list and each message carry `mail::window_token`, the panes' `NOBLE_WINDOW`, since
   the pid in the file names can name two windows: `send` refuses a list of another window, `take` drops its messages) and takes `<data>/mail/<instance>/*.json` (`poll_mail`, `mail::take`: deleted when
   read, older than `MAX_AGE_SECS` or over `MAX_FILE_BYTES` dropped; `send` refuses text over `MAX_TEXT`). Delivery is checked again on the live state (`undeliverable`: same tab, an
-  agent in the target, `Pane::bracketed_paste`), pasted with `Pane::paste` and submitted `ENTER_DELAY` later
-  (`mail_enter`, `send_due_enters`, woken by `redraw_after`). `Action::IntroduceAgents` pastes `mail::intro_text`
+  agent in the target, `Pane::bracketed_paste`). While the target is `NeedsYou` or holds a user draft (`Pane::draft`,
+  tracked in `pane_key`, `paste_now` and `introduce_agents`; cleared on plain Enter, Ctrl+C, prompt answer, or shell
+  prompt; published in `Peer::draft` so `noble send` notes when a message waits), `deliver` holds the message in
+  `App::mail_held` and retries on later polls up to `MAX_AGE_SECS`. Otherwise it is pasted with `Pane::paste` and
+  submitted `ENTER_DELAY` later (`mail_enter`, `send_due_enters`, woken by `redraw_after`), which re-checks
+  `busy_reason` before sending Enter and warns if Enter was skipped. `Action::IntroduceAgents` pastes `mail::intro_text`
   without Enter. Shutdown removes the window's list and folder (`mail::clear`), startup those of dead windows
   (`mail::prune`). `[terminal] pane_messages` turns it all off. Each `Peer` carries its `Neighbors` (`layout::neighbor`
   on the tab's tiled layout, as the focus keys move), so `send` takes a side (`left`, `right`, `up`, `down`) as well as
@@ -421,8 +433,8 @@ keys and the config schema, and `CONTRIBUTING.md` for the contributor guide.
   briefly, `store::replace_file`). Unknown top-level fields of `state.json`/`session.json` and workspace entries
   are kept (`extra`). The session file is shared by every window of a build: each window
   (`store::instance_id`) merges only its own tabs in (`session_save`, under a `.lock` file that is removed only
-  by its owner), and only the first window of a run restores (`session_begin`, liveness via pid + process start
-  time). Settings rewrites of `config.toml` are refused while it does not parse (`config::read_for_settings`).
+  by its owner), and `session_begin` takes over any saved tabs whose window is no longer running (closed or dead,
+  liveness via pid + process start time) while leaving live windows' tabs alone. Settings rewrites of `config.toml` are refused while it does not parse (`config::read_for_settings`).
 - **Project live data:** `ports.rs` lists the TCP ports of processes whose current folder is inside a project
   (Linux reads `/proc`; macOS filters with sysinfo and runs `lsof` only for those pids; Windows reads
   `GetExtendedTcpTable` and takes the folders from sysinfo). `pr.rs` runs `gh pr view --json` through

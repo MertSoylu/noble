@@ -199,6 +199,7 @@ impl App {
         let ctrl = ctrl_held(&k);
         match k.code {
             KeyCode::Esc => self.close_search(),
+            KeyCode::Char('c' | 'C') if ctrl => self.close_search(),
             KeyCode::Enter if k.modifiers.contains(KeyModifiers::SHIFT) => self.search_step(1),
             KeyCode::Enter | KeyCode::Up => self.search_step(-1),
             KeyCode::Char('p') if ctrl => self.search_step(-1),

@@ -44,7 +44,7 @@ impl App {
         for (id, gained) in transitions(before, now) {
             // A pane that closed meanwhile has no program left to tell; one without the mode is not told.
             if let Some(pane) = self.panes.get(&id).filter(|p| p.wants_focus_reports()) {
-                pane.write(if gained { b"\x1b[I" } else { b"\x1b[O" });
+                pane.write_report(if gained { b"\x1b[I" } else { b"\x1b[O" });
             }
         }
     }
@@ -79,7 +79,7 @@ impl App {
             self.panes.iter().filter(|(_, p)| p.wants_scheme_notices()).map(|(id, _)| *id).collect();
         told.sort_unstable();
         for id in &told {
-            self.panes[id].write(notice);
+            self.panes[id].write_report(notice);
         }
         told
     }

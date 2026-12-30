@@ -433,13 +433,17 @@ pub fn button(buf: &mut Buffer, x: u16, y: u16, key: &str, label: &str, th: &The
     let bg = th.sel_bg;
     let key_style = if enabled { th.accent2().bg(bg).add_modifier(Modifier::BOLD) } else { th.dim().bg(bg) };
     let label_style = if enabled { th.text().bg(bg) } else { th.dim().bg(bg) };
-    put_spans(
-        buf,
-        x,
-        y,
-        &[(" ", label_style), (key, key_style), (" ", label_style), (label, label_style), (" ", label_style)],
-        60,
-    )
+    if key.is_empty() {
+        put_spans(buf, x, y, &[(" ", label_style), (label, label_style), (" ", label_style)], 60)
+    } else {
+        put_spans(
+            buf,
+            x,
+            y,
+            &[(" ", label_style), (key, key_style), (" ", label_style), (label, label_style), (" ", label_style)],
+            60,
+        )
+    }
 }
 
 /// Short key badge: " c " on an accent background.

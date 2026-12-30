@@ -65,6 +65,9 @@ pub struct Peer {
     /// do not tell them about each other (`hooks::context_note`). `panes` and `send` still work there.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub duel: bool,
+    /// The user has typed or pasted input in this pane since its last Enter (`Pane::draft`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub draft: bool,
 }
 
 /// The panes next to a pane, one per side.
@@ -564,7 +567,14 @@ fn cli_with_clock(
             // For a piped message, reading stdin can take much longer than the message's queue lifetime.
             let msg = Message { window, from: me, to, text, sent: now() };
             post(data, instance, &msg).map_err(|e| format!("could not queue the message: {e}"))?;
-            Ok(format!("queued for {}", pane_name(to, peer.agent.as_deref())))
+            let target_name = pane_name(to, peer.agent.as_deref());
+            if peer.state.as_deref() == Some("needs you") {
+                Ok(format!("queued for {target_name} (waiting: it is waiting for the user)"))
+            } else if peer.draft {
+                Ok(format!("queued for {target_name} (waiting: it has an unsent draft)"))
+            } else {
+                Ok(format!("queued for {target_name}"))
+            }
         }
         _ => Err(format!("unknown command '{cmd}'")),
     }
@@ -620,6 +630,7 @@ mod tests {
             folder: "~/proj".into(),
             neighbors: Neighbors::default(),
             duel: false,
+            draft: false,
         }
     }
 
@@ -941,6 +952,22 @@ mod tests {
         let got = take(&data, 42, W, 1_000);
         assert_eq!(got.len(), 1);
         assert!(got[0].text.starts_with("build ") && got[0].text.ends_with("quoted\u{FFFD}"), "{:?}", got[0].text);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn send_reports_when_target_waits_for_user_or_has_draft() {
+        let data = data_dir("waiting");
+        let mut waiting = peer(2, 7, Some("claude"));
+        waiting.state = Some("needs you".into());
+        let mut drafting = peer(3, 7, Some("codex"));
+        drafting.draft = true;
+        write_peers(&data, 42, &list(vec![peer(1, 7, Some("claude")), waiting, drafting]));
+        let out = run(&data, "1", &["send", "2", "hi"], "").unwrap();
+        assert!(out.contains("waiting") && out.contains("waiting for the user"), "{out}");
+        let out = run(&data, "1", &["send", "3", "hi"], "").unwrap();
+        assert!(out.contains("waiting") && out.contains("unsent draft"), "{out}");
+        assert_eq!(take(&data, 42, W, 1_000).len(), 2);
         let _ = std::fs::remove_dir_all(&data);
     }
 }

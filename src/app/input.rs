@@ -130,6 +130,9 @@ impl App {
             return;
         }
         if let Some(id) = self.focused_pane().filter(|id| self.panes.contains_key(id)) {
+            if self.panes.get(&id).is_some_and(|p| p.is_exited()) {
+                return;
+            }
             self.paste_into(id, text.to_string());
         } else if self.view == View::Bridge && self.bridge.filtering {
             self.bridge.filter.push_str(line);
@@ -248,12 +251,27 @@ impl App {
 
     fn term_key(&mut self, k: KeyEvent) {
         let Some(id) = self.focused_pane() else { return };
+        if self.panes.get(&id).is_some_and(|p| p.is_exited()) {
+            let plain = !ctrl_held(&k) && !alt_held(&k);
+            match k.code {
+                KeyCode::Enter if k.modifiers.is_empty() => {
+                    self.restart_pane(id);
+                }
+                KeyCode::Char('r') if plain => {
+                    self.restart_pane(id);
+                }
+                KeyCode::Char('x') if plain => self.close_pane(id),
+                _ => {}
+            }
+            return;
+        }
         self.pane_key(id, k);
     }
 
     /// A key typed to a pane's program: the pane's normal input path (its modes, the command clock, the prompt
     /// answer). The Agent Inbox's quick answers use it too. `false` when the key did not reach the pane.
     pub(super) fn pane_key(&mut self, id: PaneId, k: KeyEvent) -> bool {
+        let answering = matches!(self.agent_state(id), Some((_, super::AgentState::NeedsYou))) && answers_prompt(&k);
         let Some(p) = self.panes.get_mut(&id) else { return false };
         p.selection = None;
         p.scroll_reset();
@@ -275,6 +293,19 @@ impl App {
         if !p.write(&encode_key(&k, mode)) {
             self.input_refused();
             return false;
+        }
+        // Track whether the user has an unsent draft in the pane (`app/mail.rs`). Answering a permission prompt,
+        // submitting with plain Enter, or cancelling with Ctrl+C clears it; typing text (including Shift+Enter
+        // newlines) sets it.
+        if answering
+            || (k.code == KeyCode::Enter && k.modifiers.is_empty())
+            || (matches!(k.code, KeyCode::Char('c' | 'C')) && ctrl_held(&k))
+        {
+            p.draft = false;
+        } else if (matches!(k.code, KeyCode::Char(_) | KeyCode::Tab) && !ctrl_held(&k) && !alt_held(&k))
+            || (k.code == KeyCode::Enter && k.modifiers == KeyModifiers::SHIFT)
+        {
+            p.draft = true;
         }
         if answers_prompt(&k) {
             self.answer_prompt(id);
@@ -694,19 +725,28 @@ impl App {
         }
     }
 
+    /// Clears the Home project filter while keeping the selected project selected in the full list.
+    fn clear_home_filter(&mut self) {
+        let keep = self.visible_projects().get(self.bridge.proj_sel).copied();
+        self.bridge.filtering = false;
+        self.bridge.filter.clear();
+        if let Some(idx) = keep {
+            self.bridge.proj_sel = idx;
+        }
+    }
+
     fn bridge_key(&mut self, k: KeyEvent) {
         let ctrl = ctrl_held(&k);
         if self.bridge.filtering {
             match k.code {
-                KeyCode::Esc => {
-                    self.bridge.filtering = false;
-                    self.bridge.filter.clear();
-                }
+                KeyCode::Esc => self.clear_home_filter(),
+                // End typing and keep the filter and selection so launcher letters, o, T and → act on it.
+                KeyCode::Tab | KeyCode::Right => self.bridge.filtering = false,
                 KeyCode::Enter => {
                     self.bridge.filtering = false;
                     if self.selected_project().is_some() {
                         self.open_selected();
-                        self.bridge.filter.clear();
+                        self.clear_home_filter();
                     }
                 }
                 KeyCode::Backspace => {
@@ -785,7 +825,13 @@ impl App {
             KeyCode::End => self.move_project(10_000),
             KeyCode::Enter => self.open_selected(),
             KeyCode::Char('/') => self.start_home_filter(),
-            KeyCode::Esc => self.bridge.filter.clear(),
+            KeyCode::Esc => {
+                if !self.bridge.filter.is_empty() {
+                    self.clear_home_filter();
+                } else {
+                    self.go_last_tab(false);
+                }
+            }
             KeyCode::Char('t') => self.run(Action::NewTab),
             KeyCode::Char('m') => self.run(Action::System),
             KeyCode::Char('s') => self.run(Action::Settings),
@@ -863,13 +909,13 @@ impl App {
             KeyCode::Char('K') | KeyCode::Delete => self.terminate_selected(),
             KeyCode::Esc => {
                 if self.system.filter.is_empty() {
-                    self.view = View::Bridge;
+                    self.close_system();
                 } else {
                     self.system.filter.clear();
                 }
             }
-            KeyCode::Char('q') => self.view = View::Bridge,
-            KeyCode::Char('c') if ctrl => self.view = View::Bridge,
+            KeyCode::Char('q') => self.close_system(),
+            KeyCode::Char('c') if ctrl => self.close_system(),
             KeyCode::Char('?') => self.run(Action::Help),
             KeyCode::Char(':') => self.run(Action::Palette),
             KeyCode::Char(c @ '1'..='9') => self.go_tab(c as usize - '0' as usize),
@@ -1145,7 +1191,7 @@ impl App {
             // Inert: an overlay box, or a revealed focus-mode bar's empty cells (`Hit::Bar`): nothing happens.
             Hit::Inert | Hit::Bar => {}
             Hit::TabBridge => self.view = View::Bridge,
-            Hit::TabSystem => self.view = View::System,
+            Hit::TabSystem => self.open_system(),
             Hit::TabSettings => self.open_settings(),
             // Middle click closes a tab, as in a browser (asks first while something runs in it).
             Hit::Tab(id) => {
@@ -1265,6 +1311,9 @@ impl App {
                         }
                     }
                     MouseButton::Right | MouseButton::Middle => {
+                        if self.panes.get(&pane).is_some_and(|p| p.is_exited()) {
+                            return;
+                        }
                         if wants {
                             self.forward_mouse(pane, inner, m);
                             // Its drag and release reach the program too (`mouse_up`), as the left button's do.
@@ -1281,6 +1330,11 @@ impl App {
                 }
             }
             Hit::PaneClose(id) => self.request_close_pane(id),
+            Hit::PaneRestart(id) => {
+                self.focus_pane(id);
+                self.restart_pane(id);
+            }
+            Hit::PaneCloseExited(id) => self.close_pane(id),
             Hit::ScrollLive(id) => {
                 self.focus_pane(id);
                 if let Some(p) = self.panes.get(&id) {
@@ -1696,6 +1750,9 @@ impl App {
     pub(super) fn paste_now(&mut self, pane: PaneId, text: &str) {
         let Some(p) = self.panes.get_mut(&pane) else { return };
         p.scroll_reset();
+        if !text.is_empty() {
+            p.draft = true;
+        }
         if !p.paste(text) {
             self.toast(ToastLevel::Warn, "paste too large, or the program is not reading its input: part was not sent");
         }

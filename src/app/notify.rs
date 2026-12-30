@@ -8,6 +8,14 @@ impl App {
         self.toast_target(level, text, None);
     }
 
+    /// Appends a notification to the history (`App::notices`, capped at `NOTICE_HISTORY`).
+    fn record_notice(&mut self, level: ToastLevel, text: String, target: Option<ToastTarget>) {
+        self.notices.push_back(Notice { text, level, at: jiff::ZonedDateTime::now(), target });
+        while self.notices.len() > NOTICE_HISTORY {
+            self.notices.pop_front();
+        }
+    }
+
     /// A notification whose click does more than dismiss it (see `ToastTarget`).
     pub fn toast_target(&mut self, level: ToastLevel, text: impl Into<String>, target: Option<ToastTarget>) {
         let text = text.into();
@@ -19,15 +27,7 @@ impl App {
             ToastLevel::Warn => Some(Duration::from_secs(4)),
             _ => Some(Duration::from_secs(3)),
         };
-        self.notices.push_back(Notice {
-            text: text.clone(),
-            level,
-            at: jiff::ZonedDateTime::now(),
-            target: target.clone(),
-        });
-        while self.notices.len() > NOTICE_HISTORY {
-            self.notices.pop_front();
-        }
+        self.record_notice(level, text.clone(), target.clone());
         self.toasts.retain(|t| t.text != text);
         self.toasts.push(Toast {
             id: self.toast_serial,
@@ -62,10 +62,7 @@ impl App {
     }
 
     pub(super) fn on_pty_output(&mut self) -> bool {
-        let visible: Vec<PaneId> = match self.view {
-            View::Term(i) => self.tabs.get(i).map(|t| t.panes()).unwrap_or_default(),
-            _ => Vec::new(),
-        };
+        let visible = self.visible_panes();
         let mut clip: Option<String> = None;
         let mut signals = Vec::new();
         // A changed progress report redraws too, also in a background tab: its busy marker is on the tab strip.
@@ -127,6 +124,7 @@ impl App {
                     p.command_started = None;
                     p.edited = false;
                     p.ran = false;
+                    p.draft = false;
                     p.entered.set(false);
                     p.prompted = true;
                 }
@@ -189,10 +187,24 @@ impl App {
         .filter_map(|(on, kind)| on.then_some(kind))
         .max();
         let tab = &mut self.tabs[ti];
-        if sig.visible {
-            // On the visible tab only the app's own notice is shown.
+        // A pane is "seen" only when it is actually drawn (zoom counts) and the window is not known to have lost focus.
+        let seen = sig.visible && self.window_focused != Some(false);
+        if seen {
+            // On a seen pane only the app's own notice is shown.
             if let Some(n) = &sig.notice {
                 self.toast_target(ToastLevel::Info, n.clone(), target);
+            }
+            return;
+        }
+        // Only window focus is missing: ring, send the desktop notification and list it, without piling toasts on the
+        // visible tab.
+        if sig.visible {
+            let Some(message) = message else { return };
+            if self.cfg.terminal.notify {
+                self.record_notice(ToastLevel::Info, message.clone(), target);
+                self.outer_notice = Some(message);
+                self.outer_bell = true;
+                self.dirty = true;
             }
             return;
         }
@@ -389,5 +401,84 @@ mod tests {
         assert_eq!(update_command(&pwsh, exe), Ok(r"& 'C:\Tools\noble.exe' update".into()));
         let refused = update_command(&cmd, Path::new(r"C:\50%\noble.exe")).unwrap_err();
         assert!(refused.contains("cmd.exe cannot take this program's path"), "{refused}");
+    }
+
+    /// F2: a visible pane in the current tab whose window lost focus rings, sends a desktop notification and
+    /// records the notice without piling up toasts; quick commands stay silent.
+    #[test]
+    fn unfocused_window_alerts_visible_pane_without_toast_and_keeps_thresholds() {
+        let (mut app, pane) = app_with_two_tabs();
+        app.cfg.terminal.notify = true;
+        app.cfg.terminal.notify_after = 10;
+        app.view = View::Term(1);
+        app.window_focused = Some(false);
+        app.toasts.clear();
+        app.notices.clear();
+
+        // A quick command (< notify_after) must not notify.
+        app.notify(&PaneSignal { finished: Some(Duration::from_secs(2)), exit: Some(0), ..signal(pane, true) });
+        assert!(!app.outer_bell && app.outer_notice.is_none() && app.notices.is_empty() && app.toasts.is_empty());
+
+        // A long command notifies via bell + outer_notice + notice list, with no toast piled up.
+        app.notify(&PaneSignal { finished: Some(Duration::from_secs(15)), exit: Some(0), ..signal(pane, true) });
+        assert!(app.outer_bell);
+        assert!(app.outer_notice.as_deref().is_some_and(|s| s.contains("done in 15s")));
+        assert_eq!(app.notices.len(), 1);
+        assert!(app.toasts.is_empty(), "no toast piles up when only window focus is missing");
+
+        // An agent hook stop/permission on the visible tab while unfocused does the same.
+        app.outer_bell = false;
+        app.outer_notice = None;
+        let now = crate::util::unix_now();
+        app.apply_hook_records(std::collections::HashMap::from([(
+            pane,
+            crate::hooks::HookRecord {
+                event: crate::hooks::STOP.into(),
+                message: None,
+                ts: now,
+                agent: Some(crate::hooks::Agent::Claude),
+                session: None,
+                subagents: 0,
+            },
+        )]));
+        assert!(app.outer_bell);
+        assert!(app.outer_notice.as_deref().is_some_and(|s| s.contains("Claude finished")));
+        assert_eq!(app.notices.len(), 2);
+        assert!(app.toasts.is_empty());
+    }
+
+    /// F2: a pane hidden behind another zoomed pane in the active tab is not seen, so its agent hooks and alerts
+    /// raise the normal notification (toast + list + outer notice).
+    #[test]
+    fn zoomed_out_pane_in_active_tab_notifies() {
+        let mut cfg = Config::default();
+        cfg.terminal.project_picker = false;
+        cfg.terminal.notify = true;
+        let mut app = App::headless(cfg, (120, 30));
+        app.new_tab(std::env::temp_dir(), None, Some("split".into()));
+        let a = app.tabs[0].focus;
+        app.run(crate::keys::Action::SplitRight);
+        let b = app.tabs[0].focus;
+        app.toggle_zoom(0, b);
+        assert_eq!(app.visible_panes(), vec![b]);
+        app.window_focused = Some(true);
+        app.toasts.clear();
+        app.notices.clear();
+
+        let now = crate::util::unix_now();
+        app.apply_hook_records(std::collections::HashMap::from([(
+            a,
+            crate::hooks::HookRecord {
+                event: crate::hooks::PERMISSION_REQUEST.into(),
+                message: Some("Claude asks to run Bash".into()),
+                ts: now,
+                agent: Some(crate::hooks::Agent::Claude),
+                session: None,
+                subagents: 0,
+            },
+        )]));
+        assert_eq!(app.toasts.len(), 1, "hidden pane raises a toast");
+        assert!(app.toasts[0].text.contains("Claude asks to run Bash"));
+        assert_eq!(app.notices.len(), 1);
     }
 }

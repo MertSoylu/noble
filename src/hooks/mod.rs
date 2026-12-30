@@ -1101,6 +1101,7 @@ mod tests {
             folder: "~/p".into(),
             neighbors: crate::mail::Neighbors::default(),
             duel: false,
+            draft: false,
         }
     }
 

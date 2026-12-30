@@ -839,6 +839,16 @@ pub struct Pane {
     pub entered: std::cell::Cell<bool>,
     /// A command start mark arrived since the last prompt: the shell ran what was typed.
     pub ran: bool,
+    /// The pane has typed or pasted input since its last Enter (or Ctrl+C / shell prompt):
+    /// agent messages wait until the user finishes or cancels the draft (`app/mail.rs`).
+    pub draft: bool,
+    /// When the pane's shell was started (used to keep a shell that exits right away with its output).
+    pub started: std::time::Instant,
+    /// Whether any user input reached this pane (a shell the user ends with `exit` or Ctrl+D closes normally).
+    pub used: std::cell::Cell<bool>,
+    /// Set when the shell exited right after starting (or failed before its first prompt) without being used:
+    /// the pane stays open with its output and keys to restart or close.
+    pub exited_early: Option<EarlyExit>,
     /// When output last arrived (set on the main thread): a working agent's spinner only turns
     /// while its pane shows it is busy.
     pub last_output: Option<std::time::Instant>,
@@ -849,6 +859,40 @@ pub struct Pane {
     /// put), so the growth past the chosen offset is the new output below (`new_lines`).
     /// Only the main thread scrolls, so a `Cell` is enough.
     scroll_mark: std::cell::Cell<(usize, usize)>,
+}
+
+/// A shell that ended right after starting (or with an error before its first prompt) without having been used:
+/// the pane stays on screen with its output and offers restart/close actions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EarlyExit {
+    pub code: Option<u32>,
+    pub signal: Option<String>,
+}
+
+/// A shell that exits within this time of starting without having been used is kept with its output.
+pub const EARLY_EXIT_WINDOW: std::time::Duration = std::time::Duration::from_secs(2);
+
+impl EarlyExit {
+    pub fn from_status(status: Option<&crate::pty::ExitStatus>) -> Self {
+        match status {
+            Some(s) => Self { code: Some(s.exit_code()), signal: s.signal().map(str::to_string) },
+            None => Self { code: None, signal: None },
+        }
+    }
+
+    pub fn failed(&self) -> bool {
+        self.signal.is_some() || self.code.is_some_and(|c| c != 0)
+    }
+
+    pub fn summary(&self, shell: &str) -> String {
+        if let Some(sig) = &self.signal {
+            format!("{shell} killed by {sig}")
+        } else if let Some(code) = self.code {
+            format!("{shell} exited with code {code}")
+        } else {
+            format!("{shell} exited")
+        }
+    }
 }
 
 /// A finished command: exit code (`None` when the shell does not report one, cmd.exe) and run time.
@@ -1142,9 +1186,9 @@ impl Pane {
         let child = PaneChild::watch(child, format!("pty-wait-{id}"), {
             let tx = tx.clone();
             let exited = exited.clone();
-            move || {
+            move |status| {
                 exited.store(true, Ordering::Release);
-                let _ = tx.send(AppEvent::PtyExit(id));
+                let _ = tx.send(AppEvent::PtyExit(id, status));
             }
         })
         .context("pty child waiter")?;
@@ -1251,6 +1295,10 @@ impl Pane {
             start_marks: false,
             entered: Default::default(),
             ran: false,
+            draft: false,
+            started: std::time::Instant::now(),
+            used: std::cell::Cell::new(false),
+            exited_early: None,
             last_output: None,
             last_result: None,
             scroll_mark: std::cell::Cell::new((0, 0)),
@@ -1260,15 +1308,22 @@ impl Pane {
     /// Queues `bytes` for the program and returns at once (see `PtyInput`). `false` when they were refused:
     /// the program has not read more than `MAX_QUEUED_INPUT` already, or it has exited.
     pub fn write(&self, bytes: &[u8]) -> bool {
+        self.used.set(true);
         if bytes.contains(&b'\r') {
             self.entered.set(true);
         }
         self.input.send(bytes)
     }
 
+    /// Sends a terminal report (focus change, color scheme notice) without counting as user input.
+    pub(crate) fn write_report(&self, bytes: &[u8]) -> bool {
+        self.input.send(bytes)
+    }
+
     /// Pastes text; wraps it in bracketed paste when the app wants that. `false` when part of the text was
     /// refused (too much is waiting for the program, or it has exited): see `PtyInput::send_paste`.
     pub fn paste(&mut self, text: &str) -> bool {
+        self.used.set(true);
         self.edited = true;
         let bracketed = lock(&self.parser).screen().bracketed_paste();
         let (head, body, tail) = paste_parts(text, bracketed);
@@ -1276,6 +1331,22 @@ impl Pane {
             self.entered.set(true);
         }
         self.input.send_paste(head, &body, tail)
+    }
+
+    /// Whether this pane is being kept open after an early exit (`exited_early`).
+    pub fn is_exited(&self) -> bool {
+        self.exited_early.is_some()
+    }
+
+    /// Whether a `PtyExit` for this pane should keep the pane open with its output instead of closing it:
+    /// only when the user never interacted with it, and either it ended within `EARLY_EXIT_WINDOW` of starting
+    /// or it exited with a non-zero status before its first prompt.
+    pub fn should_keep_on_exit(&self, status: Option<&crate::pty::ExitStatus>) -> bool {
+        if self.used.get() {
+            return false;
+        }
+        let failed = status.is_some_and(|s| !s.success());
+        self.started.elapsed() < EARLY_EXIT_WINDOW || (failed && !self.prompted)
     }
 
     /// The program in the pane asked for bracketed paste (`CSI ? 2004 h`): a paste reaches it as input, not as typed
@@ -1846,6 +1917,9 @@ impl Pane {
     /// The name is the command as typed (the running block's line, past its prompt), else the program's title,
     /// else the launcher command; "a command" when none of them names it (a shell rarely sets a title).
     pub fn busy(&self) -> Option<String> {
+        if self.is_exited() {
+            return None;
+        }
         let (alt, typed) = {
             let p = lock(&self.parser);
             let running = p.callbacks().blocks.back().filter(|b| b.end.is_none());
@@ -3051,7 +3125,7 @@ Claude needs your permission",
         let pane = Pane::spawn(7, spec_in, tx).unwrap();
         loop {
             match rx.recv_timeout(std::time::Duration::from_secs(20)) {
-                Ok(AppEvent::PtyExit(7)) => break,
+                Ok(AppEvent::PtyExit(7, _)) => break,
                 Ok(_) => {}
                 Err(e) => panic!("no PtyExit: {e}"),
             }
@@ -3071,7 +3145,7 @@ Claude needs your permission",
         let pane = Pane::spawn(9, spec_in, tx).unwrap();
         loop {
             match rx.recv_timeout(std::time::Duration::from_secs(20)) {
-                Ok(AppEvent::PtyExit(9)) => break,
+                Ok(AppEvent::PtyExit(9, _)) => break,
                 Ok(_) => {}
                 Err(e) => panic!("no PtyExit: {e}"),
             }

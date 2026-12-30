@@ -1636,3 +1636,62 @@ fn background_header_gives_way_to_a_single_row() {
     app.tabs.clear();
     app.panes.clear();
 }
+
+/// F3: while filtering projects on Home, letter chips omit their keys and the status bar hints `tab actions`.
+/// Tab (or Right) ends typing keeping the filter and selection so launcher keys act on it; Esc clears the filter
+/// while keeping the found project selected in the full list.
+#[test]
+fn home_filter_tab_enables_actions_and_esc_keeps_selected_project() {
+    let mut app = demo_app(120, 34);
+    let key = |app: &mut App, code: KeyCode| app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
+    // Ensure a launcher is installed and shown on `c`.
+    app.launchers = vec![quick_launcher("c", "claude", true)];
+    let dot_idx = app.projects.iter().position(|p| p.name == "dotfiles").expect("dotfiles in demo_app");
+    assert_ne!(dot_idx, 0);
+
+    // Type `/dot`: dotfiles is selected, letter chips omit their keys, and status bar hints `tab actions`.
+    key(&mut app, KeyCode::Char('/'));
+    for c in "dot".chars() {
+        key(&mut app, KeyCode::Char(c));
+    }
+    assert!(app.bridge.filtering);
+    assert_eq!(app.selected_project().map(|p| p.name.as_str()), Some("dotfiles"));
+    let text = render(&mut app, 120, 34);
+    save("home-filtering-120x34", &text);
+    assert!(text.lines().last().unwrap().contains("tab actions"), "{text}");
+    assert!(text.contains("⏎ Open") && !text.contains(" c Claude ") && text.contains(" Claude "), "{text}");
+    assert!(!text.contains(" o Folder ") && text.contains(" Folder "), "{text}");
+
+    // Tab ends typing while keeping the filter and selection; chip keys come back and `o` acts on dotfiles.
+    key(&mut app, KeyCode::Tab);
+    assert!(!app.bridge.filtering && app.bridge.filter == "dot");
+    assert_eq!(app.selected_project().map(|p| p.name.as_str()), Some("dotfiles"));
+    let text = render(&mut app, 120, 34);
+    assert!(text.contains(" c Claude ") && text.contains(" o Folder "), "{text}");
+    key(&mut app, KeyCode::Char('o'));
+    assert!(toast_texts(&app).last().is_some_and(|t| t.contains("dotfiles")), "{:?}", toast_texts(&app));
+
+    // Esc clears the kept filter and keeps dotfiles selected in the full list.
+    key(&mut app, KeyCode::Esc);
+    assert!(app.bridge.filter.is_empty());
+    assert_eq!(app.selected_project().map(|p| p.name.as_str()), Some("dotfiles"));
+    assert_eq!(app.bridge.proj_sel, dot_idx);
+
+    // Right while typing also ends typing keeping filter and selection; Esc while typing keeps selection too.
+    app.bridge.proj_sel = 0;
+    key(&mut app, KeyCode::Char('/'));
+    for c in "dot".chars() {
+        key(&mut app, KeyCode::Char(c));
+    }
+    key(&mut app, KeyCode::Right);
+    assert!(!app.bridge.filtering && app.bridge.filter == "dot");
+    assert_eq!(app.selected_project().map(|p| p.name.as_str()), Some("dotfiles"));
+
+    key(&mut app, KeyCode::Char('/'));
+    for c in "dot".chars() {
+        key(&mut app, KeyCode::Char(c));
+    }
+    key(&mut app, KeyCode::Esc);
+    assert!(!app.bridge.filtering && app.bridge.filter.is_empty());
+    assert_eq!(app.selected_project().map(|p| p.name.as_str()), Some("dotfiles"));
+}

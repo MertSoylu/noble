@@ -191,6 +191,11 @@ impl SettingKey {
         matches!(self, SettingKey::QuickLaunch | SettingKey::KeyBindings | SettingKey::AgentHooks)
     }
 
+    /// Pressing ⏎ on this row opens a popup (includes Theme and Terminal colors, which also step with ←→).
+    pub fn enters_popup(&self) -> bool {
+        self.opens_popup() || matches!(self, SettingKey::Theme | SettingKey::TermColors)
+    }
+
     pub fn is_toggle(&self) -> bool {
         !matches!(
             self,
@@ -335,6 +340,14 @@ impl App {
         self.settings_follow = true;
         self.settings_filter.clear();
         self.settings_filtering = false;
+    }
+
+    /// Opens Settings with `item` selected (the filter is cleared so the row is visible).
+    pub fn open_settings_at(&mut self, item: SettingItem) {
+        self.open_settings();
+        if let Some(i) = self.settings_items().iter().position(|it| *it == item) {
+            self.settings_sel = i;
+        }
     }
 
     /// Leaves Settings for the page it was opened from (a tab is found again by its pane,

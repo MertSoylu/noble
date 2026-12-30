@@ -503,8 +503,8 @@ pub struct SessionTab {
 pub struct Session {
     #[serde(default)]
     pub saved_at: i64,
-    /// Windows running right now (`instance_id`s). While one of them is alive, a newly opened
-    /// window is not the first of the run and does not restore.
+    /// Windows running right now (`instance_id`s). A new window leaves their saved tabs alone
+    /// and takes over only the tabs whose window is no longer running.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub running: Vec<String>,
     #[serde(default)]
@@ -535,22 +535,25 @@ pub fn load_session(file: &Path) -> Option<Session> {
     read_json(file)
 }
 
-/// A window starts and registers itself as running. The first window of a run (no other
-/// window of this build alive) gets every saved tab back to restore, and takes them over so a
-/// crash before its next save keeps them; a later window gets `None` and starts empty.
+/// A window starts and registers itself as running. Saved tabs belonging to windows that are
+/// no longer running (closed cleanly or crashed) are taken over by this window and returned to
+/// restore; tabs of windows that are still running are left alone.
 pub fn session_begin(file: &Path, me: &str) -> Option<Vec<SavedTab>> {
     with_lock(file, || {
         let Ok(stored) = read_stored::<Session>(file) else { return None };
         let mut session = stored.unwrap_or_default();
         session.running.retain(|id| id != me && instance_alive(id));
-        let first = session.running.is_empty();
+        let live = &session.running;
+        let mut restore = Vec::new();
+        for entry in &mut session.tabs {
+            if !live.iter().any(|id| id == &entry.instance) {
+                entry.instance = me.to_string();
+                restore.push(entry.tab.clone());
+            }
+        }
         session.running.push(me.to_string());
-        let restore = first.then(|| {
-            session.tabs.iter_mut().for_each(|t| t.instance = me.to_string());
-            session.tabs.iter().map(|t| t.tab.clone()).collect()
-        });
         save_stored(file, &session);
-        restore
+        Some(restore)
     })
 }
 
@@ -596,6 +599,8 @@ fn merge_session(file: &Path, me: &str, tabs: Vec<SavedTab>, leaving: bool) -> b
     session.tabs.extend(tabs.into_iter().map(|tab| SessionTab { instance: me.to_string(), tab }));
     if leaving {
         session.running.retain(|id| id != me);
+    } else if !session.running.iter().any(|id| id == me) {
+        session.running.push(me.to_string());
     }
     session.saved_at = now();
     if session.tabs.is_empty() && session.running.is_empty() {
@@ -2011,6 +2016,43 @@ mod tests {
         let session = load_session(&file).unwrap();
         assert_eq!(session.running, ["5-6-0"]);
         assert!(session.tabs.iter().all(|t| t.instance == "5-6-0"), "the tabs are taken over");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// F10: when window A closes (or crashes) while window B stays open, a newly opened window C takes over
+    /// A's saved tabs and leaves B's live tabs alone; a fourth window D opened while B and C run starts empty.
+    #[test]
+    fn new_window_takes_over_closed_windows_tabs_and_leaves_live_ones_alone() {
+        let (dir, file, _) = lock_dir("takeover-closed");
+        let tab = |origin: &str| SavedTab {
+            name: None,
+            origin: origin.into(),
+            layout: SavedNode::Leaf { cwd: ".".into(), launch: None, resume: None },
+            focus: 0,
+        };
+        let win_a = instance_id();
+        let win_b = instance_id();
+        let win_c = instance_id();
+        let win_d = instance_id();
+
+        assert_eq!(session_begin(&file, &win_a), Some(Vec::new()));
+        session_save(&file, &win_a, vec![tab("from-a")], false);
+        assert_eq!(session_begin(&file, &win_b), Some(Vec::new()));
+        session_save(&file, &win_b, vec![tab("from-b")], false);
+
+        // Window A closes cleanly while B is still running.
+        session_save(&file, &win_a, vec![tab("from-a")], true);
+
+        // Window C opens while B is still running: C takes over A's tab, leaving B's alone.
+        let restored = session_begin(&file, &win_c).expect("restores");
+        assert_eq!(restored.iter().map(|t| t.origin.as_str()).collect::<Vec<_>>(), ["from-a"]);
+        let session = load_session(&file).unwrap();
+        assert_eq!(session.running, [win_b.clone(), win_c.clone()]);
+        assert!(session.tabs.iter().any(|t| t.tab.origin == "from-b" && t.instance == win_b));
+        assert!(session.tabs.iter().any(|t| t.tab.origin == "from-a" && t.instance == win_c));
+
+        // Window D opens while B and C are both running: nothing unclaimed, so D starts empty.
+        assert_eq!(session_begin(&file, &win_d), Some(Vec::new()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -439,3 +439,39 @@ fn deleting_from_the_palette_query_selects_the_best_match() {
         key(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL);
     }
 }
+
+/// F5: choosing a cycling setting (neither a switch nor a popup, such as Prefix key, Pass keys to the app,
+/// Refresh every, Warn when usage reaches or Shell) from the palette opens Settings on that row without changing it.
+#[test]
+fn palette_value_settings_open_settings_on_that_row_instead_of_changing_silently() {
+    use noble::app::{Overlay, PaletteCmd, SettingItem, SettingKey, View};
+    let mut app = demo_app(110, 30);
+    let orig_prefix = app.cfg.keys.prefix.clone();
+    let orig_pass = app.cfg.keys.passthrough.clone();
+    let orig_refresh = app.cfg.ai.refresh_minutes;
+    let orig_warn = app.cfg.ai.warn_at;
+
+    for key in
+        [SettingKey::Prefix, SettingKey::Passthrough, SettingKey::AiRefresh, SettingKey::AiWarn, SettingKey::Shell]
+    {
+        app.view = View::Bridge;
+        app.run_palette(PaletteCmd::Setting(SettingItem::Setting(key)));
+        assert_eq!(app.view, View::Settings, "{key:?} opens Settings");
+        assert!(app.overlay.is_none(), "{key:?} opens no popup");
+        let selected = app.settings_items().get(app.settings_sel).copied();
+        assert_eq!(selected, Some(SettingItem::Setting(key)), "{key:?} row is selected");
+    }
+    assert_eq!(app.cfg.keys.prefix, orig_prefix, "prefix was not silently changed");
+    assert_eq!(app.cfg.keys.passthrough, orig_pass);
+    assert_eq!(app.cfg.ai.refresh_minutes, orig_refresh);
+    assert_eq!(app.cfg.ai.warn_at, orig_warn);
+
+    // Switches still flip with a toast, and popup settings still open their popup.
+    app.view = View::Bridge;
+    let before = app.cfg.general.show_tips;
+    app.run_palette(PaletteCmd::Setting(SettingItem::Setting(SettingKey::Tips)));
+    assert_eq!(app.cfg.general.show_tips, !before);
+    assert_eq!(app.view, View::Bridge);
+    app.run_palette(PaletteCmd::Setting(SettingItem::Setting(SettingKey::Theme)));
+    assert!(matches!(app.overlay, Some(Overlay::Themes(_))));
+}

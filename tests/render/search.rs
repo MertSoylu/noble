@@ -668,3 +668,28 @@ fn search_selection_survives_a_reflow() {
     assert!(text.contains("row "), "{text}");
     app.run(Action::CloseTab);
 }
+
+/// F6: Ctrl+C in the scrollback search bar closes the search and is never passed to the running program.
+#[test]
+fn ctrl_c_closes_search_without_interrupting_the_pane() {
+    let mut app = demo_app(110, 30);
+    app.new_tab(std::env::temp_dir(), None, Some("search-ctrl-c".into()));
+    let id = app.tabs[0].focus;
+    wait_idle(&mut app, id);
+    // Use a real program that exits on SIGINT / Ctrl+C (or wait for input) — simpler and deterministic:
+    // verify `used` (which only flips when bytes are written to the PTY) stays false when Ctrl+C closes search.
+    app.panes[&id].used.set(false);
+    let lines: String = (0..40).map(|i| format!("line {i}\r\n")).collect();
+    app.panes[&id].parser().process(lines.as_bytes());
+    app.run(Action::Search);
+    for c in "line 0".chars() {
+        app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+    assert!(app.search.is_some());
+    assert!(app.panes[&id].scroll_offset() > 0);
+    app.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+    assert!(app.search.is_none(), "Ctrl+C closed the search bar");
+    assert_eq!(app.panes[&id].scroll_offset(), 0, "scrollback reset as with Esc");
+    assert!(!app.panes[&id].used.get(), "Ctrl+C was not forwarded to the pane");
+    app.run(Action::CloseTab);
+}

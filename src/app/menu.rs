@@ -399,6 +399,7 @@ impl App {
         let Some(ti) = self.tabs.iter().position(|t| t.root.contains(pane)) else { return false };
         self.tabs[ti].focus = pane;
         self.view = View::Term(ti);
+        self.note_active_tab();
         true
     }
 

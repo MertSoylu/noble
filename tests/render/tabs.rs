@@ -229,11 +229,12 @@ fn closed_tab_reopens_with_its_panes() {
     app.run(Action::ReopenTab);
     assert!(app.toasts.iter().any(|t| t.text == "no closed tab to reopen"), "empty history says so");
 
-    // A shell that exits on its own closes its tab without keeping it.
+    // A used shell that exits on its own (e.g. `exit` or Ctrl+D) closes its tab without keeping it.
     app.new_tab(std::env::temp_dir(), None, Some("gone".into()));
     let id = app.tabs.last().unwrap().focus;
+    app.panes[&id].used.set(true);
     let (tabs, kept) = (app.tabs.len(), app.closed_tabs.len());
-    app.handle(AppEvent::PtyExit(id));
+    app.handle(AppEvent::PtyExit(id, Some(noble::pty::ExitStatus::with_exit_code(0))));
     assert_eq!(app.tabs.len(), tabs - 1, "the exited shell's tab closed");
     assert_eq!(app.closed_tabs.len(), kept, "an exit is not a close the user made");
     std::fs::remove_dir_all(&base).ok();
@@ -265,9 +266,11 @@ fn tab_menu_and_prompt_survive_tabs_closing() {
     };
 
     // Rename: the menu for "third" (index 2) is open when "first" exits; "third" is index 1 now.
+    let ok = Some(noble::pty::ExitStatus::with_exit_code(0));
     app.open_tab_menu(2, 5, 5);
     let rename = menu_cmd(&app, "Rename").expect("rename item");
-    app.handle(AppEvent::PtyExit(first));
+    app.panes[&first].used.set(true);
+    app.handle(AppEvent::PtyExit(first, ok.clone()));
     assert_eq!(app.tabs.len(), 2);
     app.run_menu(rename);
     let Some(Overlay::Prompt(mut prompt)) = app.overlay.take() else { panic!("no rename prompt") };
@@ -281,7 +284,8 @@ fn tab_menu_and_prompt_survive_tabs_closing() {
     app.run(Action::RenameTab);
     let Some(Overlay::Prompt(mut prompt)) = app.overlay.take() else { panic!("no rename prompt") };
     let gone = app.tabs[0].focus;
-    app.handle(AppEvent::PtyExit(gone));
+    app.panes[&gone].used.set(true);
+    app.handle(AppEvent::PtyExit(gone, ok.clone()));
     prompt.value = "late".into();
     app.submit_prompt(prompt);
     assert_eq!(app.tabs.len(), 1);
@@ -292,7 +296,8 @@ fn tab_menu_and_prompt_survive_tabs_closing() {
     let (keep, extra, extra_tab) = (app.tabs[0].focus, app.tabs[1].focus, app.tabs[1].id);
     app.open_tab_menu(0, 5, 5);
     let (mv, close) = (menu_cmd(&app, "Move right").expect("move item"), menu_cmd(&app, "Close").expect("close"));
-    app.handle(AppEvent::PtyExit(keep));
+    app.panes[&keep].used.set(true);
+    app.handle(AppEvent::PtyExit(keep, ok.clone()));
     assert_eq!(app.tabs.len(), 1);
     app.run_menu(mv);
     assert_eq!(app.tabs[0].focus, extra, "moving a vanished tab changed the rest");
@@ -300,7 +305,8 @@ fn tab_menu_and_prompt_survive_tabs_closing() {
     assert_eq!(app.tabs.len(), 1, "a vanished tab's close command closed another tab");
 
     // Every tab gone: the queued commands do nothing (a clamp into an empty list used to panic).
-    app.handle(AppEvent::PtyExit(extra));
+    app.panes[&extra].used.set(true);
+    app.handle(AppEvent::PtyExit(extra, ok));
     assert!(app.tabs.is_empty());
     app.run_menu(MenuCmd::MoveTab(extra_tab, 1));
     app.run_menu(MenuCmd::CloseTab(extra_tab));
@@ -903,11 +909,115 @@ fn stale_tab_close_hits_do_not_close_the_next_tab() {
     let c = app.tabs[2].id;
     let tab = find_hit(&app, |h| *h == Hit::Tab(b)).expect("B's tab");
     let close = find_hit(&app, |h| *h == Hit::TabClose(b)).expect("B's close button");
-    app.handle(AppEvent::PtyExit(app.tabs[1].focus));
+    let focus = app.tabs[1].focus;
+    app.panes[&focus].used.set(true);
+    app.handle(AppEvent::PtyExit(focus, Some(noble::pty::ExitStatus::with_exit_code(0))));
     mouse(&mut app, MouseEventKind::Down(MouseButton::Middle), tab.x + 1, tab.y);
     assert_eq!(app.tabs.len(), 2, "middle click on B must not close C");
     click(&mut app, close.x, close.y);
     assert_eq!(app.tabs.len(), 2, "B's close button must not close C");
     assert_eq!(app.tabs[1].id, c);
     assert!(app.overlay.is_none());
+}
+
+/// F4: a shell that exits right after starting without having been used stays open with its output, a clear
+/// status line and keys/clicks to restart or close; a shell the user ends with input closes immediately.
+#[test]
+fn early_shell_exit_keeps_pane_with_restart_and_close() {
+    use noble::app::Hit;
+    let mut app = demo_app(110, 30);
+    // Start a shell with a bad argument so it fails immediately without reaching a prompt.
+    let mut bad_cfg = app.cfg.clone();
+    if cfg!(windows) {
+        bad_cfg.terminal.shell = "cmd.exe".into();
+        bad_cfg.terminal.shell_args = vec!["/c".into(), "echo BAD_SHELL_OUTPUT & exit 2".into()];
+    } else {
+        bad_cfg.terminal.shell = "/bin/sh".into();
+        bad_cfg.terminal.shell_args = vec!["-c".into(), "echo BAD_SHELL_OUTPUT; exit 2".into()];
+    }
+    app.apply_config(bad_cfg);
+    app.new_tab(std::env::temp_dir(), None, Some("broken".into()));
+    let id = app.tabs[0].focus;
+    pump_until(&mut app, "early exit", |a| a.panes.get(&id).is_some_and(|p| p.is_exited()));
+    assert_eq!(app.tabs.len(), 1, "tab stayed open");
+    assert!(app.panes[&id].busy().is_none(), "exited pane is not busy");
+    // Wait briefly for any trailing PTY output to drain into the kept pane.
+    pump_until(&mut app, "error output", |a| a.panes[&id].all_lines().0.iter().any(|l| l.contains("BAD_SHELL_OUTPUT")));
+    for (w, h) in [(160, 45), (110, 30), (80, 24), (30, 8)] {
+        let text = render(&mut app, w, h);
+        save(&format!("early-exit-{w}x{h}"), &text);
+        if w >= 80 {
+            assert!(text.contains("exited with code 2"), "{w}x{h}:\n{text}");
+            assert!(text.contains("restart") && text.contains("close"), "{w}x{h}:\n{text}");
+            assert!(text.contains("BAD_SHELL_OUTPUT"), "{w}x{h}:\n{text}");
+        }
+    }
+    render(&mut app, 110, 30);
+    assert!(find_hit(&app, |h| *h == Hit::PaneRestart(id)).is_some());
+    assert!(find_hit(&app, |h| *h == Hit::PaneCloseExited(id)).is_some());
+
+    // Fix the shell config and press Enter to restart the pane in place.
+    let mut good_cfg = app.cfg.clone();
+    good_cfg.terminal.shell = String::new();
+    good_cfg.terminal.shell_args.clear();
+    app.apply_config(good_cfg);
+    app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(!app.panes[&id].is_exited(), "pane restarted live");
+    assert_eq!(app.tabs.len(), 1);
+
+    // Pressing x on a kept exited pane closes it.
+    app.panes.get_mut(&id).unwrap().exited_early = Some(noble::term::pane::EarlyExit { code: Some(1), signal: None });
+    app.on_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
+    assert!(app.tabs.is_empty(), "x closes the kept exited pane");
+}
+
+/// F12: Esc on System returns to where System was opened from, Esc on Home without a filter returns to the
+/// last terminal tab, and `Action::LastTab` (`last_tab`, prefix `l`) jumps back and toggles between tabs.
+#[test]
+fn last_tab_and_system_and_home_esc_return_to_previous_tab() {
+    let mut app = demo_app(110, 30);
+    let key = |app: &mut App, code: KeyCode| app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
+    for name in ["one", "two", "three"] {
+        named_tab(&mut app, name);
+    }
+    app.go_tab(2);
+    assert_eq!(app.view, View::Term(1));
+
+    // System opened from tab 2: Esc returns to tab 2 (hint says "esc back").
+    app.run(Action::System);
+    assert_eq!(app.view, View::System);
+    let text = render(&mut app, 110, 30);
+    assert!(text.lines().last().unwrap().contains("esc back"), "{text}");
+    key(&mut app, KeyCode::Esc);
+    assert_eq!(app.view, View::Term(1), "Esc on System returns to tab 2");
+
+    // Home opened from tab 2: Esc without a filter returns to tab 2.
+    app.run(Action::Bridge);
+    assert_eq!(app.view, View::Bridge);
+    key(&mut app, KeyCode::Esc);
+    assert_eq!(app.view, View::Term(1), "Esc on Home returns to last terminal tab");
+
+    // With a kept filter on Home, first Esc clears the filter and second Esc returns to tab 2.
+    app.run(Action::Bridge);
+    key(&mut app, KeyCode::Char('/'));
+    key(&mut app, KeyCode::Char('a'));
+    key(&mut app, KeyCode::Tab);
+    assert!(!app.bridge.filtering && app.bridge.filter == "a");
+    key(&mut app, KeyCode::Esc);
+    assert_eq!(app.view, View::Bridge, "first Esc clears the filter");
+    assert!(app.bridge.filter.is_empty());
+    key(&mut app, KeyCode::Esc);
+    assert_eq!(app.view, View::Term(1), "second Esc returns to tab 2");
+
+    // `last_tab` action: toggles between the two most recently visited tabs, and from Home returns to the last tab.
+    assert_eq!(Action::from_id("last_tab"), Some(Action::LastTab));
+    app.go_tab(3);
+    assert_eq!(app.view, View::Term(2));
+    app.run(Action::LastTab);
+    assert_eq!(app.view, View::Term(1), "from tab 3 back to tab 2");
+    app.run(Action::LastTab);
+    assert_eq!(app.view, View::Term(2), "toggles back to tab 3");
+    app.run(Action::Bridge);
+    app.run(Action::LastTab);
+    assert_eq!(app.view, View::Term(2), "from Home goes to last visited tab");
 }

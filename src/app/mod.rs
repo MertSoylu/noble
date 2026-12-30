@@ -444,6 +444,9 @@ pub enum Hit {
     },
     PaneZoom(PaneId),
     PaneClose(PaneId),
+    /// The "⏎ restart" / "x close" chips on a kept exited pane's bottom bar.
+    PaneRestart(PaneId),
+    PaneCloseExited(PaneId),
     /// "↓ live" chip of a pane scrolled back: back to the newest output.
     ScrollLive(PaneId),
     /// Position bar of a pane scrolled back: a click jumps to that part of the scrollback.
@@ -849,6 +852,11 @@ pub struct App {
     hand_set_shell: Option<String>,
     /// The page Settings was opened from (and its tab's focused pane), for esc.
     pub settings_back: Option<(View, Option<crate::term::layout::PaneId>)>,
+    /// The page System was opened from (and its tab's focused pane), for esc.
+    pub system_back: Option<(View, Option<crate::term::layout::PaneId>)>,
+    /// The most recently viewed terminal tab, and the one viewed before it (`Action::LastTab`, Esc on Home).
+    pub last_tab: Option<TabId>,
+    prev_tab: Option<TabId>,
     pub overlay: Option<Overlay>,
     pub toasts: Vec<Toast>,
     /// The last `NOTICE_HISTORY` notifications, oldest first.
@@ -946,7 +954,9 @@ pub struct App {
     /// The pane list as last written for `noble panes` (`None`: none written, or removed).
     peers_shared: Option<crate::mail::PeerList>,
     /// Panes that were sent a message and get its Enter at the given time (`app/mail.rs`, `ENTER_DELAY`).
-    mail_enter: Vec<(PaneId, Instant)>,
+    mail_enter: Vec<mail::PendingEnter>,
+    /// Agent messages held while the target needs the user or holds an unsent draft (`app/mail.rs`).
+    mail_held: Vec<crate::mail::Message>,
     /// Agents whose NOBLE hooks are installed in their settings (`scan_agent_hooks`, Settings, the popup).
     pub hooks_on: Vec<crate::hooks::Agent>,
     /// Agents installed here: their command is on PATH, or their hooks are on.
@@ -1218,6 +1228,9 @@ impl App {
             settings_follow: true,
             hand_set_shell: None,
             settings_back: None,
+            system_back: None,
+            last_tab: None,
+            prev_tab: None,
             overlay: None,
             toasts: Vec::new(),
             notices: std::collections::VecDeque::new(),
@@ -1271,6 +1284,7 @@ impl App {
             last_mail_poll: Instant::now(),
             peers_shared: None,
             mail_enter: Vec::new(),
+            mail_held: Vec::new(),
             hooks_on: Vec::new(),
             agents_found: Vec::new(),
             hooks_offer: false,
@@ -1325,7 +1339,7 @@ impl App {
     pub fn handle(&mut self, ev: AppEvent) -> bool {
         let shown = match &ev {
             AppEvent::Input(_)
-            | AppEvent::PtyExit(_)
+            | AppEvent::PtyExit(..)
             | AppEvent::KillResult { .. }
             | AppEvent::LaunchFailed(_)
             | AppEvent::Update(_)
@@ -1346,7 +1360,9 @@ impl App {
         let before = self.ui_fingerprint();
         // Switching to or from battery changes what every screen draws (clock seconds, cursor blink).
         let power = self.on_battery();
+        self.note_active_tab();
         let changed = self.apply(ev);
+        self.note_active_tab();
         self.sync_focus_reports();
         self.sync_color_reports();
         shown || changed || self.ui_fingerprint() != before || self.on_battery() != power
@@ -1359,16 +1375,36 @@ impl App {
             AppEvent::Quit => self.quit = true,
             AppEvent::PtyOutput => return self.on_pty_output(),
             AppEvent::PaneCwd { pane, reported, usable } => return self.on_pane_cwd(pane, &reported, usable),
-            AppEvent::PtyExit(id) => {
+            AppEvent::PtyExit(id, status) => {
                 if let Some(cwd) = self.panes.get(&id).map(|p| p.cwd()) {
                     self.refresh_git_at(&cwd);
                 }
-                if self.panes.contains_key(&id) {
-                    let label = self.panes.get(&id).map(|p| p.label()).unwrap_or_default();
-                    // The shell exited on its own: not a close the user made, so nothing is kept for reopening.
-                    self.close_pane_as(id, false);
-                    self.toast(ToastLevel::Info, format!("{label} exited"));
-                    self.check_picker();
+                if let Some(p) = self.panes.get(&id) {
+                    let label = p.label();
+                    if p.should_keep_on_exit(status.as_ref()) {
+                        let exit = crate::term::pane::EarlyExit::from_status(status.as_ref());
+                        let summary = exit.summary(&label);
+                        if let Some(p) = self.panes.get_mut(&id) {
+                            p.exited_early = Some(exit);
+                        }
+                        self.clear_agent(id);
+                        // When the pane is already visible, its own exit bar shows the status and actions without a
+                        // toast covering the bar's buttons; otherwise notify so the user can jump to it.
+                        if !self.visible_panes().contains(&id) {
+                            let target = self.tabs.iter().position(|t| t.root.contains(id)).map(|ti| {
+                                if self.view != View::Term(ti) {
+                                    self.tabs[ti].raise(TabAlert::Failed);
+                                }
+                                ToastTarget::Pane { tab: self.tabs[ti].id, pane: id }
+                            });
+                            self.toast_target(ToastLevel::Warn, format!("{summary} · ⏎ restart · x close"), target);
+                        }
+                    } else {
+                        // The shell exited on its own: not a close the user made, so nothing is kept for reopening.
+                        self.close_pane_as(id, false);
+                        self.toast(ToastLevel::Info, format!("{label} exited"));
+                        self.check_picker();
+                    }
                 }
             }
             AppEvent::SensorStatic(info) => self.sensors.info = *info,

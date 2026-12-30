@@ -1022,6 +1022,9 @@ fn check_agent_messages(shell: &str) {
         app.run(Action::IntroduceAgents);
         let toasts = toast_texts(&app);
         assert!(toasts.iter().any(|t| t.contains("introduced 2 agents")), "{shell}: {toasts:?}");
+        // The unsubmitted introduction counts as a draft (F1); clear it here since the fake agent exits on Enter.
+        assert!(app.panes[&b].draft, "{shell}: pasted introduction sets draft");
+        app.panes.get_mut(&b).unwrap().draft = false;
     }
     send(a, b, "please review the parser").unwrap();
     app.toasts.clear();

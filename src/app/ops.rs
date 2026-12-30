@@ -94,7 +94,9 @@ pub(super) fn dir_name(path: &Path) -> String {
 
 impl App {
     pub fn run(&mut self, action: Action) {
+        self.note_active_tab();
         self.run_action(action);
+        self.note_active_tab();
         // An action may move the focus (a split, a tab switch): the programs are told at once.
         self.sync_focus_reports();
         self.sync_color_reports();
@@ -103,7 +105,7 @@ impl App {
     fn run_action(&mut self, action: Action) {
         match action {
             Action::Bridge => self.view = View::Bridge,
-            Action::System => self.view = View::System,
+            Action::System => self.open_system(),
             Action::Settings => self.open_settings(),
             Action::NewTab => self.request_new_tab(),
             Action::CloseTab => match self.view {
@@ -113,6 +115,7 @@ impl App {
             Action::ReopenTab => self.reopen_tab(),
             Action::NextTab => self.cycle_tab(1),
             Action::PrevTab => self.cycle_tab(-1),
+            Action::LastTab => self.go_last_tab(true),
             Action::GoTab(n) => self.go_tab(n as usize),
             Action::SplitRight => self.split(Dir::Row),
             Action::SplitDown => self.split(Dir::Col),
@@ -348,8 +351,66 @@ impl App {
 
     pub fn go_tab(&mut self, n: usize) {
         if n >= 1 && n <= self.tabs.len() {
+            self.note_active_tab();
             self.view = View::Term(n - 1);
             self.tabs[n - 1].activity = false;
+            self.note_active_tab();
+        }
+    }
+
+    /// Opens System; esc returns to the page it was opened from (as Settings does).
+    pub fn open_system(&mut self) {
+        if self.view != View::System {
+            let pane = match self.view {
+                View::Term(i) => self.tabs.get(i).map(|t| t.focus),
+                _ => None,
+            };
+            self.system_back = Some((self.view, pane));
+        }
+        self.view = View::System;
+    }
+
+    /// Leaves System for the page it was opened from (a tab is found by its pane in case tabs moved
+    /// or closed meanwhile), Home otherwise.
+    pub fn close_system(&mut self) {
+        self.system.filter.clear();
+        self.system.filtering = false;
+        self.view = match self.system_back.take() {
+            Some((View::Settings, _)) => View::Settings,
+            Some((View::Term(_), Some(pane))) => self.tab_of(pane).map_or(View::Bridge, View::Term),
+            _ => View::Bridge,
+        };
+    }
+
+    /// Remembers the currently viewed terminal tab (and the one before it) by stable id.
+    pub(super) fn note_active_tab(&mut self) {
+        if let View::Term(i) = self.view
+            && let Some(id) = self.tabs.get(i).map(|t| t.id)
+            && self.last_tab != Some(id)
+        {
+            if let Some(old) = self.last_tab {
+                self.prev_tab = Some(old);
+            }
+            self.last_tab = Some(id);
+        }
+    }
+
+    /// Switches to the last terminal tab: from another screen, the terminal tab last viewed;
+    /// from a terminal tab, the one viewed before it.
+    pub fn go_last_tab(&mut self, notify: bool) {
+        self.note_active_tab();
+        let current = self.current_tab().map(|t| t.id);
+        let target = if current.is_some() {
+            self.prev_tab.filter(|&id| Some(id) != current).and_then(|id| self.tab_index(id))
+        } else {
+            self.last_tab.and_then(|id| self.tab_index(id)).or_else(|| self.prev_tab.and_then(|id| self.tab_index(id)))
+        };
+        match target {
+            Some(i) => self.go_tab(i + 1),
+            None if notify => {
+                self.no_op(if current.is_some() { "no other tab visited yet" } else { "no previous terminal tab" })
+            }
+            None => {}
         }
     }
 
@@ -463,6 +524,7 @@ impl App {
         tab.launched = launched;
         self.tabs.push(tab);
         self.view = View::Term(self.tabs.len() - 1);
+        self.note_active_tab();
         self.recent.record(&cwd);
         true
     }
@@ -533,6 +595,7 @@ impl App {
             let at = index.min(self.tabs.len());
             self.tabs.insert(at, opened);
             self.view = View::Term(at);
+            self.note_active_tab();
         }
     }
 
@@ -701,6 +764,44 @@ impl App {
         self.close_pane_as(id, true);
     }
 
+    /// Restarts a kept exited pane in place with the current shell configuration, preserving its
+    /// tab, split layout, folder, launcher and resume id.
+    pub fn restart_pane(&mut self, id: PaneId) -> bool {
+        let Some(old) = self.panes.get(&id) else { return false };
+        let cwd = old.start_cwd.clone();
+        let (rows, cols) = old.size;
+        let launcher = old.launcher.clone();
+        let resume = self.agent_resume.get(&id).filter(|_| self.cfg.terminal.resume_agents).cloned();
+        let resumed =
+            launcher.as_deref().zip(resume.as_ref()).and_then(|(l, r)| crate::hooks::resume::resume_command(l, r));
+        let command = resumed
+            .as_deref()
+            .or(launcher.as_deref())
+            .map(|l| self.shell.invocation(l))
+            .or_else(|| old.command.clone());
+        let spec = SpawnSpec {
+            cwd: &cwd,
+            command: command.as_deref(),
+            shell: &self.shell,
+            rows,
+            cols,
+            scrollback: self.cfg.terminal.scrollback.clamp(100, 100_000),
+            colors: &self.colors,
+        };
+        match Pane::spawn_with_cwd(id, spec, self.tx.clone(), false) {
+            Ok(mut pane) => {
+                pane.launcher = launcher;
+                self.panes.insert(id, pane);
+                self.dirty = true;
+                true
+            }
+            Err(e) => {
+                self.toast(ToastLevel::Error, format!("{e:#}"));
+                false
+            }
+        }
+    }
+
     /// `user` is false when the pane's shell exited on its own (see `remove_tab_as`).
     pub(super) fn close_pane_as(&mut self, id: PaneId, user: bool) {
         let Some(ti) = self.tabs.iter().position(|t| t.root.contains(id)) else {
@@ -750,6 +851,7 @@ impl App {
         let origin = self.panes.get(&id).map(|p| dir_name(&p.cwd())).unwrap_or_default();
         self.tabs.insert(ti + 1, Tab::new(id, origin));
         self.view = View::Term(ti + 1);
+        self.note_active_tab();
     }
 
     /// Takes pane `id` out of tab `ti`'s tree (it must have another pane); a focused pane hands the
@@ -1241,7 +1343,17 @@ impl App {
         match n {
             Node::Leaf(id) => {
                 let pane = self.panes.get(id);
-                let launch = pane.and_then(|p| p.launcher.clone());
+                // Save the launcher only while its command still runs, its agent is still detected, or the pane
+                // exited early before running (so a broken shell setting keeps the saved session intact).
+                let launch = pane.and_then(|p| {
+                    let launcher = p.launcher.as_deref()?;
+                    let active = p.launch_running()
+                        || p.is_exited()
+                        || self.agent_state(*id).is_some_and(|(kind, _)| {
+                            crate::ai::agent_kind(Some(launcher), "").is_none_or(|want| want == kind)
+                        });
+                    active.then(|| launcher.to_string())
+                });
                 SavedNode::Leaf {
                     cwd: pane.map(|p| p.cwd()).unwrap_or_else(home).display().to_string(),
                     resume: self.saved_resume(*id, launch.as_deref()),
@@ -1431,6 +1543,7 @@ impl App {
         let opened = self.open_workspace(&ws);
         if opened > 0 {
             self.view = View::Term(before);
+            self.note_active_tab();
             self.toast(ToastLevel::Ok, format!("workspace '{}' · {opened} tabs", ws.name));
         }
     }

@@ -585,8 +585,10 @@ fn projects(buf: &mut Buffer, area: Rect, app: &App, agents: &AgentsByProject, h
     }
     let end = x + w;
     let mut cx = x;
+    let typing = app.bridge.filtering;
     let mut button = |cx: &mut u16, key: &str, label: &str, hit: Hit, enabled: bool| {
-        let need = (util::width(key) + util::width(label) + 4) as u16;
+        let pad = if key.is_empty() { 3 } else { util::width(key) + 4 };
+        let need = (pad + util::width(label)) as u16;
         if *cx + need > end {
             return;
         }
@@ -597,17 +599,19 @@ fn projects(buf: &mut Buffer, area: Rect, app: &App, agents: &AgentsByProject, h
     };
     if total == 0 {
         // No project to act on: the one button adds a project, as the `a` key does.
-        button(&mut cx, "a", "Add project", Hit::AddProject, true);
+        button(&mut cx, if typing { "" } else { "a" }, "Add project", Hit::AddProject, true);
     } else if !vis.is_empty() {
-        // The action bar acts on the selected project. A filter that matches none has no project to act on, so it
-        // draws no buttons.
+        // The action bar acts on the selected project. While typing into the filter, letter keys go into the search
+        // text, so those chips omit their keys (clicks still work, and Tab / → ends typing). A filter that matches
+        // none has no project to act on, so it draws no buttons.
         button(&mut cx, "⏎", "Open", Hit::OpenSelected, true);
         for (i, l) in app.quick_launchers() {
             // A full quota of the agent's subscription marks its chip (`App::launcher_quota_full`).
             let full = if app.launcher_quota_full(&l.command) { " ⚠" } else { "" };
-            button(&mut cx, &l.key, &format!("{}{full}", capitalize(&l.name)), Hit::Launcher(i), true);
+            let key = if typing { "" } else { l.key.as_str() };
+            button(&mut cx, key, &format!("{}{full}", capitalize(&l.name)), Hit::Launcher(i), true);
         }
-        button(&mut cx, "o", "Folder", Hit::OpenFiles, true);
+        button(&mut cx, if typing { "" } else { "o" }, "Folder", Hit::OpenFiles, true);
     }
 }
 

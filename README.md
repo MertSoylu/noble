@@ -127,13 +127,17 @@ a command palette (`alt+p`, prefix `:` in a terminal) cover the keyboard side.
 
 **💾 Sessions and workspaces**<br>
 Tabs, splits and each shell's folder are restored on the next launch; a folder that is gone or does not answer
-(a dead network share) opens in home instead. With several NOBLE windows open, each one saves its own tabs and
-the next launch brings back all of them; a window opened while another is running starts empty. Quick-launch
-tabs run their command (e.g. `claude`) again. An agent pane (Claude Code, Codex, GitHub Copilot, OpenCode, Antigravity
+(a dead network share) opens in home instead. With several NOBLE windows open, each one saves its own tabs and a
+new window takes over any saved tabs whose window has closed (leaving running windows' tabs alone; when every
+saved tab belongs to a running window, the new one starts empty). Quick-launch tabs run their command (e.g.
+`claude`) again when it was still running (or its agent still detected) when saved; a shell where you already quit
+the agent restores as a plain shell. An agent pane (Claude Code, Codex, GitHub Copilot, OpenCode, Antigravity
 CLI) picks its last conversation up again on the same path: `claude --resume`, `codex resume`,
 `copilot --resume=<id>`, `opencode --session`, `agy --conversation`, added to its own launcher
 (Settings → Resume agent conversations; `resume_agents`, on by default). Saved workspaces and
-reopened tabs (prefix `T`) do the same. The session is saved a couple of seconds after every change and
+reopened tabs (prefix `T`) do the same. If a shell exits immediately after starting without having been used (for
+example, a mistyped `shell_args`), its pane stays open with its error output and `⏎` restart / `x` close so the
+saved session is not lost. The session is saved a couple of seconds after every change and
 when the window closes, the process is terminated or the OS logs off. Save named workspaces, reopen or delete
 them from the palette. `noble .` (or `noble <folder>`) opens a shell tab in that folder.
 
@@ -271,7 +275,7 @@ working. With `passthrough = "once"` (Settings → Pass keys to the app) there i
 | `alt+s`\* | settings | `S` `m` | settings · system monitor |
 | `alt+z` | zoom pane | `← → ↑ ↓` `o` | move focus |
 | `alt+o` | next pane | `shift+arrows` `H J K L` | move divider |
-| `alt+.` / `alt+,`\* | next / previous tab | `n` `p` `1…9` `0` `b` | tabs · Home |
+| `alt+.` / `alt+,`\* | next / previous tab | `n` `p` `l` `1…9` `0` `b` | tabs · last tab · Home |
 | `shift+pgup/pgdn` | scrollback | `/` | search scrollback |
 | | | `f` | focus mode: hide the top and bottom bars on a terminal tab |
 | | | `pgup` `pgdn` `[` `]` | scroll up / down (page) |
@@ -295,7 +299,7 @@ so these actions do nothing there.
 <br>
 
 - **Home:** `↑↓` select project · `⏎` open terminal · `→` then `⏎` pin to top (★) or more actions (⋯) · `c` Claude · `x` Codex · other AI CLIs by their shortcut
-  (Settings → Quick launch) · `/` search (or click its label) · `t` terminal at home · `o` open folder · `w` save workspace ·
+  (Settings → Quick launch) · `/` search (or click its label; `tab` or `→` ends typing keeping the filter and selection so launcher keys act on it, `esc` clears the filter keeping the found project selected) · `esc` without a filter returns to the last terminal tab · `t` terminal at home · `o` open folder · `w` save workspace ·
   `a` add a project or a folder to scan (the prompt decides: a git repository or a folder without repositories is added as a
   project, a folder holding repositories is scanned; `tab` forces one of the modes) · ⋯ → Remove from list hides a project for good (`a` brings it back) ·
   `r` rescan / `R` refresh AI · `p` or `:` palette · `?` keys · `1…9` go to tab ·
@@ -312,7 +316,7 @@ so these actions do nothing there.
   140 columns or wider, and under its row on a narrower one. Click a section (in that panel, or on the page's first row
   when it is narrower) to jump to its first matching row. Every row is also in the palette as `Setting: <name> (<value>)`.
 - **System:** `↑↓` select · `c m p n` sort by CPU / memory / pid / name (again to flip) · `/` filter (or the
-  "/ Filter" button) · `K` or `del` terminate (asks first; or the "K Terminate" button) · `esc` clears the filter, then back to Home.
+  "/ Filter" button) · `K` or `del` terminate (asks first; or the "K Terminate" button) · `esc` clears the filter, then back to the page you came from.
   The CPU graph shows the average and peak of the visible samples when space permits. In a single column,
   look below the graph for memory use and network transfer rates.
 - **Project picker:** a new terminal tab (`t`, `+`, the menus, the palette) and a split first ask which folder to
@@ -324,7 +328,7 @@ so these actions do nothing there.
 - **Pane size:** a pane is never made smaller than 24×6 cells, frame included: splits, dividers, the resize keys,
   equalize and moving panes stop there, and a split without room says so. A smaller window may still shrink panes;
   it changes none of their shares, and they return when the window grows.
-- **Search:** type to find (case-insensitive) · `⏎`/`↑` older match · `↓`/`shift+⏎` newer · `esc` close.
+- **Search:** type to find (case-insensitive) · `⏎`/`↑` older match · `↓`/`shift+⏎` newer · `esc` or `ctrl+c` close.
   The newest 10,000 matches are kept (the bar then shows `10000+`).
 - **Prompts and dialogs:** single-line prompts edit at a cursor (arrows, `home`/`end`, `del`, `ctrl+a/e/u`);
   confirmation dialogs need `y` (`n` or `esc` cancels), never `⏎`. `shift+⏎` sends a newline to AI CLIs
@@ -439,7 +443,7 @@ show = true              # false hides it from Home (Settings → Quick launch)
 # (oh-my-pi), freebuff f, grok z (Grok Build), cursor-agent u, command-code d, cline l, kilo n.
 ```
 
-**Actions** for bindings: `bridge system settings new_tab close_tab reopen_tab next_tab prev_tab tab_1…tab_9 move_tab_left
+**Actions** for bindings: `bridge system settings new_tab close_tab reopen_tab next_tab prev_tab last_tab tab_1…tab_9 move_tab_left
 move_tab_right split_right split_down close_pane zoom equalize_panes swap_pane swap_pane_prev swap_pane_left swap_pane_right swap_pane_up swap_pane_down
 move_pane_left_edge move_pane_right_edge move_pane_top_edge move_pane_bottom_edge rotate_panes rotate_panes_back flip_split
 move_pane_to_tab focus_left focus_right focus_up focus_down focus_next
@@ -503,7 +507,9 @@ Enter, which submits.
   **Introduce Agents to Each Other** (palette) pastes a short introduction (its pane number, the other agents and on
   which side of it each one sits, and the two commands) into every agent of the tab, without submitting it, so you add the task and press ⏎. A message reaches
   only another pane of the sender's tab, only one where an agent runs and only while that agent takes pasted input
-  (bracketed paste); anything else is refused, never typed into a shell. Delivery takes up to a second and shows a
+  (bracketed paste); anything else is refused, never typed into a shell. While the target agent is waiting for the user
+  or holds an unsent draft, the message waits and retries (`noble send` says so), and NOBLE re-checks just before Enter
+  so it never submits a permission prompt or a half-typed prompt. Delivery takes up to a second and shows a
   toast. Turn it off in **Settings → Terminal → Agents can message each other** (`pane_messages`). The dev build's commands are `noble-dev panes` and `noble-dev send`.
 - **Agent duel:** the same task for two agents, side by side, then compare. **Start Agent Duel…** (palette, or ⋯ →
   Start agent duel… on a git project) asks for two agents (the same one twice is fine) and the task. NOBLE then

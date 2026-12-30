@@ -583,16 +583,19 @@ impl App {
     pub fn run_palette(&mut self, cmd: PaletteCmd) {
         self.remember_palette_cmd(&cmd);
         match cmd {
-            PaletteCmd::Setting(item) => {
-                self.enter_setting(item);
-                // A switch flips without its row in view: say what it is now.
-                if let SettingItem::Setting(key) = item
-                    && key.is_toggle()
-                {
+            PaletteCmd::Setting(item) => match item {
+                SettingItem::Setting(key) if key.is_toggle() => {
+                    self.enter_setting(item);
+                    // A switch flips without its row in view: say what it is now.
                     let value = self.setting_value(key).to_lowercase();
                     self.toast(ToastLevel::Info, format!("{}: {value}", setting_name_of(key)));
                 }
-            }
+                SettingItem::Setting(key) if key.enters_popup() => self.enter_setting(item),
+                // A cycling value with no popup (Prefix key, Shell, Refresh every…) opens Settings on that row
+                // instead of stepping it silently.
+                SettingItem::Setting(_) => self.open_settings_at(item),
+                other => self.enter_setting(other),
+            },
             PaletteCmd::Action(a) => self.run(a),
             PaletteCmd::GoTab(id) => {
                 if let Some(i) = self.tab_index(id) {
