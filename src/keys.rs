@@ -244,6 +244,7 @@ pub enum Action {
     ReopenTab,
     NextTab,
     PrevTab,
+    LastTab,
     GoTab(u8),
     SplitRight,
     SplitDown,
@@ -314,7 +315,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Action; 83] = [
+    pub const ALL: [Action; 84] = [
         Action::Bridge,
         Action::System,
         Action::Settings,
@@ -323,6 +324,7 @@ impl Action {
         Action::ReopenTab,
         Action::NextTab,
         Action::PrevTab,
+        Action::LastTab,
         Action::GoTab(1),
         Action::GoTab(2),
         Action::GoTab(3),
@@ -413,6 +415,7 @@ impl Action {
                     Action::ReopenTab => "reopen_tab",
                     Action::NextTab => "next_tab",
                     Action::PrevTab => "prev_tab",
+                    Action::LastTab => "last_tab",
                     Action::SplitRight => "split_right",
                     Action::SplitDown => "split_down",
                     Action::ClosePane => "close_pane",
@@ -502,6 +505,7 @@ impl Action {
             Action::ReopenTab => "Reopen Closed Tab".into(),
             Action::NextTab => "Next Tab".into(),
             Action::PrevTab => "Previous Tab".into(),
+            Action::LastTab => "Last Tab".into(),
             Action::GoTab(n) => format!("Go to Tab {n}"),
             Action::SplitRight => "Split Pane Right".into(),
             Action::SplitDown => "Split Pane Down".into(),
@@ -587,6 +591,7 @@ impl Action {
             | Action::ReopenTab
             | Action::NextTab
             | Action::PrevTab
+            | Action::LastTab
             | Action::GoTab(_)
             | Action::RenameTab
             | Action::MoveTabLeft
@@ -664,6 +669,7 @@ pub fn default_prefix_bindings() -> Vec<(Chord, Action)> {
         (c("T"), Action::ReopenTab),
         (c("n"), Action::NextTab),
         (c("p"), Action::PrevTab),
+        (c("l"), Action::LastTab),
         (c("0"), Action::Bridge),
         (c("b"), Action::Bridge),
         (c("m"), Action::System),

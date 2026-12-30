@@ -4,7 +4,9 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::{AddMode, App, Confirm, ConfirmAction, HelpState, Hit, Overlay, Prompt, PromptPurpose, ToastLevel, View};
+use super::{
+    AddMode, App, Confirm, ConfirmAction, HelpState, Hit, Overlay, PickTarget, Prompt, PromptPurpose, ToastLevel, View,
+};
 use crate::keys::Action;
 use crate::sensors::SensorRequest;
 use crate::store::{SavedTab, Workspace};
@@ -71,7 +73,7 @@ impl PartialRestore {
     }
 }
 
-fn home() -> PathBuf {
+pub(super) fn home() -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))
 }
 
@@ -86,13 +88,15 @@ fn terminal_editor() -> Option<String> {
         .or_else(|| ["nano", "vim", "vi"].into_iter().find(|e| crate::util::which(e).is_some()).map(String::from))
 }
 
-fn dir_name(path: &Path) -> String {
+pub(super) fn dir_name(path: &Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string())
 }
 
 impl App {
     pub fn run(&mut self, action: Action) {
+        self.note_active_tab();
         self.run_action(action);
+        self.note_active_tab();
         // An action may move the focus (a split, a tab switch): the programs are told at once.
         self.sync_focus_reports();
         self.sync_color_reports();
@@ -101,12 +105,9 @@ impl App {
     fn run_action(&mut self, action: Action) {
         match action {
             Action::Bridge => self.view = View::Bridge,
-            Action::System => self.view = View::System,
+            Action::System => self.open_system(),
             Action::Settings => self.open_settings(),
-            Action::NewTab => {
-                let cwd = self.current_cwd().unwrap_or_else(home);
-                self.new_tab(cwd, None, None);
-            }
+            Action::NewTab => self.request_new_tab(),
             Action::CloseTab => match self.view {
                 View::Term(i) => self.request_close_tab(i),
                 _ => self.no_op("no tab here — open a terminal tab first"),
@@ -114,6 +115,7 @@ impl App {
             Action::ReopenTab => self.reopen_tab(),
             Action::NextTab => self.cycle_tab(1),
             Action::PrevTab => self.cycle_tab(-1),
+            Action::LastTab => self.go_last_tab(true),
             Action::GoTab(n) => self.go_tab(n as usize),
             Action::SplitRight => self.split(Dir::Row),
             Action::SplitDown => self.split(Dir::Col),
@@ -310,7 +312,7 @@ impl App {
     }
 
     /// The folder a new tab opened from the focused pane starts in (`Pane::spawn_cwd`).
-    fn current_cwd(&self) -> Option<PathBuf> {
+    pub(super) fn current_cwd(&self) -> Option<PathBuf> {
         self.focused_pane().and_then(|id| self.panes.get(&id)).map(|p| p.spawn_cwd())
     }
 
@@ -349,8 +351,66 @@ impl App {
 
     pub fn go_tab(&mut self, n: usize) {
         if n >= 1 && n <= self.tabs.len() {
+            self.note_active_tab();
             self.view = View::Term(n - 1);
             self.tabs[n - 1].activity = false;
+            self.note_active_tab();
+        }
+    }
+
+    /// Opens System; esc returns to the page it was opened from (as Settings does).
+    pub fn open_system(&mut self) {
+        if self.view != View::System {
+            let pane = match self.view {
+                View::Term(i) => self.tabs.get(i).map(|t| t.focus),
+                _ => None,
+            };
+            self.system_back = Some((self.view, pane));
+        }
+        self.view = View::System;
+    }
+
+    /// Leaves System for the page it was opened from (a tab is found by its pane in case tabs moved
+    /// or closed meanwhile), Home otherwise.
+    pub fn close_system(&mut self) {
+        self.system.filter.clear();
+        self.system.filtering = false;
+        self.view = match self.system_back.take() {
+            Some((View::Settings, _)) => View::Settings,
+            Some((View::Term(_), Some(pane))) => self.tab_of(pane).map_or(View::Bridge, View::Term),
+            _ => View::Bridge,
+        };
+    }
+
+    /// Remembers the currently viewed terminal tab (and the one before it) by stable id.
+    pub(super) fn note_active_tab(&mut self) {
+        if let View::Term(i) = self.view
+            && let Some(id) = self.tabs.get(i).map(|t| t.id)
+            && self.last_tab != Some(id)
+        {
+            if let Some(old) = self.last_tab {
+                self.prev_tab = Some(old);
+            }
+            self.last_tab = Some(id);
+        }
+    }
+
+    /// Switches to the last terminal tab: from another screen, the terminal tab last viewed;
+    /// from a terminal tab, the one viewed before it.
+    pub fn go_last_tab(&mut self, notify: bool) {
+        self.note_active_tab();
+        let current = self.current_tab().map(|t| t.id);
+        let target = if current.is_some() {
+            self.prev_tab.filter(|&id| Some(id) != current).and_then(|id| self.tab_index(id))
+        } else {
+            self.last_tab.and_then(|id| self.tab_index(id)).or_else(|| self.prev_tab.and_then(|id| self.tab_index(id)))
+        };
+        match target {
+            Some(i) => self.go_tab(i + 1),
+            None if notify => {
+                self.no_op(if current.is_some() { "no other tab visited yet" } else { "no previous terminal tab" })
+            }
+            None => {}
         }
     }
 
@@ -365,7 +425,21 @@ impl App {
             _ => None,
         };
         let Some(pane) = super::next_waiting_agent(&order, current) else {
-            self.toast(ToastLevel::Info, "no agent is waiting");
+            match self.unhooked_agents() {
+                0 => self.toast(ToastLevel::Info, "no agent is waiting"),
+                1 => self.toast_target(
+                    ToastLevel::Info,
+                    "1 agent runs without status hooks: NOBLE cannot see when it waits · Settings → Agent status hooks",
+                    Some(super::ToastTarget::AgentHooks),
+                ),
+                n => self.toast_target(
+                    ToastLevel::Info,
+                    format!(
+                        "{n} agents run without status hooks: NOBLE cannot see when they wait · Settings → Agent status hooks"
+                    ),
+                    Some(super::ToastTarget::AgentHooks),
+                ),
+            }
             return;
         };
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.root.contains(pane))
@@ -464,6 +538,7 @@ impl App {
         tab.launched = launched;
         self.tabs.push(tab);
         self.view = View::Term(self.tabs.len() - 1);
+        self.note_active_tab();
         self.recent.record(&cwd);
         true
     }
@@ -534,11 +609,54 @@ impl App {
             let at = index.min(self.tabs.len());
             self.tabs.insert(at, opened);
             self.view = View::Term(at);
+            self.note_active_tab();
         }
     }
 
+    /// The "New Terminal Tab" action: asks for the folder (`picker.rs`), or opens in the focused pane's folder (home
+    /// outside a terminal) when `terminal.project_picker` is off.
+    fn request_new_tab(&mut self) {
+        if self.cfg.terminal.project_picker {
+            self.open_picker(PickTarget::Tab);
+        } else {
+            let cwd = self.current_cwd().unwrap_or_else(home);
+            self.new_tab(cwd, None, None);
+        }
+    }
+
+    /// The "Split right / down" actions and buttons: asks for the folder first (`picker.rs`) when
+    /// `terminal.project_picker` is on. Launchers and duels split without asking (`split_with_in`).
     pub(super) fn split(&mut self, dir: Dir) {
-        self.split_with(dir, None);
+        let pane = self.focused_pane();
+        match pane {
+            Some(pane) if self.cfg.terminal.project_picker => {
+                // Asked only when the answer can be used.
+                if self.check_split_room(pane, dir) {
+                    self.open_picker(PickTarget::Split { pane, dir });
+                }
+            }
+            _ => {
+                self.split_with(dir, None);
+            }
+        }
+    }
+
+    /// Whether `pane` can be split in `dir` with both halves at the minimum size; when not, a toast says what is needed.
+    pub(super) fn check_split_room(&mut self, pane: PaneId, dir: Dir) -> bool {
+        let body = self.body();
+        let Some(tab) = self.tab_of(pane).map(|i| &self.tabs[i]) else { return false };
+        if tab.root.can_split(pane, dir, body) {
+            return true;
+        }
+        let Some((_, rect)) = tab.root.layout(body).0.into_iter().find(|(id, _)| *id == pane) else { return false };
+        self.toast(
+            ToastLevel::Warn,
+            format!(
+                "not enough room to split: each pane needs {MIN_W}×{MIN_H}, this one is {}×{}",
+                rect.width, rect.height
+            ),
+        );
+        false
     }
 
     /// The working directory of the focused pane in the visible terminal tab.
@@ -561,17 +679,12 @@ impl App {
             self.toast(ToastLevel::Info, "open a terminal tab first");
             return None;
         };
-        let (rects, _) = tab.root.layout(body);
         let focus = tab.focus;
-        let rect = rects.iter().find(|(id, _)| *id == focus).map(|(_, r)| *r)?;
-        let fits = match dir {
-            Dir::Row => rect.width / 2 >= MIN_W,
-            Dir::Col => rect.height / 2 > MIN_H,
-        };
-        if !fits {
-            self.toast(ToastLevel::Warn, "not enough room to split");
+        if !self.check_split_room(focus, dir) {
             return None;
         }
+        let tab = self.current_tab()?;
+        let rect = tab.root.layout(body).0.into_iter().find(|(id, _)| *id == focus).map(|(_, r)| r)?;
         // The new pane's size: lay out the tree as it will be after the split.
         let mut after = tab.root.clone();
         after.split(focus, PaneId::MAX, dir);
@@ -602,12 +715,14 @@ impl App {
             return;
         }
         self.warn_full_quota(&launcher.command);
-        let command = self.shell.invocation(&launcher.command);
+        let (line, session_hooks) = self.claude_session_command(&launcher.command);
+        let command = self.shell.invocation(&line);
         // Side by side, like "Split right"; the pane remembers the launcher so a restored session runs it again.
         if let Some(new) = self.split_with(Dir::Row, Some(&command))
             && let Some(p) = self.panes.get_mut(&new)
         {
             p.launcher = Some(launcher.command.clone());
+            p.session_hooks = session_hooks;
         }
         self.note_agent_offer(&launcher.command);
     }
@@ -665,6 +780,48 @@ impl App {
         self.close_pane_as(id, true);
     }
 
+    /// Restarts a kept exited pane in place with the current shell configuration, preserving its
+    /// tab, split layout, folder, launcher and resume id.
+    pub fn restart_pane(&mut self, id: PaneId) -> bool {
+        let Some(old) = self.panes.get(&id) else { return false };
+        let cwd = old.start_cwd.clone();
+        let (rows, cols) = old.size;
+        let launcher = old.launcher.clone();
+        let resume = self.agent_resume.get(&id).filter(|_| self.cfg.terminal.resume_agents).cloned();
+        let resumed =
+            launcher.as_deref().zip(resume.as_ref()).and_then(|(l, r)| crate::hooks::resume::resume_command(l, r));
+        let old_command = old.command.clone();
+        let (command, session_hooks) = match resumed.as_deref().or(launcher.as_deref()) {
+            Some(l) => {
+                let (line, hooked) = self.claude_session_command(l);
+                (Some(self.shell.invocation(&line)), hooked)
+            }
+            None => (old_command, false),
+        };
+        let spec = SpawnSpec {
+            cwd: &cwd,
+            command: command.as_deref(),
+            shell: &self.shell,
+            rows,
+            cols,
+            scrollback: self.cfg.terminal.scrollback.clamp(100, 100_000),
+            colors: &self.colors,
+        };
+        match Pane::spawn_with_cwd(id, spec, self.tx.clone(), false) {
+            Ok(mut pane) => {
+                pane.launcher = launcher;
+                pane.session_hooks = session_hooks;
+                self.panes.insert(id, pane);
+                self.dirty = true;
+                true
+            }
+            Err(e) => {
+                self.toast(ToastLevel::Error, format!("{e:#}"));
+                false
+            }
+        }
+    }
+
     /// `user` is false when the pane's shell exited on its own (see `remove_tab_as`).
     pub(super) fn close_pane_as(&mut self, id: PaneId, user: bool) {
         let Some(ti) = self.tabs.iter().position(|t| t.root.contains(id)) else {
@@ -682,10 +839,18 @@ impl App {
     }
 
     /// Gives the panes of the visible tab equal sizes (see `Node::equalize`); a zoomed tab shows its layout again.
+    /// Refused when equal shares would push a pane under the minimum size (in a window too small for that anyway,
+    /// only when they would not help).
     pub fn equalize_panes(&mut self) {
+        let body = self.body();
         match self.current_tab_mut() {
             Some(tab) if tab.panes().len() > 1 => {
-                tab.root.equalize();
+                let mut even = tab.root.clone();
+                even.equalize();
+                if !even.keeps_minimum(&tab.root, body) && even.shortfall(body) >= tab.root.shortfall(body) {
+                    return self.toast(ToastLevel::Warn, format!("no room for equal panes of {MIN_W}×{MIN_H} or more"));
+                }
+                tab.root = even;
                 tab.zoomed = false;
                 // A zoom animation still running would draw its pane over the tiled layout.
                 self.zoom_anim = None;
@@ -706,6 +871,7 @@ impl App {
         let origin = self.panes.get(&id).map(|p| dir_name(&p.cwd())).unwrap_or_default();
         self.tabs.insert(ti + 1, Tab::new(id, origin));
         self.view = View::Term(ti + 1);
+        self.note_active_tab();
     }
 
     /// Takes pane `id` out of tab `ti`'s tree (it must have another pane); a focused pane hands the
@@ -762,9 +928,10 @@ impl App {
     }
 
     fn nudge(&mut self, dir: Dir, delta: f32) {
+        let body = self.body();
         if let Some(tab) = self.current_tab_mut() {
             let focus = tab.focus;
-            tab.root.nudge(focus, dir, delta);
+            tab.root.nudge(focus, dir, delta, body);
         }
     }
 
@@ -820,13 +987,18 @@ impl App {
             .position(|(l, available)| *available && crate::ai::agent_kind(Some(&l.command), "") == Some("claude"))
     }
 
-    /// Home's card line: a new tab in the selected project that continues its last Claude conversation
-    /// (`claude --continue`, through the `claude` launcher).
-    pub fn continue_claude(&mut self) {
+    /// Home's card line, project menu and palette: a new tab in `dir` (or the selected project)
+    /// that continues its last Claude conversation (`claude --continue`, through the `claude` launcher).
+    pub fn continue_claude_in(&mut self, dir: Option<PathBuf>) {
         match self.claude_launcher() {
-            Some(idx) => self.launch_with(idx, None, true),
+            Some(idx) => self.launch_with(idx, dir, true),
             None => self.toast(ToastLevel::Warn, "claude is not installed ('claude' not on PATH)"),
         }
+    }
+
+    /// Home's card line: a new tab in the selected project that continues its last Claude conversation.
+    pub fn continue_claude(&mut self) {
+        self.continue_claude_in(None);
     }
 
     /// Attaches to a background Claude session from Home (`claude attach <id>`) in a new tab, in the folder the
@@ -873,6 +1045,7 @@ impl App {
         } else {
             launcher.command.clone()
         };
+        let (line, session_hooks) = self.claude_session_command(&line);
         let command = self.shell.invocation(&line);
         let before = self.tabs.len();
         self.new_tab(path, Some(&command), Some(origin));
@@ -881,6 +1054,7 @@ impl App {
             && let Some(p) = self.tabs.last().map(|t| t.focus).and_then(|id| self.panes.get_mut(&id))
         {
             p.launcher = Some(launcher.command.clone());
+            p.session_hooks = session_hooks;
         }
         self.note_agent_offer(&launcher.command);
     }
@@ -1196,7 +1370,17 @@ impl App {
         match n {
             Node::Leaf(id) => {
                 let pane = self.panes.get(id);
-                let launch = pane.and_then(|p| p.launcher.clone());
+                // Save the launcher only while its command still runs, its agent is still detected, or the pane
+                // exited early before running (so a broken shell setting keeps the saved session intact).
+                let launch = pane.and_then(|p| {
+                    let launcher = p.launcher.as_deref()?;
+                    let active = p.launch_running()
+                        || p.is_exited()
+                        || self.agent_state(*id).is_some_and(|(kind, _)| {
+                            crate::ai::agent_kind(Some(launcher), "").is_none_or(|want| want == kind)
+                        });
+                    active.then(|| launcher.to_string())
+                });
                 SavedNode::Leaf {
                     cwd: pane.map(|p| p.cwd()).unwrap_or_else(home).display().to_string(),
                     resume: self.saved_resume(*id, launch.as_deref()),
@@ -1273,7 +1457,13 @@ impl App {
                 let resumed =
                     launch.as_deref().zip(resume).and_then(|(l, r)| crate::hooks::resume::resume_command(l, r));
                 // A quick-launch pane runs its command again (prepared for the current shell).
-                let command = resumed.as_deref().or(launch.as_deref()).map(|l| self.shell.invocation(l));
+                let (command, session_hooks) = match resumed.as_deref().or(launch.as_deref()) {
+                    Some(l) => {
+                        let (line, hooked) = self.claude_session_command(l);
+                        (Some(self.shell.invocation(&line)), hooked)
+                    }
+                    None => (None, false),
+                };
                 let command = command.as_deref();
                 // Never run a project launcher or resume a conversation outside its project directory.
                 let id = if let Some(Ok(id)) =
@@ -1293,6 +1483,7 @@ impl App {
                 };
                 if let Some(p) = self.panes.get_mut(&id) {
                     p.launcher = launch.clone();
+                    p.session_hooks = session_hooks;
                 }
                 // The pane keeps the conversation, so saving it again (or closing it into the reopen list) keeps it.
                 if let Some(r) = resume {
@@ -1386,6 +1577,7 @@ impl App {
         let opened = self.open_workspace(&ws);
         if opened > 0 {
             self.view = View::Term(before);
+            self.note_active_tab();
             self.toast(ToastLevel::Ok, format!("workspace '{}' · {opened} tabs", ws.name));
         }
     }

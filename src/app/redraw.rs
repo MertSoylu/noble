@@ -86,6 +86,10 @@ impl App {
         if let Some(d) = self.mail_enter_wake() {
             want(d);
         }
+        // The state of a typed `claude` is read once its output went quiet (`app/claude_live.rs`).
+        if let Some(at) = self.claude_reading_due() {
+            want(at.saturating_duration_since(Instant::now()) + Duration::from_millis(1));
+        }
         // Search matches that output made stale: recomputed when the refresh interval has passed.
         if let Some(s) = self.search.as_ref().filter(|s| s.stale) {
             want(s.refreshed.map_or(Duration::ZERO, |t| search::SEARCH_REFRESH.saturating_sub(t.elapsed())));
@@ -108,7 +112,9 @@ impl App {
         }
         // The blinking cursor of the palette and of prompts (steady on battery, see `cursor_lit`).
         let typing = matches!(&self.overlay, Some(Overlay::Duel(super::DuelView::Form(_))));
-        if self.live_clock() && (typing || matches!(self.overlay, Some(Overlay::Palette(_) | Overlay::Prompt(_)))) {
+        if self.live_clock()
+            && (typing || matches!(self.overlay, Some(Overlay::Palette(_) | Overlay::Prompt(_) | Overlay::Picker(_))))
+        {
             want(Duration::from_millis(500));
         }
         // The live timer of a command running in a visible pane (see `pane::live_timer`). A pane

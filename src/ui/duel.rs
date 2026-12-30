@@ -61,7 +61,7 @@ fn start_line(buf: &mut Buffer, app: &App, f: &DuelForm, (x, y, iw): (u16, u16, 
     let project = app.projects.iter().find(|p| util::same_path(&p.path, &f.project));
     let dirty = project.and_then(|p| p.git.as_ref()).map_or(0, |g| g.dirty);
     if dirty == 0 {
-        hud::put(buf, x, y, &util::truncate(&from, iw as usize), th.dim(), iw);
+        hud::put(buf, x, y, &util::truncate(&from, iw as usize), th.dim_on(th.raised), iw);
         return;
     }
     let changes = if dirty == 1 { "change" } else { "changes" };
@@ -75,7 +75,7 @@ fn start_line(buf: &mut Buffer, app: &App, f: &DuelForm, (x, y, iw): (u16, u16, 
     } else {
         (None, short)
     };
-    let wx = from.map_or(x, |from| hud::put(buf, x, y, &format!("{from} · "), th.dim(), iw));
+    let wx = from.map_or(x, |from| hud::put(buf, x, y, &format!("{from} · "), th.dim_on(th.raised), iw));
     let left = (x + iw).saturating_sub(wx);
     hud::put(buf, wx, y, &util::truncate(&warning, left as usize), Style::default().fg(th.warn), left);
 }
@@ -111,10 +111,10 @@ fn form(buf: &mut Buffer, area: Rect, app: &App, f: &DuelForm, hits: &mut Vec<(R
     let label_y = (inner.height >= 6).then_some(y);
     if let Some(ly) = label_y {
         let focused = f.field == DuelField::Task;
-        let style = if focused { th.accent_bold() } else { th.dim() };
+        let style = if focused { th.accent_bold() } else { th.dim_on(th.raised) };
         let count = format!("{}/{}", f.task.chars().count(), crate::duel::MAX_PROMPT);
         hud::put(buf, x, ly, "task", style, iw);
-        hud::put_right(buf, x + iw, ly, &count, th.dim());
+        hud::put_right(buf, x + iw, ly, &count, th.dim_on(th.raised));
         y += 1;
     }
     let task_end = msg_y.unwrap_or(foot_y);
@@ -135,7 +135,7 @@ fn form(buf: &mut Buffer, area: Rect, app: &App, f: &DuelForm, hits: &mut Vec<(R
         }
         (None, Some(my)) => {
             let text = "worktrees under NOBLE's data folder · branches noble/duel-…";
-            hud::put(buf, x, my, &util::truncate(text, iw as usize), th.dim(), iw);
+            hud::put(buf, x, my, &util::truncate(text, iw as usize), th.dim_on(th.raised), iw);
         }
         (None, None) => {}
     }
@@ -167,7 +167,7 @@ fn agent_row(
         hud::put(buf, row.x, y, "▌", Style::default().fg(th.accent), 1);
     }
     let letter = side.letter().to_uppercase();
-    let label_style = if focused { th.accent_bold() } else { th.dim() };
+    let label_style = if focused { th.accent_bold() } else { th.dim_on(th.raised) };
     let mut cx = hud::put(buf, x, y, &letter, label_style, iw) + 2;
     let end = x + iw;
     let names: Vec<String> = f.agents.iter().map(|a| format!(" {} ", a.name)).collect();
@@ -181,18 +181,18 @@ fn agent_row(
                 cx,
                 y,
                 name,
-                if i == chosen { lit } else { th.dim().bg(th.sel_bg) },
+                if i == chosen { lit } else { th.dim_on(th.sel_bg) },
                 end.saturating_sub(cx),
             );
             hit(hits, Rect::new(start, y, cx - start, 1), DuelHit::Pick(side, i));
-            cx = hud::put(buf, cx, y, " ", th.dim(), end.saturating_sub(cx));
+            cx = hud::put(buf, cx, y, " ", th.dim_on(th.raised), end.saturating_sub(cx));
         }
     } else if let Some(name) = names.get(chosen) {
         let start = cx;
         cx = hud::put(buf, cx, y, name, lit, end.saturating_sub(cx));
         let more = format!(" {}/{}", chosen + 1, names.len());
         let next = (chosen + 1) % names.len();
-        cx = hud::put(buf, cx, y, &more, th.dim(), end.saturating_sub(cx));
+        cx = hud::put(buf, cx, y, &more, th.dim_on(th.raised), end.saturating_sub(cx));
         hit(hits, Rect::new(start, y, cx - start, 1), DuelHit::Pick(side, next));
     }
 }
@@ -220,7 +220,13 @@ fn task_rows_draw(buf: &mut Buffer, app: &App, f: &DuelForm, area: Rect, hits: &
     if f.task.is_empty() {
         let hint = "what should both agents do? ⏎ starts them";
         let (cursor, st) = (if app.cursor_lit() && focused { "▏" } else { " " }, th.accent());
-        hud::put_spans(buf, area.x + 1, area.y, &[("❯ ", th.accent()), (cursor, st), (hint, th.dim())], area.width - 1);
+        hud::put_spans(
+            buf,
+            area.x + 1,
+            area.y,
+            &[("❯ ", th.accent()), (cursor, st), (hint, th.dim_on(th.raised))],
+            area.width - 1,
+        );
         return;
     }
     for (n, range) in rows.iter().enumerate().skip(top).take(area.height as usize) {
@@ -276,7 +282,7 @@ fn compare(buf: &mut Buffer, area: Rect, app: &App, st: &CompareState, hits: &mu
         Some(b) => format!("base {} on {b}", st.rec.base_short()),
         None => format!("base {}", st.rec.base_short()),
     };
-    hud::put(buf, x, y, &util::truncate(&base, iw as usize), th.dim(), iw);
+    hud::put(buf, x, y, &util::truncate(&base, iw as usize), th.dim_on(th.raised), iw);
     y += 1;
     if inner.height >= 14 {
         let first = st.rec.prompt.lines().next().unwrap_or("");
@@ -305,7 +311,7 @@ fn compare(buf: &mut Buffer, area: Rect, app: &App, st: &CompareState, hits: &mu
         let cy = list_bottom;
         let label = format!(" {} · inspect or merge (NOBLE never runs these) ", st.side.letter().to_uppercase());
         hud::hline(buf, inner.x + 1, cy, iw, "─", th.line());
-        hud::put(buf, x + 2, cy, &util::truncate(&label, iw.saturating_sub(4) as usize), th.dim(), iw);
+        hud::put(buf, x + 2, cy, &util::truncate(&label, iw.saturating_sub(4) as usize), th.dim_on(th.raised), iw);
         for (i, cmd) in commands.iter().enumerate() {
             let line = util::truncate(cmd, iw as usize);
             hud::put(buf, x, cy + 1 + i as u16, &line, th.accent2(), iw);
@@ -340,13 +346,14 @@ fn side_block(buf: &mut Buffer, app: &App, st: &CompareState, side: Side, area: 
     let head_style = if focused { th.accent_bold() } else { th.text() };
     let head = format!("{letter} · {}", s.agent);
     let mut y = area.y;
+    let dim = th.dim_on(th.raised);
     let end = hud::put(buf, x, y, &head, head_style, w);
-    hud::put(buf, end + 1, y, &util::truncate(&s.branch, (x + w).saturating_sub(end + 1) as usize), th.dim(), w);
+    hud::put(buf, end + 1, y, &util::truncate(&s.branch, (x + w).saturating_sub(end + 1) as usize), dim, w);
     hit(hits, Rect::new(x, y, w, 1), DuelHit::Side(side));
     y += 1;
     let Some(report) = &st.report else {
         if y < area.bottom() {
-            hud::put(buf, x, y, "reading the worktree…", th.dim(), w);
+            hud::put(buf, x, y, "reading the worktree…", dim, w);
         }
         return;
     };
@@ -355,9 +362,9 @@ fn side_block(buf: &mut Buffer, app: &App, st: &CompareState, side: Side, area: 
         let files = if r.file_count == 1 { "1 file".to_string() } else { format!("{} files", r.file_count) };
         let spans = [
             (files.as_str(), th.text()),
-            ("  ", th.dim()),
+            ("  ", dim),
             (&format!("+{}", r.added), Style::default().fg(th.ok)),
-            (" ", th.dim()),
+            (" ", dim),
             (&format!("−{}", r.removed), Style::default().fg(th.crit)),
         ];
         hud::put_spans(buf, x, y, &spans, w);
@@ -371,7 +378,7 @@ fn side_block(buf: &mut Buffer, app: &App, st: &CompareState, side: Side, area: 
             }
             (None, true) => {
                 let commits = if r.commits == 1 { "1 commit".to_string() } else { format!("{} commits", r.commits) };
-                (format!("{commits} · {} uncommitted", r.uncommitted), th.dim())
+                (format!("{commits} · {} uncommitted", r.uncommitted), dim)
             }
         };
         hud::put(buf, x, y, &util::truncate(&text, w as usize), style, w);
@@ -381,7 +388,7 @@ fn side_block(buf: &mut Buffer, app: &App, st: &CompareState, side: Side, area: 
         hud::hline(buf, x, y, w, "─", th.line());
         let legend = "✓ committed  ~ uncommitted  + new";
         if w as usize >= util::width(legend) + 6 {
-            hud::put_right(buf, x + w - 1, y, legend, th.dim());
+            hud::put_right(buf, x + w - 1, y, legend, dim);
         }
         y += 1;
     }
@@ -391,7 +398,7 @@ fn side_block(buf: &mut Buffer, app: &App, st: &CompareState, side: Side, area: 
     }
     if r.files.is_empty() {
         let text = if r.error.is_some() { "" } else { "no changes yet" };
-        hud::put(buf, x, y, text, th.dim(), w);
+        hud::put(buf, x, y, text, dim, w);
         return;
     }
     let slot = usize::from(side == Side::B);
@@ -403,7 +410,7 @@ fn side_block(buf: &mut Buffer, app: &App, st: &CompareState, side: Side, area: 
         let last = i - top + 1 == list_h && (i + 1 < r.files.len() || more > 0);
         if last {
             let left = r.files.len() - i + more;
-            hud::put(buf, x, row_y, &format!("… {left} more (↑↓ scrolls)"), th.dim(), w);
+            hud::put(buf, x, row_y, &format!("… {left} more (↑↓ scrolls)"), dim, w);
             break;
         }
         file_row(buf, app, file, (x, row_y, w));
@@ -472,7 +479,7 @@ fn end(buf: &mut Buffer, area: Rect, app: &App, st: &EndState, hits: &mut Vec<(R
             let path = util::tilde(std::path::Path::new(&rec.side(side).worktree));
             let text =
                 format!("{}  {}", side.letter().to_uppercase(), util::truncate_left(&path, text_w.saturating_sub(3)));
-            lines.push((text, th.dim()));
+            lines.push((text, th.dim_on(th.raised)));
         }
         let mut say = |text: String| {
             for l in wrap_text(&text, text_w) {
@@ -511,7 +518,7 @@ fn end(buf: &mut Buffer, area: Rect, app: &App, st: &EndState, hits: &mut Vec<(R
     }
     if choices {
         let cy = foot_y - choice_h;
-        hud::put(buf, x, cy, "Delete a branch as well? Only if you pick it:", th.dim(), iw);
+        hud::put(buf, x, cy, "Delete a branch as well? Only if you pick it:", th.dim_on(th.raised), iw);
         for (i, choice) in DeleteBranches::ALL.iter().enumerate() {
             let row_y = cy + 1 + i as u16;
             let on = st.delete == *choice;
@@ -521,7 +528,7 @@ fn end(buf: &mut Buffer, area: Rect, app: &App, st: &EndState, hits: &mut Vec<(R
                 DeleteBranches::B => format!("also delete {} (unmerged commits are lost)", rec.b.branch),
                 DeleteBranches::Both => "also delete both branches (unmerged commits are lost)".to_string(),
             };
-            let (dot, style) = if on { ("● ", th.accent_bold()) } else { ("○ ", th.dim()) };
+            let (dot, style) = if on { ("● ", th.accent_bold()) } else { ("○ ", th.dim_on(th.raised)) };
             let n = format!("{} ", i + 1);
             let label = util::truncate(&label, text_w.saturating_sub(5));
             hud::put_spans(buf, x, row_y, &[(&n, th.accent2()), (dot, style), (&label, style)], iw);

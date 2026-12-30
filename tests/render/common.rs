@@ -98,6 +98,8 @@ pub(crate) fn demo_app(w: u16, h: u16) -> App {
     // Snapshots must not land on an in-between frame; the animations have their own tests.
     let mut cfg = Config::default();
     cfg.general.animations = false;
+    // A new tab or split happens at once; the project picker has its own tests (`picker.rs`).
+    cfg.terminal.project_picker = false;
     let mut app = App::headless(cfg, (w, h));
     app.operator = "mert".into();
     app.handle(AppEvent::SensorStatic(Box::new(StaticInfo {

@@ -174,16 +174,14 @@ pub(crate) fn program_word(command: &str) -> &str {
     body
 }
 
-/// AI agent running in a pane: from the launcher command or the window title.
-pub fn agent_kind(command: Option<&str>, label: &str) -> Option<&'static str> {
-    // When opened from a launcher the program's file name is authoritative: the program is the command's first word
-    // (`program_word`), so the arguments after it do not count (`pi --model claude-x` is pi).
+/// The agent whose executable is the first word of `command` (`program_word`), ignoring arguments.
+pub(crate) fn command_agent(command: &str) -> Option<&'static str> {
     // The path is split on both separators: on Linux `Path` does not treat `\` as a separator.
-    let stem = command
-        .map(program_word)
-        .and_then(|program| program.rsplit(['/', '\\']).next())
+    let stem = program_word(command)
+        .rsplit(['/', '\\'])
+        .next()
         .and_then(|name| std::path::Path::new(name).file_stem())
-        .map(|s| s.to_string_lossy().to_lowercase());
+        .map(|s| s.to_string_lossy().to_lowercase())?;
     const BY_COMMAND: [(&str, &str); 13] = [
         ("claude", "claude"),
         ("codex", "codex"),
@@ -199,9 +197,14 @@ pub fn agent_kind(command: Option<&str>, label: &str) -> Option<&'static str> {
         ("cline", "cline"),
         ("kilo", "kilo"),
     ];
-    if let Some(stem) = stem.as_deref()
-        && let Some((_, kind)) = BY_COMMAND.iter().find(|(c, _)| *c == stem)
-    {
+    BY_COMMAND.iter().find(|(c, _)| *c == stem).map(|(_, kind)| *kind)
+}
+
+/// AI agent running in a pane: from the launcher command or the window title.
+pub fn agent_kind(command: Option<&str>, label: &str) -> Option<&'static str> {
+    // When opened from a launcher the program's file name is authoritative: the program is the command's first word
+    // (`program_word`), so the arguments after it do not count (`pi --model claude-x` is pi).
+    if let Some(kind) = command.and_then(command_agent) {
         return Some(kind);
     }
     // Window title for hand-typed commands: only distinctive names.

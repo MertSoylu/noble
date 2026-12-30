@@ -60,7 +60,7 @@ impl App {
         if !self.bg_in_flight
             && self.bg_asked.is_none_or(|t| t.elapsed() >= every)
             && self.claude_launcher().is_some()
-            && services.bg_req.send(()).is_ok()
+            && services.bg_req.send(crate::bg::BgRequest::List).is_ok()
         {
             self.bg_in_flight = true;
             self.bg_asked = Some(Instant::now());

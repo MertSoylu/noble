@@ -6,6 +6,7 @@ mod agents;
 mod arrange;
 pub mod bindings;
 mod blocks;
+mod claude_live;
 mod duel;
 mod focus;
 pub mod fx;
@@ -19,6 +20,7 @@ mod menu;
 mod notify;
 mod ops;
 mod palette;
+mod picker;
 mod power;
 mod quota;
 mod redraw;
@@ -56,6 +58,7 @@ pub use inbox::{InboxItem, InboxState, PermissionOptions, QuickAnswer};
 pub use live::PrEntry;
 pub use menu::{Menu, MenuCmd, MenuItem, ProjectAct};
 pub use palette::{PaletteCmd, PaletteItem, PaletteState};
+pub use picker::{PickKind, PickMatch, PickRow, PickTarget, PickerState};
 pub use settings::{LAUNCH_KEYS, PREFIXES, PROVIDER_KEYS, SettingItem, SettingKey};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,9 +69,62 @@ pub enum View {
     Term(usize),
 }
 
+/// Persistent scroll offset for a list: moves only when the selection leaves the visible window
+/// (`sync`), and lets the wheel scroll the view independently (`wheel`) until the selection moves
+/// or `follow` is called.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ListScroll {
+    pub offset: usize,
+    last_sel: Option<usize>,
+    detached: bool,
+}
+
+impl ListScroll {
+    /// Updates `offset` for a viewport of `rows` rows out of `total`, keeping `selected` visible
+    /// unless the wheel detached the view and the selection has not moved since.
+    pub fn sync(&mut self, selected: usize, rows: usize, total: usize) -> usize {
+        if rows == 0 || total == 0 {
+            self.offset = 0;
+            self.last_sel = None;
+            self.detached = false;
+            return 0;
+        }
+        let sel = selected.min(total - 1);
+        if self.last_sel != Some(sel) {
+            self.detached = false;
+            self.last_sel = Some(sel);
+        }
+        if self.detached {
+            self.offset = self.offset.min(total.saturating_sub(rows));
+        } else {
+            self.offset = crate::ui::hud::scroll_into_view(self.offset, sel, rows, total);
+        }
+        self.offset
+    }
+
+    /// Clamps `offset` without following a selection (when nothing is selected).
+    pub fn clamp(&mut self, rows: usize, total: usize) -> usize {
+        self.offset = if rows == 0 { 0 } else { self.offset.min(total.saturating_sub(rows)) };
+        self.offset
+    }
+
+    /// Scrolls the view by `step` rows (`dir > 0` scrolls up) without moving the selection.
+    pub fn wheel(&mut self, dir: i32, step: usize) {
+        self.offset = if dir > 0 { self.offset.saturating_sub(step) } else { self.offset.saturating_add(step) };
+        self.detached = true;
+    }
+
+    /// Re-attaches the view to the selection on the next `sync` (even if its index did not change).
+    pub fn follow(&mut self) {
+        self.detached = false;
+        self.last_sel = None;
+    }
+}
+
 #[derive(Default)]
 pub struct BridgeState {
     pub proj_sel: usize,
+    pub scroll: ListScroll,
     pub filter: String,
     pub filtering: bool,
     /// Quick-action button of the selected row focused with → (★ pin, ⋯ menu).
@@ -89,11 +145,19 @@ pub struct SystemState {
     pub filter: String,
     pub filtering: bool,
     pub selected_pid: Option<u32>,
+    pub scroll: ListScroll,
 }
 
 impl Default for SystemState {
     fn default() -> Self {
-        Self { sort: SortKey::Cpu, desc: true, filter: String::new(), filtering: false, selected_pid: None }
+        Self {
+            sort: SortKey::Cpu,
+            desc: true,
+            filter: String::new(),
+            filtering: false,
+            selected_pid: None,
+            scroll: ListScroll::default(),
+        }
     }
 }
 
@@ -258,12 +322,14 @@ impl Prompt {
 /// Terminal color scheme selector: previews while navigating, esc reverts.
 pub struct SchemePicker {
     pub selected: usize,
+    pub scroll: ListScroll,
     pub original: String,
 }
 
 /// Theme selector: the whole UI previews the theme under the cursor, esc reverts.
 pub struct ThemePicker {
     pub selected: usize,
+    pub scroll: ListScroll,
     /// The theme in use when the selector opened (`THEMES` name).
     pub original: String,
 }
@@ -325,10 +391,12 @@ pub enum Overlay {
     /// Quick launch settings: `selected`, the row in the installed launchers list.
     Launchers {
         selected: usize,
+        scroll: ListScroll,
     },
     /// Agent status hooks popup: `selected` is the row in `Agent::ALL` order.
     AgentHooks {
         selected: usize,
+        scroll: ListScroll,
     },
     Menu(Menu),
     /// The keyboard reference (`?`): its filter, selection and scroll.
@@ -341,6 +409,8 @@ pub enum Overlay {
     Prompt(Prompt),
     /// Agent duel: the start form, the compare overlay or the end dialog (`app/duel.rs`).
     Duel(DuelView),
+    /// The project picker of a new tab or split (`app/picker.rs`).
+    Picker(PickerState),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -360,6 +430,8 @@ pub enum ToastTarget {
     /// Both ids are stable: a tab's index and a pane's place in the layout change when other tabs close. A tab
     /// or pane that has gone makes the click a plain dismiss.
     Pane { tab: TabId, pane: PaneId },
+    /// Opens the "Agent status hooks" popup (e.g. from the `jump_to_agent` notice when agents run without hooks).
+    AgentHooks,
 }
 
 pub struct Toast {
@@ -440,6 +512,9 @@ pub enum Hit {
     },
     PaneZoom(PaneId),
     PaneClose(PaneId),
+    /// The "⏎ restart" / "x close" chips on a kept exited pane's bottom bar.
+    PaneRestart(PaneId),
+    PaneCloseExited(PaneId),
     /// "↓ live" chip of a pane scrolled back: back to the newest output.
     ScrollLive(PaneId),
     /// Position bar of a pane scrolled back: a click jumps to that part of the scrollback.
@@ -461,6 +536,8 @@ pub enum Hit {
     /// (`Action::AddProjectFolder`).
     AddProject,
     Launcher(usize),
+    /// Home's "+N ›" button when not all launchers fit on the action bar: opens the Start agent menu.
+    MoreLaunchers,
     /// A quick task chip on the selected project's card (`Project::tasks` index).
     ProjectTask(usize),
     /// Home's card chip "↻ Continue claude · 2h ago" of the selected project: a tab that continues its last Claude
@@ -485,6 +562,8 @@ pub enum Hit {
     Proc(u32),
     SortCol(SortKey),
     PaletteItem(usize),
+    /// Row of the project picker (index into `PickerState::matches`).
+    PickerRow(usize),
     /// Row of the keyboard reference (selectable rows, `help::HelpState::selected` order).
     HelpRow(usize),
     /// Row of the key bindings editor (`App::binding_rows` order).
@@ -538,6 +617,8 @@ pub enum Hit {
     InboxRow(PaneId),
     /// A quick answer chip of the Agent Inbox's selected row.
     InboxAnswer(QuickAnswer),
+    /// Empty Agent Inbox prompt when open agents run without status hooks: opens the hooks popup.
+    InboxHooks,
     /// A target of an agent duel overlay (`app/duel.rs`).
     Duel(DuelHit),
 }
@@ -770,8 +851,9 @@ pub struct Services {
     pub ports_req: Sender<Vec<PathBuf>>,
     /// A project folder whose branch's pull request is looked up (answered with `AppEvent::Pr`).
     pub pr_req: Sender<PathBuf>,
-    /// Asks for Claude Code's background sessions (answered with `AppEvent::BgSessions`).
-    pub bg_req: Sender<()>,
+    /// Asks for Claude Code's background sessions (answered with `AppEvent::BgSessions`) or for the state of the
+    /// sessions in some panes (`AppEvent::ClaudePanes`).
+    pub bg_req: Sender<crate::bg::BgRequest>,
 }
 
 #[cfg(test)]
@@ -843,6 +925,11 @@ pub struct App {
     hand_set_shell: Option<String>,
     /// The page Settings was opened from (and its tab's focused pane), for esc.
     pub settings_back: Option<(View, Option<crate::term::layout::PaneId>)>,
+    /// The page System was opened from (and its tab's focused pane), for esc.
+    pub system_back: Option<(View, Option<crate::term::layout::PaneId>)>,
+    /// The most recently viewed terminal tab, and the one viewed before it (`Action::LastTab`, Esc on Home).
+    pub last_tab: Option<TabId>,
+    prev_tab: Option<TabId>,
     pub overlay: Option<Overlay>,
     pub toasts: Vec<Toast>,
     /// The last `NOTICE_HISTORY` notifications, oldest first.
@@ -919,6 +1006,13 @@ pub struct App {
     pub ui_state: crate::store::UiState,
     /// Latest events from the agent hooks (pane → record).
     pub agent_hooks: HashMap<PaneId, crate::hooks::HookRecord>,
+    /// Last OSC 7501 report seen per pane (`on_pty_output`), so background notifications fire once per change.
+    agent_reports: HashMap<PaneId, crate::term::pane::AgentReport>,
+    /// States of typed `claude` sessions read from `claude agents --json` (`app/claude_live.rs`), when the last
+    /// reading was asked for, and whether its answer is still to come.
+    claude_readings: HashMap<PaneId, claude_live::ClaudeReading>,
+    claude_asked: Option<Instant>,
+    claude_in_flight: bool,
     /// When each pane's shell prompt last came back (Unix seconds): a hook record written
     /// until then belongs to a program that has exited (`clear_agent`).
     agent_cleared: HashMap<PaneId, i64>,
@@ -940,7 +1034,9 @@ pub struct App {
     /// The pane list as last written for `noble panes` (`None`: none written, or removed).
     peers_shared: Option<crate::mail::PeerList>,
     /// Panes that were sent a message and get its Enter at the given time (`app/mail.rs`, `ENTER_DELAY`).
-    mail_enter: Vec<(PaneId, Instant)>,
+    mail_enter: Vec<mail::PendingEnter>,
+    /// Agent messages held while the target needs the user or holds an unsent draft (`app/mail.rs`).
+    mail_held: Vec<crate::mail::Message>,
     /// Agents whose NOBLE hooks are installed in their settings (`scan_agent_hooks`, Settings, the popup).
     pub hooks_on: Vec<crate::hooks::Agent>,
     /// Agents installed here: their command is on PATH, or their hooks are on.
@@ -1212,6 +1308,9 @@ impl App {
             settings_follow: true,
             hand_set_shell: None,
             settings_back: None,
+            system_back: None,
+            last_tab: None,
+            prev_tab: None,
             overlay: None,
             toasts: Vec::new(),
             notices: std::collections::VecDeque::new(),
@@ -1256,6 +1355,10 @@ impl App {
             usage_history: UsageHistory::memory(),
             ui_state: crate::store::UiState::memory(),
             agent_hooks: HashMap::new(),
+            agent_reports: HashMap::new(),
+            claude_readings: HashMap::new(),
+            claude_asked: None,
+            claude_in_flight: false,
             agent_cleared: HashMap::new(),
             agent_resume: HashMap::new(),
             last_agent: None,
@@ -1265,6 +1368,7 @@ impl App {
             last_mail_poll: Instant::now(),
             peers_shared: None,
             mail_enter: Vec::new(),
+            mail_held: Vec::new(),
             hooks_on: Vec::new(),
             agents_found: Vec::new(),
             hooks_offer: false,
@@ -1319,7 +1423,7 @@ impl App {
     pub fn handle(&mut self, ev: AppEvent) -> bool {
         let shown = match &ev {
             AppEvent::Input(_)
-            | AppEvent::PtyExit(_)
+            | AppEvent::PtyExit(..)
             | AppEvent::KillResult { .. }
             | AppEvent::LaunchFailed(_)
             | AppEvent::Update(_)
@@ -1334,13 +1438,16 @@ impl App {
             AppEvent::Ports(_)
             | AppEvent::Pr(..)
             | AppEvent::BgSessions(_)
+            | AppEvent::ClaudePanes(_)
             | AppEvent::AddDecided { .. }
             | AppEvent::PaneCwd { .. } => false,
         };
         let before = self.ui_fingerprint();
         // Switching to or from battery changes what every screen draws (clock seconds, cursor blink).
         let power = self.on_battery();
+        self.note_active_tab();
         let changed = self.apply(ev);
+        self.note_active_tab();
         self.sync_focus_reports();
         self.sync_color_reports();
         shown || changed || self.ui_fingerprint() != before || self.on_battery() != power
@@ -1353,15 +1460,36 @@ impl App {
             AppEvent::Quit => self.quit = true,
             AppEvent::PtyOutput => return self.on_pty_output(),
             AppEvent::PaneCwd { pane, reported, usable } => return self.on_pane_cwd(pane, &reported, usable),
-            AppEvent::PtyExit(id) => {
+            AppEvent::PtyExit(id, status) => {
                 if let Some(cwd) = self.panes.get(&id).map(|p| p.cwd()) {
                     self.refresh_git_at(&cwd);
                 }
-                if self.panes.contains_key(&id) {
-                    let label = self.panes.get(&id).map(|p| p.label()).unwrap_or_default();
-                    // The shell exited on its own: not a close the user made, so nothing is kept for reopening.
-                    self.close_pane_as(id, false);
-                    self.toast(ToastLevel::Info, format!("{label} exited"));
+                if let Some(p) = self.panes.get(&id) {
+                    let label = p.label();
+                    if p.should_keep_on_exit(status.as_ref()) {
+                        let exit = crate::term::pane::EarlyExit::from_status(status.as_ref());
+                        let summary = exit.summary(&label);
+                        if let Some(p) = self.panes.get_mut(&id) {
+                            p.exited_early = Some(exit);
+                        }
+                        self.clear_agent(id);
+                        // When the pane is already visible, its own exit bar shows the status and actions without a
+                        // toast covering the bar's buttons; otherwise notify so the user can jump to it.
+                        if !self.visible_panes().contains(&id) {
+                            let target = self.tabs.iter().position(|t| t.root.contains(id)).map(|ti| {
+                                if self.view != View::Term(ti) {
+                                    self.tabs[ti].raise(TabAlert::Failed);
+                                }
+                                ToastTarget::Pane { tab: self.tabs[ti].id, pane: id }
+                            });
+                            self.toast_target(ToastLevel::Warn, format!("{summary} · ⏎ restart · x close"), target);
+                        }
+                    } else {
+                        // The shell exited on its own: not a close the user made, so nothing is kept for reopening.
+                        self.close_pane_as(id, false);
+                        self.toast(ToastLevel::Info, format!("{label} exited"));
+                        self.check_picker();
+                    }
                 }
             }
             AppEvent::SensorStatic(info) => self.sensors.info = *info,
@@ -1414,6 +1542,7 @@ impl App {
             }
             AppEvent::Pr(path, info) => return self.set_pr(path, info),
             AppEvent::BgSessions(list) => return self.set_bg_sessions(list),
+            AppEvent::ClaudePanes(panes) => return self.set_claude_readings(panes),
             AppEvent::Duel(ev) => self.on_duel_event(ev),
             AppEvent::Update(Ok(version)) => {
                 let checked = crate::util::unix_now();
@@ -1519,6 +1648,7 @@ impl App {
         self.sort_pinned();
         let n = self.visible_projects().len();
         self.bridge.proj_sel = self.bridge.proj_sel.min(n.saturating_sub(1));
+        self.refresh_picker();
     }
 
     /// Indices of the projects that match the filter.
@@ -1581,8 +1711,8 @@ impl App {
         self.send_due_git();
         self.sync_power_state();
         self.request_home_live_data();
-        let hooks_live = !self.hooks_on.is_empty() || !self.agent_hooks.is_empty();
-        if self.services.is_some() && hooks_live && self.last_hook_scan.elapsed() >= Duration::from_secs(1) {
+        self.request_claude_readings();
+        if self.services.is_some() && self.hooks_live() && self.last_hook_scan.elapsed() >= Duration::from_secs(1) {
             self.last_hook_scan = now;
             let records = crate::hooks::read_records(&self.paths.data, std::process::id());
             self.apply_hook_records(records);

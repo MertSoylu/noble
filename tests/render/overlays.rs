@@ -790,7 +790,7 @@ fn overlay_footers_start_at_the_content_edge() {
         assert_eq!(fx, bx + 2, "{footer:?} starts at column {fx}, the box at {bx}");
     }
     let mut app = demo_app(110, 30);
-    app.overlay = Some(Overlay::AgentHooks { selected: 0 });
+    app.overlay = Some(Overlay::AgentHooks { selected: 0, scroll: Default::default() });
     footer_at_content_edge(&render_cells(&mut app, 110, 30), "╭ AGENT STATUS HOOKS", "space on/off");
     app.overlay = None;
     app.run(Action::Help);
@@ -853,4 +853,40 @@ fn confirm_shows_names_unchanged() {
     app.request_kill(12, 0, "bash".into());
     let text = render(&mut app, 110, 30);
     assert_eq!(box_text(&text, "TERMINATE PROCESS"), "bash · pid 12", "{text}");
+}
+
+/// No description in the keyboard reference is cut at any window size; long explanations wrap onto
+/// continuation lines so every word remains readable.
+#[test]
+fn keyboard_reference_cuts_no_descriptions_at_any_size() {
+    use noble::app::help::Line;
+    for (w, h) in [(200, 50), (180, 50), (160, 45), (120, 34), (110, 30), (80, 24), (56, 18)] {
+        let mut app = demo_app(w, h);
+        app.run(Action::Help);
+        let text = render(&mut app, w, h);
+        save(&format!("help-wrap-{w}x{h}"), &text);
+        let sections = app.help_sections("");
+        let geo = app.help_geometry("").unwrap_or_else(|| panic!("help fits at {w}x{h}"));
+        let expected: Vec<String> = sections
+            .iter()
+            .flat_map(|s| s.rows.iter().map(|r| r.desc.split_whitespace().collect::<Vec<_>>().join("")))
+            .collect();
+        let mut rebuilt: Vec<String> = Vec::new();
+        for col in &geo.columns {
+            for line in col {
+                match line {
+                    Line::Row { desc, .. } => rebuilt.push(desc.split_whitespace().collect::<Vec<_>>().join("")),
+                    Line::Wrap { desc, .. } => {
+                        if let Some(last) = rebuilt.last_mut() {
+                            last.push_str(&desc.split_whitespace().collect::<Vec<_>>().join(""));
+                        }
+                    }
+                    Line::Header(_) | Line::Gap => {}
+                }
+            }
+        }
+        assert_eq!(rebuilt, expected, "description cut or lost at {w}x{h}");
+        // Every rendered line stays within the screen width.
+        assert!(text.lines().all(|l| l.chars().count() <= w as usize), "overflow at {w}x{h}");
+    }
 }

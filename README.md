@@ -54,14 +54,15 @@ and `file:line` paths. vim, htop and Claude Code run full-screen with mouse supp
 how the last command ended (`✓ 2.4s`, `✗ 1 · 12s`) and a live timer while one runs. Scrolled back, a pane shows a
 position bar with the search matches on it and a `↓ live · 12` chip counting the new lines below. The focused
 or hovered pane shows its buttons on the title line: `◫` split right, `⊟` split down, `⤢` zoom, `✕` close.
+A new tab or split asks which project to open, with the current folder first, so `⏎` is all it takes to stay there.
 In a split tab the panes without the focus fade a little (`dim_inactive`), so the focused one stands out.
 Focus mode (`prefix f`, or `focus_mode` in the config) hides the top and bottom bars on a terminal tab, so its panes
 get the whole screen: the top bar comes back while the pointer rests on the top row (on a line, not on a pane's title or
 buttons, which stay clickable and draggable), the bottom bar while the prefix is armed, and a `◆ 2` chip on the top row shows the markers of the other tabs.
 Programs can rely on the usual terminal queries: synchronized output (no half-drawn frames), the pane's colors
 (OSC 4 / 10 / 11 / 12, `COLORFGBG`, color scheme notices) so AI CLIs pick the right light or dark theme, focus
-reports, XTVERSION, DECRQM, the kitty keyboard protocol (flag 1 only, one flag stack per screen) and, on Windows,
-ConPTY's win32-input-mode.
+reports, XTVERSION, DECRQM, the Program Status Protocol (OSC 7501), the kitty keyboard protocol (flag 1 only, one
+flag stack per screen) and, on Windows, ConPTY's win32-input-mode.
 
 </td>
 <td width="50%" valign="top">
@@ -126,13 +127,17 @@ a command palette (`alt+p`, prefix `:` in a terminal) cover the keyboard side.
 
 **💾 Sessions and workspaces**<br>
 Tabs, splits and each shell's folder are restored on the next launch; a folder that is gone or does not answer
-(a dead network share) opens in home instead. With several NOBLE windows open, each one saves its own tabs and
-the next launch brings back all of them; a window opened while another is running starts empty. Quick-launch
-tabs run their command (e.g. `claude`) again. An agent pane (Claude Code, Codex, GitHub Copilot, OpenCode, Antigravity
+(a dead network share) opens in home instead. With several NOBLE windows open, each one saves its own tabs and a
+new window takes over any saved tabs whose window has closed (leaving running windows' tabs alone; when every
+saved tab belongs to a running window, the new one starts empty). Quick-launch tabs run their command (e.g.
+`claude`) again when it was still running (or its agent still detected) when saved; a shell where you already quit
+the agent restores as a plain shell. An agent pane (Claude Code, Codex, GitHub Copilot, OpenCode, Antigravity
 CLI) picks its last conversation up again on the same path: `claude --resume`, `codex resume`,
 `copilot --resume=<id>`, `opencode --session`, `agy --conversation`, added to its own launcher
 (Settings → Resume agent conversations; `resume_agents`, on by default). Saved workspaces and
-reopened tabs (prefix `T`) do the same. The session is saved a couple of seconds after every change and
+reopened tabs (prefix `T`) do the same. If a shell exits immediately after starting without having been used (for
+example, a mistyped `shell_args`), its pane stays open with its error output and `⏎` restart / `x` close so the
+saved session is not lost. The session is saved a couple of seconds after every change and
 when the window closes, the process is terminated or the OS logs off. Save named workspaces, reopen or delete
 them from the palette. `noble .` (or `noble <folder>`) opens a shell tab in that folder.
 
@@ -270,7 +275,7 @@ working. With `passthrough = "once"` (Settings → Pass keys to the app) there i
 | `alt+s`\* | settings | `S` `m` | settings · system monitor |
 | `alt+z` | zoom pane | `← → ↑ ↓` `o` | move focus |
 | `alt+o` | next pane | `shift+arrows` `H J K L` | move divider |
-| `alt+.` / `alt+,`\* | next / previous tab | `n` `p` `1…9` `0` `b` | tabs · Home |
+| `alt+.` / `alt+,`\* | next / previous tab | `n` `p` `l` `1…9` `0` `b` | tabs · last tab · Home |
 | `shift+pgup/pgdn` | scrollback | `/` | search scrollback |
 | | | `f` | focus mode: hide the top and bottom bars on a terminal tab |
 | | | `pgup` `pgdn` `[` `]` | scroll up / down (page) |
@@ -294,15 +299,16 @@ so these actions do nothing there.
 <br>
 
 - **Home:** `↑↓` select project · `⏎` open terminal · `→` then `⏎` pin to top (★) or more actions (⋯) · `c` Claude · `x` Codex · other AI CLIs by their shortcut
-  (Settings → Quick launch) · `/` search (or click its label) · `t` terminal at home · `o` open folder · `w` save workspace ·
+  (Settings → Quick launch; when not all fit on the bar, click `+N ›` for the Start agent menu) · `/` search (or click its label; `tab` or `→` keeps the
+  filter and selection so the launcher keys act on the found project, `esc` clears the filter and keeps the project selected) · `esc` without a filter: back to the last terminal tab · `t` terminal at home · `o` open folder · `w` save workspace ·
   `a` add a project or a folder to scan (the prompt decides: a git repository or a folder without repositories is added as a
   project, a folder holding repositories is scanned; `tab` forces one of the modes) · ⋯ → Remove from list hides a project for good (`a` brings it back) ·
   `r` rescan / `R` refresh AI · `p` or `:` palette · `?` keys · `1…9` go to tab ·
   `m` system · `s` settings · `q` quit · `T` run a task of the selected project (only when it has tasks; the
-  palette lists them; a launcher on `T` keeps the key). The selected project's card: click `PR #…` to open its pull request in the
+  palette lists them; a launcher on `T` keeps the key). A long project list scrolls and keeps the selected project's card on screen (on a very small window the list gets the space). The selected project's card: click `PR #…` to open its pull request in the
   browser, or a port (`⇄ :3000`) to open http://localhost:<port>; click a task chip to run it. A `↻ Continue claude · 2h ago`
   chip shows when Claude Code has a conversation in that folder (the time its `~/.claude/projects` folder changed);
-  click it to open a tab that runs `claude --continue` there. Claude Code background sessions (`claude --bg`) are listed
+  click it — or use ⋯ → Continue claude or the command palette — to open a tab that runs `claude --continue` there. Claude Code background sessions (`claude --bg`) are listed
   in the AI usage panel under the agent sessions; a click attaches to one in a new tab (`claude attach <id>`), the same on Windows, Linux and macOS.
   Beside the large clock, click to start a terminal, check the Agent Inbox or open the keyboard reference.
 - **Settings:** `↑↓` move · `⏎`/space change · `←` / `→` turn a switch off / on and step through values · `/` filter the rows (name or description)
@@ -311,10 +317,20 @@ so these actions do nothing there.
   140 columns or wider, and under its row on a narrower one. Click a section (in that panel, or on the page's first row
   when it is narrower) to jump to its first matching row. Every row is also in the palette as `Setting: <name> (<value>)`.
 - **System:** `↑↓` select · `c m p n` sort by CPU / memory / pid / name (again to flip) · `/` filter (or the
-  "/ Filter" button) · `K` or `del` terminate (asks first; or the "K Terminate" button) · `esc` clears the filter, then back to Home.
+  "/ Filter" button) · `K` or `del` terminate (asks first; or the "K Terminate" button) · `esc` clears the filter, then back to the page you came from.
   The CPU graph shows the average and peak of the visible samples when space permits. In a single column,
   look below the graph for memory use and network transfer rates.
-- **Search:** type to find (case-insensitive) · `⏎`/`↑` older match · `↓`/`shift+⏎` newer · `esc` close.
+- **Project picker:** a new terminal tab (`t`, `+`, the menus, the palette) and a split first ask which folder to
+  open. The first row is the current folder (the focused pane's, or home), so `⏎` alone opens there; then come your
+  projects in Home's order (pinned first, removed ones left out), recent folders and home. Type to filter or to give a
+  full folder path, `↑ ↓` or the wheel to move, `⏎` or a click to open, `esc` or a click outside to cancel; nothing is
+  started before that; a folder that is gone by then is not opened, and the box says so. Opening a project from Home,
+  launchers, workspaces, duels, reopening a tab and restoring a session never ask. `project_picker = false` (or
+  Settings → Project picker) opens new tabs and splits at once.
+- **Pane size:** a pane is never made smaller than 24×6 cells, frame included: splits, dividers, the resize keys,
+  equalize and moving panes stop there, and a split without room says so. A smaller window may still shrink panes; it
+  changes none of their shares, and they return when the window grows.
+- **Search:** type to find (case-insensitive) · `⏎`/`↑` older match · `↓`/`shift+⏎` newer · `esc` or `ctrl+c` close.
   The newest 10,000 matches are kept (the bar then shows `10000+`).
 - **Prompts and dialogs:** single-line prompts edit at a cursor (arrows, `home`/`end`, `del`, `ctrl+a/e/u`);
   confirmation dialogs need `y` (`n` or `esc` cancels), never `⏎`. `shift+⏎` sends a newline to AI CLIs
@@ -334,7 +350,7 @@ so these actions do nothing there.
   Terminal or when `TERM_PROGRAM` is set). Both return to normal when nothing waits.
 - **Mouse:** `ctrl+click` opens a URL (including OSC 8 hyperlinks) in the browser or a `path:line:col` in
   VS Code (else Cursor, Windsurf or Zed, whichever is on the PATH; else the default app); on macOS, iTerm2 and Terminal.app keep ctrl+click for their own menu, so use prefix `u`
-  there · right-click a tab, pane title or project for a menu · the `+N` chip at the end of the tab bar lists the
+  there · right-click a tab, pane title or project for a menu · the `‹N` and `N›` chips at the ends of the tab bar list the
   tabs that do not fit · drag tabs to reorder, double-click to rename, middle-click to close · the pane buttons `◫ ⊟ ⤢ ✕` (split right, split down, zoom, close) show on the focused
   pane and on the one under the mouse, and the status bar names the hovered one with its shortcut ·
   double-click a pane's title to zoom it (again to restore) ·
@@ -397,6 +413,7 @@ notify = true            # toast + bell when a background tab needs attention
 notify_after = 10        # report background commands that ran at least this many seconds (0 = off)
 dim_inactive = true      # in a split tab, fade the text of the panes without the focus
 focus_mode = false       # hide NOBLE's top and bottom bars on terminal tabs (prefix f toggles it)
+project_picker = true    # a new terminal tab or split asks which project to open (false: the current folder at once)
 
 [keys]
 prefix = "ctrl+a"
@@ -428,7 +445,7 @@ show = true              # false hides it from Home (Settings → Quick launch)
 # (oh-my-pi), freebuff f, grok z (Grok Build), cursor-agent u, command-code d, cline l, kilo n.
 ```
 
-**Actions** for bindings: `bridge system settings new_tab close_tab reopen_tab next_tab prev_tab tab_1…tab_9 move_tab_left
+**Actions** for bindings: `bridge system settings new_tab close_tab reopen_tab next_tab prev_tab last_tab tab_1…tab_9 move_tab_left
 move_tab_right split_right split_down close_pane zoom equalize_panes swap_pane swap_pane_prev swap_pane_left swap_pane_right swap_pane_up swap_pane_down
 move_pane_left_edge move_pane_right_edge move_pane_top_edge move_pane_bottom_edge rotate_panes rotate_panes_back flip_split
 move_pane_to_tab focus_left focus_right focus_up focus_down focus_next
@@ -455,18 +472,21 @@ NOBLE has to see Shift itself: it works when the outer terminal supports the kit
 Ghostty, WezTerm or foot), which NOBLE turns on at startup and off on exit. Any other terminal sends NOBLE a plain
 Enter, which submits.
 
-- **Real state for each agent:** Claude Code, Codex, GitHub Copilot and OpenCode report their prompts, answers,
-  permission requests and, where the agent has them, errors, through their own hooks. Antigravity CLI and Cursor CLI
-  report work and the end of a turn, but no permission requests (see their bullets below). Turn them on in
+- **Real state for each agent:** Claude Code started by NOBLE gets session-only hooks automatically (via `--settings`,
+  without editing `~/.claude/settings.json`), and NOBLE also sees the state of a `claude` typed by hand. Codex,
+  GitHub Copilot and OpenCode 1.x report their prompts, answers, permission requests and, where the agent has them,
+  errors through their own hooks (Codex and OpenCode 2 also report via OSC 7501). Antigravity CLI and Cursor CLI
+  report work and the end of a turn, but no permission requests (see their bullets below). Turn global hooks on in
   **Settings → Terminal → Agent status hooks** (listed when an agent is installed here). The state shows on the tab
   dots, in each pane's title and on Home, and **prefix `a`** jumps to the next agent waiting for you.
 - **Conversations come back:** with **Resume agent conversations** on (the default), a restored, saved or reopened pane
   whose launcher is an agent starts it again on its last conversation: `claude --resume <id>`, `codex resume <id>`,
-  `copilot --resume=<id>`, `opencode --session <id>` or `agy --conversation <id>`. The id comes from that agent's hooks,
-  so they must be on for it. A Cursor CLI pane starts a new chat: NOBLE keeps no id that `cursor-agent --resume` is
-  confirmed to take.
+  `copilot --resume=<id>`, `opencode --session <id>` or `agy --conversation <id>`. Claude Code started by NOBLE gets
+  the session id from its session hooks automatically; the other agents need their global hooks on. A Cursor CLI pane
+  starts a new chat: NOBLE keeps no id that `cursor-agent --resume` is confirmed to take.
   A shell pane where you typed `claude` by hand restores as a plain shell. The Home card's `↻ Continue claude · 2h ago`
-  chip runs `claude --continue` in a project and needs no hooks.
+  chip runs `claude --continue` in a project (reading `$CLAUDE_CONFIG_DIR/projects`, else `~/.claude/projects`) and
+  needs no hooks.
 - **Command blocks:** a PowerShell, bash 4.4+, zsh or fish pane marks where each command starts and ends, and NOBLE
   keeps the last 200 per pane. Jump to the previous or next command, copy the last output, or click a `✗` badge to go
   to a failed one. cmd.exe sends no marks, and bash 3.2 no command-start mark (OSC 133;C): these actions do
@@ -492,7 +512,9 @@ Enter, which submits.
   **Introduce Agents to Each Other** (palette) pastes a short introduction (its pane number, the other agents and on
   which side of it each one sits, and the two commands) into every agent of the tab, without submitting it, so you add the task and press ⏎. A message reaches
   only another pane of the sender's tab, only one where an agent runs and only while that agent takes pasted input
-  (bracketed paste); anything else is refused, never typed into a shell. Delivery takes up to a second and shows a
+  (bracketed paste); anything else is refused, never typed into a shell. While the target agent is waiting for the user
+  or holds an unsent draft, the message waits and retries (`noble send` says so), and NOBLE re-checks just before Enter
+  so it never submits a permission prompt or a half-typed prompt. Delivery takes up to a second and shows a
   toast. Turn it off in **Settings → Terminal → Agents can message each other** (`pane_messages`). The dev build's commands are `noble-dev panes` and `noble-dev send`.
 - **Agent duel:** the same task for two agents, side by side, then compare. **Start Agent Duel…** (palette, or ⋯ →
   Start agent duel… on a git project) asks for two agents (the same one twice is fine) and the task. NOBLE then
@@ -526,17 +548,22 @@ Enter, which submits.
 
 <br>
 
-Without help NOBLE can only guess whether an agent is busy. Turn on **Settings → Terminal → Agent status hooks**:
-NOBLE opens a popup with one row per agent it found on this machine (**Claude Code**, **Codex**, **GitHub Copilot**,
-**OpenCode**, **Antigravity CLI** and **Cursor CLI**; a row that is not found is shown as such). Click a row, or press
-⏎ or space on it, to install or remove that agent's hooks. The first time you launch an agent that has no hooks yet, NOBLE offers to turn them
-on for every agent it found. Installing keeps the hooks you already have and writes a backup of the settings file
-the first time; turning the hooks off removes only NOBLE's entries (Copilot: its own `noble.json`; OpenCode: its
-own plugin file).
+Without hooks or a state report NOBLE can only guess whether an agent is busy. **Claude Code** needs no global
+setup: when NOBLE starts Claude (launchers, splits, continue, session restore, workspaces, reopened tabs and duels)
+and global Claude hooks are off, NOBLE passes a session-only settings file (`claude --settings <file>`) from its own
+data folder, giving full state, conversation resume and peer notes without touching `~/.claude/settings.json`; a
+`claude` typed by hand shows its state too, and global Claude hooks are only needed for conversation
+resume and peer notes on hand-typed sessions. For the other agents, turn on **Settings → Terminal → Agent status
+hooks**: NOBLE opens a popup with one row per agent it found on this machine (**Claude Code**, **Codex**, **GitHub
+Copilot**, **OpenCode**, **Antigravity CLI** and **Cursor CLI**; a row that is not found is shown as such). Click a
+row, or press ⏎ or space on it, to install or remove that agent's global hooks. The first time you start or type an
+agent other than Claude whose state NOBLE cannot see yet, NOBLE offers to turn them on for every other agent it
+found. Installing keeps the hooks you already have and writes a backup of the settings file the first time; turning
+the hooks off removes only NOBLE's entries (Copilot: its own `noble.json`; OpenCode: its own plugin file).
 
 | Agent | Settings file (Windows, Linux and macOS alike) |
 |---|---|
-| Claude Code | `~/.claude/settings.json` |
+| Claude Code | `settings.json` in `$CLAUDE_CONFIG_DIR` when set, else `~/.claude` (optional: NOBLE passes session hooks on launch) |
 | Codex | `hooks.json` in `$CODEX_HOME` when set to an existing folder, else `~/.codex` |
 | GitHub Copilot | `noble.json` in `$COPILOT_HOME/hooks` when set, else `~/.copilot/hooks` |
 | OpenCode | `plugins/noble.js` in `$XDG_CONFIG_HOME/opencode` when set, else `~/.config/opencode` |
@@ -553,11 +580,18 @@ it writes nothing, and neither does a hook in another terminal application that 
 started with `code .` from a pane) (Antigravity CLI and Cursor CLI still get their JSON reply on stdout).
 The hooks apply to sessions started after the install: restart an agent that is already running.
 
-- **Claude Code:** also reports a failed turn (`StopFailure`: an API error or a rate limit) as an error, and a permission request
-  as "needs you" at once. The notifications name the request: "Claude asks to run Bash", "Claude asks a question".
-  An Esc interrupt sends no event (Claude's stop does not run on an interrupt), so an interrupted session stays
-  **working** until its next prompt. NOBLE cannot tell that from a turn still running, and does not use Claude Code's
-  OSC 9;4 progress report for it: Claude Code sends that report only in some terminals (not under Windows Terminal, for one).
+- **Claude Code:** works out of the box without editing `~/.claude/settings.json`. When NOBLE launches Claude and
+  global Claude hooks are off, NOBLE passes its hooks for that session only with `--settings` (never added to
+  `claude attach` or other subcommands, or commands that already pass `--settings`, `--bare` or `--safe-mode`); while
+  global hooks are on, no `--settings` is added so no event runs twice. A `claude` typed by hand reports its live
+  state itself (OSC 7501, Claude Code 2.1.295 or later). On Windows the console does not pass NOBLE's answer to that
+  protocol on, so NOBLE asks `claude agents --json` instead, a moment after the session's output stops: the state can
+  be a few seconds late. Only conversation resume and the automatic peer note need global hooks. Also reports a failed turn (`StopFailure`: an API error or a rate limit) as
+  an error, and a permission request as "needs you" at once. The notifications name the request: "Claude asks to run
+  Bash", "Claude asks a question". An Esc interrupt sends no event (Claude's stop does not run on an interrupt), so an
+  interrupted session stays **working** until its next prompt. NOBLE cannot tell that from a turn still running, and
+  does not use Claude Code's OSC 9;4 progress report for it: Claude Code sends that report only in some terminals (not
+  under Windows Terminal, for one).
 - **Codex:** Codex runs user-level hooks only after you trust them once. After an install NOBLE says
   "Codex: open /hooks once to trust NOBLE's hooks"; open `/hooks` in Codex and trust them. NOBLE cannot do this for you.
 - **GitHub Copilot:** NOBLE's hooks are in its own file, `noble.json`. Turning them off deletes that file when nothing else is in it; otherwise NOBLE removes only its own entries. Copilot's subagent start has no id that pairs with its subagent stop, so NOBLE does not count Copilot's subagents: a running subagent does not keep the session working. An older NOBLE's subagent entries are removed on the next start.
@@ -610,7 +644,9 @@ number), its project, what it asks (`Claude asks to run Bash`) and how long it h
 on top. The selected row also shows the last lines of that pane's screen, so you see what you would approve. `↑↓`
 select, `⏎` (or a click on the selected row) goes to the pane, `esc` closes; a click on another row selects it. The
 list follows the records while it is open: an agent that stops waiting leaves it, and the selection stays on its agent
-or at its place. With nothing waiting it reads "No agent is waiting for you".
+or at its place. With nothing waiting it reads "No agent is waiting for you" — or, when open agents run without status
+hooks and their state is not known otherwise, says how many cannot be seen and lets `⏎` (or a click) open the hooks popup
+(prefix `a` gives the same hint).
 
 Quick answers exist for one case only: **a Claude Code permission prompt that the pane still shows**. `y` answers
 yes and `n` answers no (the `y yes` / `n no` chips do the same by mouse). NOBLE types the number that the dialog shows
@@ -637,7 +673,9 @@ own token rotation). The last good numbers are cached and shown with `~` until t
 | Kilo Code | Kilo Pass credits this billing period | `~/.local/share/kilo/auth.json` → `api.kilo.ai` `kiloPass.getState` |
 | Command Code | 5-hour and weekly limits, plan | `~/.commandcode/auth.json` → `api.commandcode.ai/alpha/billing/credits` |
 
-Only providers you are signed in to (and that have a quota plan) are shown. Quotas are fetched **only while
+Only providers you are signed in to (and that have a quota plan) are shown. When several providers are signed in and
+the panel is short, Home shrinks them to one row each and, if any still do not fit, keeps the fullest ones visible
+and adds a `+N more` count (the narrow quota strip does the same). Quotas are fetched **only while
 the Home screen is open**: right away when you come back to it (if the last fetch is 30 s or older) and then every `refresh_minutes`. While you work
 in a terminal NOBLE makes no network calls. It also forecasts the 5-hour and the weekly windows (7-day, including
 Claude's Opus allowance) from the usage history: when a window would fill up before it resets at the current pace, Home
@@ -678,7 +716,7 @@ OSC 133;D and when a typed command starts from OSC 133;C, with no setup:
   to start the shell untouched.
 - Any other shell whose prompt emits OSC 7 works too.
 
-This is what lets splits open in the current directory and sessions restore where you left off. A split or new tab made
+This is what lets splits open in the current directory (the project picker's first row) and sessions restore where you left off. A split or new tab made
 while a command still runs (`cd app && claude` on one line, which reports no folder until it ends) opens where that
 command runs: on Linux and macOS NOBLE asks for the folder of the program in the pane's foreground, in PowerShell for
 the folder of the program it started, on Windows for the folder of the cmd.exe, bash, zsh or fish process itself. A shell without the integration (cmd.exe with a `PROMPT` of
@@ -688,10 +726,12 @@ reports long-running commands. A background tab gets a marker in the top bar, af
 urgent thing that happened there: `◆` for an OSC 9 / OSC 777 notification, the bell or an agent that needs you, `✗`
 for a command that ended with a non-zero exit code or an agent that stopped with an error, `✓` for a long command or
 an agent's turn that finished, `•` for plain output. It
-clears when you open the tab. A split tab shows its pane count (`⊞2`) when the strip has room (in a narrow window
-only on the active tab), and the active tab is framed by accent bars (`▌work ×▐`). When tabs do not fit, the strip
-slides to keep the active tab in view: `‹N` and `+N` count the hidden tabs before and after it, and each keeps
-the most urgent marker of the hidden ones (`+3 ✗`).
+clears when you open the tab. The first nine tabs show their number (`1`–`9`) when all tabs fit (and always while
+the prefix is armed), a split tab shows its pane count (`⊞2`) when the strip has room (in a narrow window
+only on the active tab), and the active tab is framed by accent bars (`▌work ×▐`). When tabs do not fit, Home,
+System and Settings collapse to their glyphs and the strip slides to keep the active tab in view: `‹N` and `N›`
+count the hidden tabs before and after it, and each keeps the most urgent marker of the hidden ones (`✗ 3›`),
+including an agent that is still waiting or failed.
 
 The pane title shows the result of the last command typed at the prompt: `✓ 2.4s` when it worked,
 `✗ 1 · 12s` with its exit code when it failed, `· 12s` in cmd.exe. It stays until the next command starts. A

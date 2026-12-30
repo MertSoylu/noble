@@ -48,6 +48,8 @@ fn session_app(data: &std::path::Path, dev: bool, cfg: Config) -> App {
 fn session_cfg() -> Config {
     let mut cfg = Config::default();
     cfg.general.animations = false;
+    // Splits happen at once; the project picker has its own tests (`picker.rs`).
+    cfg.terminal.project_picker = false;
     cfg
 }
 
@@ -157,7 +159,8 @@ fn a_second_window_does_not_restore_the_session_again() {
     }
 }
 
-/// Enabling restore in an already open window registers it without reopening the previous session.
+/// Enabling restore in an already open window registers it without reopening the previous session;
+/// a second window takes over the closed window's saved tab while leaving the live window's own tab alone.
 #[test]
 fn enabling_session_restore_live_prevents_a_second_restore() {
     let data = session_dir("enable-live");
@@ -173,16 +176,20 @@ fn enabling_session_restore_live_prevents_a_second_restore() {
     assert_eq!(tab_origins(&a), ["live"]);
     let running = noble::store::load_session(&file).unwrap().running;
     assert_eq!(running, [a.instance.clone()]);
+    // Save `a`'s live tab so `b` can verify it leaves `a`'s tab alone while taking over the closed window's tab.
+    noble::store::session_save(&file, &a.instance, a.snapshot("live").tabs, false);
 
     let mut b = session_app(&data, false, session_cfg());
     b.restore_last_session();
-    assert!(b.tabs.is_empty());
+    assert_eq!(tab_origins(&b), ["earlier-session"], "takes over only the closed window's tab");
     b.shutdown();
 
     a.apply_config(cfg);
     assert!(noble::store::load_session(&file).unwrap().running.is_empty());
     a.shutdown();
-    assert_eq!(session_origins(&data, false), ["earlier-session"]);
+    let mut origins = session_origins(&data, false);
+    origins.sort();
+    assert_eq!(origins, ["earlier-session", "live"]);
     let _ = std::fs::remove_dir_all(&data);
 }
 
@@ -422,7 +429,19 @@ fn restore_does_not_wait_for_a_hanging_share() {
     assert!(toast_texts(&app).iter().any(|t| t.contains("dead-share")), "{:?}", toast_texts(&app));
 }
 
-/// A quick-launch tab (e.g. an AI agent) remembers its launcher command in the session: on
+/// Writes a tiny helper script in `dir` that prints its arguments and stays running (so the launcher stays
+/// active until shutdown instead of exiting back to the shell prompt).
+fn write_echo_hold_script(dir: &std::path::Path) -> String {
+    if cfg!(windows) {
+        std::fs::write(dir.join("echo-hold.cmd"), "@echo off\r\necho %*\r\nping -n 60 127.0.0.1 >nul\r\n").unwrap();
+        r"cmd /c .\echo-hold.cmd".into()
+    } else {
+        std::fs::write(dir.join("echo-hold.sh"), "printf '%s\\n' \"$*\"\nsleep 60\n").unwrap();
+        "sh ./echo-hold.sh".into()
+    }
+}
+
+/// A quick-launch tab (e.g. an AI agent) remembers its launcher command in the session while it still runs: on
 /// restore the pane that ran it runs it again, in the same directory and with the same
 /// "<dir> · <launcher>" title. Other panes split off in that tab come back as plain shells.
 #[test]
@@ -431,11 +450,10 @@ fn restored_launch_tab_reruns_its_command() {
     let project = data.join("proj");
     std::fs::create_dir_all(&project).unwrap();
     let mut cfg = session_cfg();
-    // A launcher only runs when its first word is a program on PATH. Linux has `/bin/echo`;
-    // on Windows `echo` is a shell builtin (only Git's usr\bin puts an echo.exe on PATH), so cmd runs it.
-    let command = if cfg!(windows) { "cmd /c echo relaunch-marker" } else { "echo relaunch-marker" };
+    // A launcher only runs when its first word is a program on PATH, and is saved while still running.
+    let command = format!("{} relaunch-marker", write_echo_hold_script(&project));
     cfg.launchers =
-        vec![noble::config::Launcher { key: "x".into(), name: "Agent".into(), command: command.into(), show: true }];
+        vec![noble::config::Launcher { key: "x".into(), name: "Agent".into(), command: command.clone(), show: true }];
     fn marker_in(app: &App, pane: usize) -> bool {
         let id = app.tabs[0].panes()[pane];
         app.panes[&id].all_lines().0.iter().any(|l| l.contains("relaunch-marker"))
@@ -464,7 +482,8 @@ fn restored_launch_tab_reruns_its_command() {
     assert_eq!(app.tabs[0].panes().len(), 2);
     app.shutdown();
     let text = std::fs::read_to_string(data.join("session.json")).unwrap();
-    assert_eq!(text.matches(command).count(), 1, "launcher stored once, on its pane: {text}");
+    let encoded = serde_json::to_string(&command).unwrap();
+    assert_eq!(text.matches(&encoded).count(), 1, "launcher stored once, on its pane: {text}");
 
     for round in 0..2 {
         let mut again = session_app(&data, false, cfg.clone());
@@ -627,10 +646,9 @@ fn restored_agent_pane_resumes_its_conversation() {
     let project = data.join("proj");
     std::fs::create_dir_all(&project).unwrap();
     let mut cfg = session_cfg();
-    // The launcher names the agent, so the pane is an agent pane; `echo` stands in for the agent's program.
-    let command = if cfg!(windows) { "cmd /c echo claude --model opus" } else { "echo claude --model opus" };
-    cfg.launchers =
-        vec![noble::config::Launcher { key: "x".into(), name: "Claude".into(), command: command.into(), show: true }];
+    // The launcher names the agent and stays running until shutdown, so the session saves it.
+    let command = format!("{} claude --model opus", write_echo_hold_script(&project));
+    cfg.launchers = vec![noble::config::Launcher { key: "x".into(), name: "Claude".into(), command, show: true }];
     fn lines_have(app: &App, text: &str) -> bool {
         let id = app.tabs[0].panes()[0];
         app.panes[&id].all_lines().0.iter().any(|l| l.contains(text))
@@ -686,4 +704,99 @@ fn restored_agent_pane_resumes_its_conversation() {
     let id = off.tabs[0].panes()[0];
     assert!(!off.panes[&id].all_lines().0.iter().any(|l| l.contains("--resume")), "resumed with the setting off");
     off.shutdown();
+}
+
+/// Once a launched agent has exited back to the shell prompt, saving the session writes a plain shell
+/// (no launcher and no resume id) so quit agents do not start again on the next launch.
+#[test]
+fn exited_agent_launcher_is_saved_as_plain_shell() {
+    let data = session_dir("exited-launcher");
+    let project = data.join("proj");
+    std::fs::create_dir_all(&project).unwrap();
+    let mut cfg = session_cfg();
+    let command = if cfg!(windows) { "cmd /c echo claude --model opus" } else { "echo claude --model opus" };
+    cfg.launchers =
+        vec![noble::config::Launcher { key: "x".into(), name: "Claude".into(), command: command.into(), show: true }];
+    let mut app = session_app(&data, false, cfg);
+    app.restore_last_session();
+    app.launch(0, Some(project.clone()));
+    let id = app.tabs[0].panes()[0];
+    // Wait until the one-shot command exits and the shell prompt comes back.
+    pump_until(&mut app, "shell prompt after launcher exit", |a| a.panes[&id].prompted);
+    assert!(!app.panes[&id].launch_running());
+    assert!(app.agent_state(id).is_none());
+    let snap = app.snapshot("last session");
+    let SavedNode::Leaf { launch, resume, .. } = &snap.tabs[0].layout else { panic!("expected leaf") };
+    assert_eq!(*launch, None, "exited launcher must not be saved");
+    assert_eq!(*resume, None, "exited agent resume must not be saved");
+    assert!(!snap.tabs[0].origin.ends_with(" · Claude"), "origin drops launcher: {}", snap.tabs[0].origin);
+    app.shutdown();
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+/// Restoring a session with broken `shell_args` keeps the tabs open with their error output and
+/// preserves the saved session on shutdown instead of erasing `session.json`.
+#[test]
+fn broken_shell_args_preserves_restored_session() {
+    let data = session_dir("broken-restore");
+    let file = data.join("session.json");
+    let ws = Workspace {
+        name: "last session".into(),
+        saved_at: 0,
+        tabs: vec![
+            SavedTab { name: None, origin: "one".into(), layout: leaf(&data), focus: 0 },
+            SavedTab { name: None, origin: "two".into(), layout: leaf(&data), focus: 0 },
+        ],
+        ..Default::default()
+    };
+    write_session(&file, &ws);
+    let mut cfg = session_cfg();
+    if cfg!(windows) {
+        cfg.terminal.shell = "cmd.exe".into();
+        cfg.terminal.shell_args = vec!["/c".into(), "exit 1".into()];
+    } else {
+        cfg.terminal.shell = "/bin/sh".into();
+        cfg.terminal.shell_args = vec!["-c".into(), "exit 1".into()];
+    }
+    let mut app = session_app(&data, false, cfg);
+    app.restore_last_session();
+    assert_eq!(app.tabs.len(), 2);
+    pump_until(&mut app, "both shells exit early", |a| a.panes.len() == 2 && a.panes.values().all(|p| p.is_exited()));
+    assert_eq!(app.tabs.len(), 2, "kept exited tabs stayed open");
+    app.shutdown();
+    assert_eq!(session_origins(&data, false), ["one", "two"], "saved session survived");
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+/// Closing one window while another stays running lets the next window immediately restore the closed
+/// window's tabs, keeping the live window's tabs untouched (so "Tabs reopen next time." holds in every case).
+#[test]
+fn closing_one_of_two_windows_reopens_its_tabs_next_time() {
+    let data = session_dir("two-windows-reopen");
+    let mut a = session_app(&data, false, session_cfg());
+    a.restore_last_session();
+    a.new_tab(data.clone(), None, Some("win-a".into()));
+    let mut b = session_app(&data, false, session_cfg());
+    b.restore_last_session();
+    b.new_tab(data.clone(), None, Some("win-b".into()));
+
+    // Quit A while B stays open: A's dialog promises tabs reopen next time.
+    a.request_quit();
+    let Some(noble::app::Overlay::Confirm(c)) = &a.overlay else { panic!("no quit dialog") };
+    assert!(c.body.contains("Tabs reopen next time."), "{}", c.body);
+    a.shutdown();
+
+    // Opening C while B still runs restores A's tab immediately and leaves B's tab alone.
+    let mut c = session_app(&data, false, session_cfg());
+    c.restore_last_session();
+    assert_eq!(tab_origins(&c), ["win-a"]);
+    // Opening D while B and C both run starts empty.
+    let mut d = session_app(&data, false, session_cfg());
+    d.restore_last_session();
+    assert!(d.tabs.is_empty());
+
+    d.shutdown();
+    c.shutdown();
+    b.shutdown();
+    let _ = std::fs::remove_dir_all(&data);
 }

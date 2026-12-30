@@ -99,6 +99,45 @@ fn agent_who(agent: crate::hooks::Agent) -> &'static str {
     }
 }
 
+/// How a notice or inbox row names an agent identified by its `agent_kind` id.
+fn kind_who(kind: &'static str) -> &'static str {
+    crate::hooks::Agent::from_id(kind).map_or("The agent", agent_who)
+}
+
+/// Inbox and notification text for a `Blocked` OSC 7501 report, in the style of the hook messages ("Claude asks for
+/// permission", with the program's own sanitized line when present).
+pub(super) fn report_blocked_message(kind: &'static str, report: &crate::term::pane::AgentReport) -> String {
+    use crate::term::pane::ReportKind;
+    let who = kind_who(kind);
+    let base = match report.kind {
+        Some(ReportKind::Permission) => format!("{who} asks for permission"),
+        Some(ReportKind::Question) => format!("{who} asks a question"),
+        Some(ReportKind::Auth) => format!("{who} needs authentication"),
+        None => format!("{who} needs your attention"),
+    };
+    match report.msg.as_deref().filter(|m| !m.is_empty()) {
+        Some(msg) => crate::util::truncate(&format!("{base}: {msg}"), 120),
+        None => base,
+    }
+}
+
+/// Notification text and tab marker for an OSC 7501 state report (`Blocked`, `Done`, `Error`). `Idle` (including an
+/// idle report at start) and `Working` never notify.
+pub(super) fn report_notice(kind: &'static str, report: &crate::term::pane::AgentReport) -> Option<(String, TabAlert)> {
+    use crate::term::pane::ReportState;
+    let who = kind_who(kind);
+    let with_msg = |base: String| match report.msg.as_deref().filter(|m| !m.is_empty()) {
+        Some(msg) => crate::util::truncate(&format!("{base}: {msg}"), 120),
+        None => base,
+    };
+    match report.state {
+        ReportState::Blocked => Some((report_blocked_message(kind, report), TabAlert::Notice)),
+        ReportState::Error => Some((with_msg(format!("{who} stopped with an error")), TabAlert::Failed)),
+        ReportState::Done => Some((with_msg(format!("{who} finished")), TabAlert::Done)),
+        ReportState::Idle | ReportState::Working => None,
+    }
+}
+
 impl App {
     /// The state and running subagents of every pane with a hook record (in pane order), to see
     /// whether they changed.
@@ -112,12 +151,9 @@ impl App {
         states
     }
 
-    /// Processes the hook records: notifies when a changed state is in a background tab.
+    /// Processes the hook records: notifies when a changed state is not seen by the user.
     pub fn apply_hook_records(&mut self, records: HashMap<PaneId, crate::hooks::HookRecord>) {
-        let visible: Vec<PaneId> = match self.view {
-            View::Term(i) => self.tabs.get(i).map(|t| t.panes()).unwrap_or_default(),
-            _ => Vec::new(),
-        };
+        let visible = self.visible_panes();
         let mut changed = Vec::new();
         let mut live = HashMap::new();
         for (pane, rec) in records {
@@ -202,11 +238,15 @@ impl App {
                 _ => None,
             };
             let Some((notice, notice_mark)) = notice else { continue };
-            let sig = PaneSignal {
+            let pane_visible = visible.contains(&pane);
+            if pane_visible && self.window_focused != Some(false) {
+                continue;
+            }
+            let signal = PaneSignal {
                 id: pane,
-                visible: visible.contains(&pane),
+                visible: pane_visible,
                 bell: false,
-                notice: None,
+                notice: Some(notice),
                 notice_mark,
                 started: None,
                 finished: None,
@@ -214,10 +254,6 @@ impl App {
                 exit: None,
                 failed: false,
             };
-            if sig.visible {
-                continue;
-            }
-            let signal = PaneSignal { notice: Some(notice), ..sig };
             self.notify(&signal);
         }
     }
@@ -234,6 +270,8 @@ impl App {
         self.agent_cleared.insert(pane, crate::util::unix_now());
         self.agent_working_since.remove(&pane);
         self.agent_answered.remove(&pane);
+        self.agent_reports.remove(&pane);
+        self.claude_readings.remove(&pane);
         if self.agent_hooks.remove(&pane).is_some() {
             crate::hooks::remove_record(&self.paths.data, std::process::id(), pane);
         }
@@ -246,8 +284,70 @@ impl App {
         self.agent_cleared.remove(&pane);
         self.agent_working_since.remove(&pane);
         self.agent_answered.remove(&pane);
+        self.agent_reports.remove(&pane);
+        self.claude_readings.remove(&pane);
         self.agent_hooks.remove(&pane);
         crate::hooks::remove_record(&self.paths.data, std::process::id(), pane);
+    }
+
+    /// Processes a changed OSC 7501 state report on `pane` (from `on_pty_output`). When the pane has no hook record
+    /// (hook records keep precedence and avoid duplicates), a `Blocked`, `Done` or `Error` report the user does not see
+    /// notifies through the same path and rules as a hook record. An `Idle` report (at start or later) never notifies.
+    pub(super) fn on_agent_report(&mut self, pane: PaneId, visible: bool) {
+        use crate::term::pane::ReportState;
+        let next = self.pane_report(pane);
+        let prev = match &next {
+            Some(r) => self.agent_reports.insert(pane, r.clone()),
+            None => self.agent_reports.remove(&pane),
+        };
+        let Some(report) = next else { return };
+        if prev
+            .as_ref()
+            .is_some_and(|old| old.state == report.state && old.kind == report.kind && old.msg == report.msg)
+        {
+            return;
+        }
+        let has_hook = |app: &App| {
+            app.agent_hooks.get(&pane).and_then(|r| shown_state(r, app.agent_answered.get(&pane))).is_some()
+        };
+        if has_hook(self) {
+            return;
+        }
+        // If hooks are active (global or per-session), check disk once before raising a report notification so a hook
+        // record written moments ago wins without producing a duplicate notification.
+        if self.services.is_some()
+            && self.hooks_live()
+            && matches!(report.state, ReportState::Blocked | ReportState::Done | ReportState::Error)
+        {
+            self.last_hook_scan = Instant::now();
+            let records = crate::hooks::read_records(&self.paths.data, std::process::id());
+            self.apply_hook_records(records);
+            if has_hook(self) {
+                return;
+            }
+        }
+        let Some(p) = self.panes.get(&pane) else { return };
+        let command = p.command.as_deref().filter(|_| p.launch_running());
+        let label = if p.at_prompt() { String::new() } else { p.program_label() };
+        let guessed = crate::ai::agent_kind(command, &label);
+        let Some(kind) = report.app.map(crate::hooks::Agent::id).or(guessed) else { return };
+        let Some((notice, notice_mark)) = report_notice(kind, &report) else { return };
+        if visible && self.window_focused != Some(false) {
+            return;
+        }
+        let signal = PaneSignal {
+            id: pane,
+            visible,
+            bell: false,
+            notice: Some(notice),
+            notice_mark,
+            started: None,
+            finished: None,
+            cwd: None,
+            exit: None,
+            failed: false,
+        };
+        self.notify(&signal);
     }
 
     /// Called once after an agent's hooks were written: Codex runs user-level hooks only after the user trusted
@@ -269,13 +369,16 @@ impl App {
             return Some((rec.agent().id(), state));
         }
         let p = self.panes.get(&pane)?;
+        if p.is_exited() {
+            return None;
+        }
         // Once the launcher command has exited, the pane runs whatever was typed at the prompt.
         let command = p.command.as_deref().filter(|_| p.launch_running());
         // A shell at its prompt runs no program, whatever its title says (a prompt that titles with the folder).
         let label = if p.at_prompt() { String::new() } else { p.program_label() };
         let guessed = crate::ai::agent_kind(command, &label);
-        // The agent's own state report (OSC 7501), when it names the agent or the pane's agent is known otherwise.
-        if let Some(report) = p.agent_report()
+        // The agent's own state report (OSC 7501, or what was read for a typed `claude`), when it names the agent or the pane's agent is known otherwise.
+        if let Some(report) = self.pane_report(pane)
             && let Some(kind) = report.app.map(crate::hooks::Agent::id).or(guessed)
         {
             return Some((kind, report_state(report.state)));
@@ -299,7 +402,7 @@ impl App {
     /// pane that shows "needs you" changes: its record is masked as working from now on (`shown_state`), with the
     /// answer's time as the start of the stretch. Other agents keep their own states.
     pub(super) fn answer_prompt(&mut self, pane: PaneId) {
-        let Some(rec) = self.agent_hooks.get(&pane) else { return };
+        let Some(rec) = self.agent_hooks.get(&pane) else { return self.claude_reading_answered(pane) };
         if rec.agent() != crate::hooks::Agent::Claude
             || shown_state(rec, self.agent_answered.get(&pane)) != Some(AgentState::NeedsYou)
         {
@@ -437,6 +540,27 @@ pub(super) fn should_offer_hooks(missing: bool, offered: bool) -> bool {
 }
 
 impl App {
+    /// Open agents across all tabs whose state NOBLE really cannot see and that have status hooks in NOBLE:
+    /// no active hook record, no OSC 7501 state report, no Claude session hooks, and global hooks off for that agent.
+    pub fn unhooked_agents(&self) -> usize {
+        self.tabs.iter().flat_map(|t| t.panes()).filter(|&pane| self.pane_without_status_hooks(pane).is_some()).count()
+    }
+
+    /// If `pane` runs a hook-capable agent whose state NOBLE does not know (no hook record, no OSC 7501 report, no
+    /// session hooks, and global hooks off for that agent), returns that `Agent`.
+    pub(super) fn pane_without_status_hooks(&self, pane: PaneId) -> Option<crate::hooks::Agent> {
+        let p = self.panes.get(&pane)?;
+        if p.session_hooks || self.pane_report(pane).is_some() {
+            return None;
+        }
+        if self.agent_hooks.get(&pane).and_then(|r| shown_state(r, self.agent_answered.get(&pane))).is_some() {
+            return None;
+        }
+        let (kind, _) = self.agent_state(pane)?;
+        let agent = crate::hooks::Agent::from_id(kind)?;
+        (!self.hooks_on(agent)).then_some(agent)
+    }
+
     /// After a quick launch: the first time an agent is started whose status hooks are off, offers to enable the
     /// hooks of every installed agent that lacks them (a clickable notice, see `Hit::HooksOffer`). Recorded in
     /// `state.json`, so it is offered only once.
@@ -444,6 +568,21 @@ impl App {
         let Some(agent) = crate::ai::agent_kind(Some(launch_command), "").and_then(crate::hooks::Agent::from_id) else {
             return;
         };
+        self.note_agent_offer_for(agent);
+    }
+
+    /// Same one-time offer when a hook-capable agent is recognized in a pane where it was typed by hand and NOBLE
+    /// does not already know its state (via hooks or OSC 7501).
+    pub(super) fn note_typed_agent_offer(&mut self, pane: PaneId) {
+        if self.ui_state.data.hooks_offered || self.services.is_none() {
+            return;
+        }
+        if let Some(agent) = self.pane_without_status_hooks(pane) {
+            self.note_agent_offer_for(agent);
+        }
+    }
+
+    fn note_agent_offer_for(&mut self, agent: crate::hooks::Agent) {
         let missing = self.missing_hooks().contains(&agent);
         if !should_offer_hooks(missing, self.ui_state.data.hooks_offered) {
             return;
@@ -453,9 +592,9 @@ impl App {
         self.dirty = true;
     }
 
-    /// The offer is showing (and still makes sense: an installed agent lacks its hooks).
+    /// The offer is showing (and still makes sense: an installed agent other than Claude lacks its hooks).
     pub fn hooks_offer_notice(&self) -> bool {
-        self.hooks_offer && self.agents_found.iter().any(|a| !self.hooks_on(*a))
+        self.hooks_offer && self.agents_found.iter().any(|a| *a != crate::hooks::Agent::Claude && !self.hooks_on(*a))
     }
 
     /// Click on the offer: installs the hooks of every installed agent that lacks them (the Settings popup's path).
@@ -885,5 +1024,133 @@ mod tests {
         assert_eq!(app.outer_sequences(true).as_deref(), Some("\x1b]9;4;4;0\x1b\\\x1b]0;NOBLE · ◆ 1\x07"));
         app.answer_prompt(pane);
         assert_eq!(app.outer_sequences(true).as_deref(), Some("\x1b]9;4;0;0\x1b\\\x1b]0;NOBLE\x07"));
+    }
+
+    /// OSC 7501 report-only notifications in background tabs: `idle` at start never notifies; `blocked`, `done` and
+    /// `error` notify with sanitized kind/msg text; hook records keep precedence without duplicates; answering a
+    /// report-only prompt does not guess (`agent_answered` stays empty).
+    #[test]
+    fn osc_7501_report_notifications_and_precedence() {
+        use crate::hooks::PERMISSION_REQUEST;
+        let (mut app, pane) = app_with_pane();
+        app.cfg.terminal.notify = true;
+        // Put the agent pane in a background tab.
+        app.open_project_shell(std::env::temp_dir());
+        app.view = View::Term(1);
+        let send = |app: &mut App, bytes: &[u8]| {
+            app.panes[&pane].parser().process(bytes);
+            app.panes[&pane].dirty.store(true, std::sync::atomic::Ordering::Release);
+            app.on_pty_output();
+        };
+
+        // Idle at start: no notification.
+        send(&mut app, b"\x1b]7501;state=idle:app=claude-code\x1b\\");
+        assert_eq!(app.agent_state(pane), Some(("claude", AgentState::Idle)));
+        assert!(app.toasts.is_empty(), "idle at start must not notify");
+
+        // Blocked with kind=permission and base64 msg: notifies with hook-style text and appears in Inbox.
+        let msg = crate::util::base64_encode(b"Run cargo test");
+        send(&mut app, format!("\x1b]7501;state=blocked:kind=permission:app=claude-code:msg={msg}\x1b\\").as_bytes());
+        assert_eq!(app.agent_state(pane), Some(("claude", AgentState::NeedsYou)));
+        assert!(
+            app.toasts.iter().any(|t| t.text.contains("Claude asks for permission: Run cargo test")),
+            "{:?}",
+            app.toasts.iter().map(|t| &t.text).collect::<Vec<_>>()
+        );
+        assert_eq!(app.tabs[0].alert, Some(TabAlert::Notice));
+        let items = app.inbox_items();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].message, "Claude asks for permission: Run cargo test");
+        assert!(items[0].permission);
+
+        // Answering a report-only prompt does not guess: the program reports its next state itself.
+        app.answer_prompt(pane);
+        assert!(app.agent_answered.is_empty());
+        assert_eq!(app.agent_state(pane), Some(("claude", AgentState::NeedsYou)));
+
+        // Finished (`done`) and failed (`error`) notify with their respective tab markers.
+        app.toasts.clear();
+        app.tabs[0].alert = None;
+        send(&mut app, b"\x1b]7501;state=done:app=claude-code\x1b\\");
+        assert!(app.toasts.iter().any(|t| t.text.contains("Claude finished")));
+        assert_eq!(app.tabs[0].alert, Some(TabAlert::Done));
+
+        app.toasts.clear();
+        app.tabs[0].alert = None;
+        let err = crate::util::base64_encode(b"rate limit");
+        send(&mut app, format!("\x1b]7501;state=error:app=claude-code:msg={err}\x1b\\").as_bytes());
+        assert!(app.toasts.iter().any(|t| t.text.contains("Claude stopped with an error: rate limit")));
+        assert_eq!(app.tabs[0].alert, Some(TabAlert::Failed));
+
+        // When a hook record exists, the hook keeps precedence and a subsequent 7501 report does not duplicate.
+        app.toasts.clear();
+        apply(&mut app, pane, rec(PERMISSION_REQUEST, crate::util::unix_now(), 0));
+        app.toasts.clear();
+        send(&mut app, b"\x1b]7501;state=blocked:kind=question:app=claude-code\x1b\\");
+        assert!(app.toasts.is_empty(), "hook record suppresses duplicate 7501 notification");
+    }
+
+    /// `unhooked_agents` counts only open hook-capable agents whose state NOBLE genuinely does not know.
+    #[test]
+    fn unhooked_agents_counts_only_unknown_state_hook_capable_agents() {
+        use crate::hooks::Agent;
+        let (mut app, pane) = app_with_pane();
+        assert_eq!(app.unhooked_agents(), 0, "plain shell");
+
+        // Codex without hooks or OSC 7501: counted.
+        app.panes.get_mut(&pane).unwrap().command = Some("codex".into());
+        assert_eq!(app.unhooked_agents(), 1);
+
+        // Once Codex reports via OSC 7501, NOBLE knows its state: not counted.
+        feed_pane(&app, pane, b"\x1b]7501;state=idle:app=codex\x1b\\");
+        assert_eq!(app.unhooked_agents(), 0);
+        feed_pane(&app, pane, b"\x1b]7501;state=clear\x1b\\");
+        assert_eq!(app.unhooked_agents(), 1);
+
+        // Turning global Codex hooks on excludes it.
+        app.hooks_on = vec![Agent::Codex];
+        assert_eq!(app.unhooked_agents(), 0);
+        app.hooks_on.clear();
+
+        // Claude with session hooks is known: not counted.
+        app.panes.get_mut(&pane).unwrap().command = Some("claude".into());
+        app.panes.get_mut(&pane).unwrap().session_hooks = true;
+        assert_eq!(app.unhooked_agents(), 0);
+        app.panes.get_mut(&pane).unwrap().session_hooks = false;
+        assert_eq!(app.unhooked_agents(), 1, "hand-typed claude without OSC 7501 or hooks");
+
+        // Non-hook agent (`pi`): turning hooks on cannot help it, so not counted.
+        app.panes.get_mut(&pane).unwrap().command = Some("pi".into());
+        assert_eq!(app.unhooked_agents(), 0);
+    }
+
+    /// Hand-typed agents without hooks trigger the one-time offer for agents other than Claude, never for Claude,
+    /// and never when the agent already reports state via OSC 7501.
+    #[test]
+    fn hand_typed_agent_triggers_one_time_offer_for_non_claude_only() {
+        use crate::hooks::Agent;
+        let (services, _git, _pr, _keep) = Services::stub();
+        let (mut app, pane) = app_with_pane();
+        app.services = Some(services);
+        app.agents_found = vec![Agent::Claude, Agent::Codex];
+        if Agent::Codex.settings_path().is_none() {
+            // Isolated environment (NOBLE_NO_SYSTEM_INTEGRATIONS): missing_hooks is empty.
+            return;
+        }
+        // Hand-typed `claude` (title "claude"): Claude is excluded from the one-time offer.
+        feed_pane(&app, pane, b"\x1b]0;claude\x07");
+        app.note_typed_agent_offer(pane);
+        assert!(!app.hooks_offer && !app.ui_state.data.hooks_offered);
+
+        // Hand-typed `codex` that already reports via OSC 7501: no offer needed.
+        feed_pane(&app, pane, b"\x1b]0;codex\x07\x1b]7501;state=idle:app=codex\x1b\\");
+        app.note_typed_agent_offer(pane);
+        assert!(!app.hooks_offer && !app.ui_state.data.hooks_offered);
+
+        // Hand-typed `codex` without OSC 7501: triggers the one-time offer once.
+        feed_pane(&app, pane, b"\x1b]7501;state=clear\x1b\\");
+        app.note_typed_agent_offer(pane);
+        assert!(app.hooks_offer && app.ui_state.data.hooks_offered);
+        assert!(app.hooks_offer_notice());
     }
 }

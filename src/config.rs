@@ -72,6 +72,9 @@ pub struct TerminalCfg {
     /// (and the Settings row) toggles the running app's own flag, which a config reload resets only when
     /// this value changes.
     pub focus_mode: bool,
+    /// A new terminal tab or split asks which folder to open (`app/picker.rs`); false: it opens in the focused
+    /// pane's folder (home outside a terminal) at once.
+    pub project_picker: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -158,6 +161,7 @@ impl Default for TerminalCfg {
             notify_after: 10,
             dim_inactive: true,
             focus_mode: false,
+            project_picker: true,
         }
     }
 }
@@ -261,6 +265,9 @@ scrollback = 5000
 restore_session = true   # save tabs on exit, restore them at startup
 resume_agents = true     # restored agent panes resume their conversation (claude --resume, codex resume, copilot --resume=, opencode --session, agy --conversation)
 pane_messages = true     # agents in one tab can message each other: `noble panes`, `noble send <pane> "<text>"`
+# Claude Code started by NOBLE gets session hooks automatically (state, resume and peer notes without touching
+# ~/.claude/settings.json), and the state of a `claude` typed by hand is seen too. Claude's global hooks (Settings)
+# add resume and peer notes to typed sessions.
 copy_on_select = true    # copy mouse-selected text to the clipboard
 osc52_write = true       # programs in a pane may set the clipboard (OSC 52); false ignores them
 tab_follows_cwd = true   # name a tab after its current folder (false: the folder it was opened in)
@@ -271,6 +278,7 @@ notify = true            # notify when a background tab needs attention (bell, a
 notify_after = 10        # report the end of a background command that took at least this many seconds (0 = off)
 dim_inactive = true      # in a split tab, fade the text of the panes that do not have the focus
 focus_mode = false       # hide NOBLE's top and bottom bars on terminal tabs (prefix f toggles it)
+project_picker = true    # a new terminal tab or split asks which project to open (false: the current folder at once)
 
 [keys]
 prefix = "ctrl+a"        # prefix key; pressed twice it is sent to the shell

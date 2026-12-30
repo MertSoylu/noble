@@ -28,6 +28,7 @@ pub enum SettingKey {
     TabFollowsCwd,
     DimInactive,
     FocusMode,
+    ProjectPicker,
     TermColors,
     Notify,
     Prefix,
@@ -102,6 +103,7 @@ impl SettingKey {
             SettingKey::TabFollowsCwd => "Tab name follows the folder",
             SettingKey::DimInactive => "Dim inactive panes",
             SettingKey::FocusMode => "Focus mode",
+            SettingKey::ProjectPicker => "Project picker",
             SettingKey::Notify => "Notify from background tabs",
             SettingKey::TermColors => "Terminal colors",
             SettingKey::Prefix => "Prefix key",
@@ -144,6 +146,7 @@ impl SettingKey {
             SettingKey::TabFollowsCwd => "Name tabs after the folder the shell is in",
             SettingKey::DimInactive => "Fade the text of the split panes without the focus",
             SettingKey::FocusMode => "Hide the top and bottom bars on terminal tabs",
+            SettingKey::ProjectPicker => "New tabs and splits ask which project to open",
             SettingKey::Notify => "Alerts and notifications: commands ending, bells, agents that need you",
             SettingKey::TermColors => "Color scheme used inside terminal panes",
             SettingKey::Prefix => "Key that starts NOBLE's command chords",
@@ -186,6 +189,11 @@ impl SettingKey {
     /// Set in a popup window (⏎); ←→ do not change it.
     pub fn opens_popup(&self) -> bool {
         matches!(self, SettingKey::QuickLaunch | SettingKey::KeyBindings | SettingKey::AgentHooks)
+    }
+
+    /// Pressing ⏎ on this row opens a popup (includes Theme and Terminal colors, which also step with ←→).
+    pub fn enters_popup(&self) -> bool {
+        self.opens_popup() || matches!(self, SettingKey::Theme | SettingKey::TermColors)
     }
 
     pub fn is_toggle(&self) -> bool {
@@ -275,6 +283,7 @@ impl App {
         let mut terminal = rows(&[
             Shell,
             TermColors,
+            ProjectPicker,
             Restore,
             ResumeAgents,
             PaneMessages,
@@ -333,6 +342,14 @@ impl App {
         self.settings_filtering = false;
     }
 
+    /// Opens Settings with `item` selected (the filter is cleared so the row is visible).
+    pub fn open_settings_at(&mut self, item: SettingItem) {
+        self.open_settings();
+        if let Some(i) = self.settings_items().iter().position(|it| *it == item) {
+            self.settings_sel = i;
+        }
+    }
+
     /// Leaves Settings for the page it was opened from (a tab is found again by its pane,
     /// since tabs may have moved or closed meanwhile), Home otherwise.
     pub fn close_settings(&mut self) {
@@ -360,6 +377,7 @@ impl App {
             SettingKey::Restore => c.terminal.restore_session,
             SettingKey::ResumeAgents => c.terminal.resume_agents,
             SettingKey::PaneMessages => c.terminal.pane_messages,
+            SettingKey::ProjectPicker => c.terminal.project_picker,
             SettingKey::CopySelect => c.terminal.copy_on_select,
             SettingKey::Osc52Write => c.terminal.osc52_write,
             SettingKey::TabFollowsCwd => c.terminal.tab_follows_cwd,
@@ -572,6 +590,10 @@ impl App {
                     SettingKey::PaneMessages => {
                         c.terminal.pane_messages ^= true;
                         ("terminal", "pane_messages", c.terminal.pane_messages.to_string())
+                    }
+                    SettingKey::ProjectPicker => {
+                        c.terminal.project_picker ^= true;
+                        ("terminal", "project_picker", c.terminal.project_picker.to_string())
                     }
                     SettingKey::CopySelect => {
                         c.terminal.copy_on_select ^= true;
@@ -1008,7 +1030,7 @@ impl App {
             self.toast(ToastLevel::Warn, "none of the launcher commands are installed");
             return;
         }
-        self.overlay = Some(super::Overlay::Launchers { selected: 0 });
+        self.overlay = Some(super::Overlay::Launchers { selected: 0, scroll: super::ListScroll::default() });
     }
 
     /// Opens the scheme selector; the selected row is the current scheme.
@@ -1021,14 +1043,22 @@ impl App {
             .position(|s| crate::theme::find_scheme(std::slice::from_ref(s), &current).is_some())
             .map(|i| i + 1)
             .unwrap_or(0);
-        self.overlay = Some(super::Overlay::Schemes(super::SchemePicker { selected, original: current }));
+        self.overlay = Some(super::Overlay::Schemes(super::SchemePicker {
+            selected,
+            scroll: super::ListScroll::default(),
+            original: current,
+        }));
     }
 
     /// Opens the theme selector on the theme in use.
     pub fn open_theme_picker(&mut self) {
         let original = self.theme.name.to_string();
         let selected = THEMES.iter().position(|t| t.name == original).unwrap_or(0);
-        self.overlay = Some(super::Overlay::Themes(super::ThemePicker { selected, original }));
+        self.overlay = Some(super::Overlay::Themes(super::ThemePicker {
+            selected,
+            scroll: super::ListScroll::default(),
+            original,
+        }));
     }
 
     /// Shows the whole UI in a theme while navigating the selector, without saving it.
@@ -1190,6 +1220,7 @@ mod tests {
             TabFollowsCwd,
             DimInactive,
             FocusMode,
+            ProjectPicker,
             TermColors,
             Notify,
             Prefix,
@@ -1214,8 +1245,8 @@ mod tests {
             match key {
                 Theme | Transparent | Boot | Animations | AnimBattery | Clock24 | Seconds | Tips | Shell | Restore
                 | ResumeAgents | PaneMessages | CopySelect | Osc52Write | TabFollowsCwd | DimInactive | FocusMode
-                | TermColors | Notify | Prefix | Passthrough | ShellFirst | KeyBindings | AiEnabled | Claude
-                | Codex | Antigravity | QuickLaunch | OpenCodeGo | Kilo | CommandCode | AiRefresh | AiWarn
+                | ProjectPicker | TermColors | Notify | Prefix | Passthrough | ShellFirst | KeyBindings | AiEnabled
+                | Claude | Codex | Antigravity | QuickLaunch | OpenCodeGo | Kilo | CommandCode | AiRefresh | AiWarn
                 | AgentHooks | Updates => {}
             }
             let text = key.description();

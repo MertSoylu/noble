@@ -13,7 +13,8 @@ pub enum AppEvent {
     Input(crossterm::event::Event),
     /// Output arrived in one or more panes (a per-pane `dirty` flag is kept).
     PtyOutput,
-    PtyExit(PaneId),
+    /// A pane's shell exited, with its exit status when the OS reported one.
+    PtyExit(PaneId, Option<crate::pty::ExitStatus>),
     /// Whether the folder a pane's shell reported is usable: the answer to `Pane::cwd`'s background check.
     PaneCwd {
         pane: PaneId,
@@ -44,6 +45,9 @@ pub enum AppEvent {
     Pr(PathBuf, Option<PrInfo>),
     /// Claude Code's background sessions (`bg`), newest first; empty when there are none or `claude` could not tell.
     BgSessions(Vec<crate::bg::BgSession>),
+    /// What `claude agents` says about the Claude sessions in the panes asked for (`app/claude_live.rs`); `None` for a
+    /// pane without one, or when `claude` could not tell.
+    ClaudePanes(Vec<(PaneId, Option<crate::bg::LiveState>)>),
     /// The add prompt's auto mode found out whether a folder holds repositories: `scan` folders are
     /// scanned for them, the others are added as projects (`settings::add_by_mode`).
     AddDecided {

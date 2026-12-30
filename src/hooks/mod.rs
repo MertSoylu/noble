@@ -76,6 +76,7 @@ impl Agent {
 /// app; `noble doctor` gets them through its `Scope`, so its tests never read the real environment.
 #[derive(Clone, Debug, Default)]
 pub struct HookEnv {
+    pub claude_config_dir: Option<OsString>,
     pub codex_home: Option<OsString>,
     pub copilot_home: Option<OsString>,
     pub xdg_config_home: Option<OsString>,
@@ -84,6 +85,7 @@ pub struct HookEnv {
 impl HookEnv {
     pub fn from_process() -> HookEnv {
         HookEnv {
+            claude_config_dir: std::env::var_os("CLAUDE_CONFIG_DIR"),
             codex_home: std::env::var_os("CODEX_HOME"),
             copilot_home: std::env::var_os("COPILOT_HOME"),
             xdg_config_home: std::env::var_os("XDG_CONFIG_HOME"),
@@ -109,7 +111,7 @@ impl Agent {
     /// The settings file for a given home folder and environment (the isolation check is left to the caller).
     pub fn settings_path_in(self, env: &HookEnv, home: Option<PathBuf>) -> Option<PathBuf> {
         match self {
-            Agent::Claude => claude::settings_in(home),
+            Agent::Claude => claude::settings_file(false, env.claude_config_dir.as_deref(), home),
             Agent::Codex => codex::settings_file(false, env.codex_home.as_deref(), home),
             Agent::Copilot => copilot::settings_file(false, env.copilot_home.as_deref(), home),
             Agent::OpenCode => opencode::settings_file(false, env.xdg_config_home.as_deref(), home),
@@ -1101,6 +1103,7 @@ mod tests {
             folder: "~/p".into(),
             neighbors: crate::mail::Neighbors::default(),
             duel: false,
+            draft: false,
         }
     }
 

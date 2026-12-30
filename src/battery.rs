@@ -131,7 +131,7 @@ fn read_supply(dir: &std::path::Path, ac_online: &dyn Fn() -> bool) -> Option<Ba
         (Some(n), Some(f), Some(r)) => (n, f, r),
         _ => (num("charge_now").unwrap_or(0.0), num("charge_full").unwrap_or(0.0), num("current_now").unwrap_or(0.0)),
     };
-    let hours = |amount: f64| (rate > 0.0 && amount > 0.0).then(|| (amount / rate * 3600.0) as u64);
+    let hours = |amount: f64| (rate > 0.0 && amount > 0.0).then_some((amount / rate * 3600.0) as u64);
     Some(Battery {
         percent,
         state,

@@ -17,7 +17,7 @@ use crate::projects::Project;
 use crate::theme::Theme;
 use crate::util;
 
-pub fn draw(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit)>) {
+pub fn draw(buf: &mut Buffer, area: Rect, app: &mut App, hits: &mut Vec<(Rect, Hit)>) {
     let th = &app.theme;
     if area.width < 24 || area.height < 6 {
         hud::too_small(buf, area, th);
@@ -35,7 +35,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit)>
         for (n, y) in (area.top()..area.bottom()).enumerate() {
             let step = n as u64 * steps / area.height.max(1) as u64;
             let shown = app.fx.home_step(step);
-            hud::fade_rect(buf, Rect::new(area.x, y, area.width, 1), th.bg, 1.0 - shown);
+            hud::fade_rect(buf, Rect::new(area.x, y, area.width, 1), app.theme.bg, 1.0 - shown);
         }
     }
 }
@@ -44,7 +44,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit)>
 fn draw_columns(
     buf: &mut Buffer,
     area: Rect,
-    app: &App,
+    app: &mut App,
     sessions: &[crate::app::AgentSession],
     agents: &AgentsByProject,
     hits: &mut Vec<(Rect, Hit)>,
@@ -84,7 +84,7 @@ fn draw_columns(
     let room = right.height.saturating_sub(hero_h + 10);
     let shown = !signed_in.is_empty() || !sessions.is_empty() || !bg.is_empty();
     let ai_h = if shown {
-        ai_height(app, &signed_in, sessions.len(), bg.len(), right_w.saturating_sub(4)).min(room + hero_h)
+        ai_height(app, &signed_in, sessions.len(), bg.len(), right_w.saturating_sub(4), room + hero_h)
     } else {
         0
     };
@@ -234,9 +234,10 @@ fn hero_compact(buf: &mut Buffer, area: Rect, app: &App) {
     );
 }
 
-/// The one-line quota summary of narrow Home: "◆ 2 need you · claude 71% · codex 92%~". Whole items only,
-/// dropped from the end when they do not fit. Returns `false` (drawing nothing) when there is nothing to say. The
-/// "needs you" item opens the Agent Inbox (`Hit::Inbox`).
+/// The one-line quota summary of narrow Home: "◆ 2 need you · claude 71% · codex ~92%". When all providers
+/// fit they stay in order; when not, the ones closest to their limit come first and the rest are counted as
+/// "+N" so no provider is dropped silently. Returns `false` (drawing nothing) when there is nothing to say.
+/// The "needs you" item opens the Agent Inbox (`Hit::Inbox`).
 fn quota_strip(
     buf: &mut Buffer,
     x: u16,
@@ -248,38 +249,89 @@ fn quota_strip(
 ) -> bool {
     let th = &app.theme;
     let needs = sessions.iter().filter(|s| s.state == AgentState::NeedsYou).count();
-    let mut items: Vec<(String, Style)> = Vec::new();
-    if needs > 0 {
-        let verb = if needs == 1 { "needs" } else { "need" };
-        items.push((format!("◆ {needs} {verb} you"), Style::default().fg(th.warn).add_modifier(Modifier::BOLD)));
-    }
-    for p in signed_in(app) {
-        let (text, style) = match (&p.status, p.peak()) {
-            (Status::Expired, _) => (format!("{} expired", p.id), th.dim()),
-            (Status::Ok, Some(pct)) => (format!("{} {pct}%", p.id), Style::default().fg(th.level(pct as f64))),
-            (_, Some(pct)) => (format!("{} ~{pct}%", p.id), th.dim()),
-            (_, None) => (format!("{} …", p.id), th.dim()),
-        };
-        items.push((text, style));
-    }
-    if items.is_empty() || w < 8 {
+    let needs_tail =
+        if needs > 0 { Some(format!(" {needs} {} you", if needs == 1 { "needs" } else { "need" })) } else { None };
+    let mut provs: Vec<(Option<u8>, String, Style)> = signed_in(app)
+        .into_iter()
+        .map(|p| {
+            let peak = p.peak();
+            let (text, style) = match (&p.status, peak) {
+                (Status::Expired, _) => (format!("{} expired", p.id), th.dim()),
+                (Status::Ok, Some(pct)) => (format!("{} {pct}%", p.id), Style::default().fg(th.level(pct as f64))),
+                (_, Some(pct)) => (format!("{} ~{pct}%", p.id), th.dim()),
+                (_, None) => (format!("{} …", p.id), th.dim()),
+            };
+            (peak, text, style)
+        })
+        .collect();
+    if needs_tail.is_none() && provs.is_empty() || w < 8 {
         return false;
     }
     let sep = "  ·  ";
+    let sep_w = util::width(sep) as u16;
     let end = x + w;
     let mut cx = x + 1;
-    for (i, (text, style)) in items.iter().enumerate() {
-        let need = util::width(text) as u16 + if i > 0 { util::width(sep) as u16 } else { 0 };
-        if cx + need > end {
+    let mut drawn = false;
+
+    let needs_w = needs_tail.as_ref().map_or(0, |t| 1 + util::width(t) as u16);
+    let all_provs_w: u16 =
+        provs.iter().enumerate().map(|(i, (_, t, _))| util::width(t) as u16 + if i > 0 { sep_w } else { 0 }).sum();
+    let total_w = needs_w + if needs_w > 0 && !provs.is_empty() { sep_w } else { 0 } + all_provs_w;
+    let all_fit = cx + total_w <= end;
+    if !all_fit {
+        // Not every provider fits: sort by highest percentage so the one closest to its limit stays visible.
+        provs.sort_by_key(|(peak, _, _)| std::cmp::Reverse(*peak));
+    }
+
+    if let Some(tail) = &needs_tail
+        && cx + needs_w <= end
+    {
+        let from = cx;
+        // Only the glyph takes the warning color; the words stay in the text color so light themes stay readable.
+        cx = hud::put_spans(
+            buf,
+            cx,
+            y,
+            &[
+                ("◆", Style::default().fg(th.warn).add_modifier(Modifier::BOLD)),
+                (tail.as_str(), th.text().add_modifier(Modifier::BOLD)),
+            ],
+            end.saturating_sub(cx),
+        );
+        hits.push((Rect::new(from, y, cx - from, 1), Hit::Inbox));
+        drawn = true;
+    }
+
+    let mut shown = 0usize;
+    for (i, (_, text, style)) in provs.iter().enumerate() {
+        let remaining = provs.len() - (i + 1);
+        let more_w = if remaining > 0 { sep_w + util::width(&format!("+{remaining}")) as u16 } else { 0 };
+        let need = if drawn { sep_w } else { 0 } + util::width(text) as u16;
+        if cx + need + more_w > end {
             break;
         }
-        if i > 0 {
+        if drawn {
             cx = hud::put(buf, cx, y, sep, Style::default().fg(th.line), end.saturating_sub(cx));
         }
-        let from = cx;
         cx = hud::put(buf, cx, y, text, *style, end.saturating_sub(cx));
-        if needs > 0 && i == 0 {
-            hits.push((Rect::new(from, y, cx - from, 1), Hit::Inbox));
+        drawn = true;
+        shown += 1;
+    }
+    let hidden = provs.len() - shown;
+    if hidden > 0 {
+        let more = format!("+{hidden}");
+        if drawn {
+            let need = sep_w + util::width(&more) as u16;
+            if cx + need <= end {
+                cx = hud::put(buf, cx, y, sep, Style::default().fg(th.line), end.saturating_sub(cx));
+                hud::put(buf, cx, y, &more, th.dim(), end.saturating_sub(cx));
+            }
+        } else {
+            // Very narrow strip: still show the highest provider and count the rest.
+            let text =
+                if provs.len() > 1 { format!("{} +{}", provs[0].1, provs.len() - 1) } else { provs[0].1.clone() };
+            let room = end.saturating_sub(cx);
+            hud::put(buf, cx, y, &util::truncate(&text, room as usize), provs[0].2, room);
         }
     }
     true
@@ -294,8 +346,7 @@ fn ago_ts(ts: i64) -> String {
     util::fmt_ago(Duration::from_secs(now.saturating_sub(ts).max(0) as u64))
 }
 
-fn projects(buf: &mut Buffer, area: Rect, app: &App, agents: &AgentsByProject, hits: &mut Vec<(Rect, Hit)>) {
-    let th = &app.theme;
+fn projects(buf: &mut Buffer, area: Rect, app: &mut App, agents: &AgentsByProject, hits: &mut Vec<(Rect, Hit)>) {
     let vis = app.visible_projects();
     let total = app.projects.len();
     let tag = if !app.projects_loaded {
@@ -305,8 +356,8 @@ fn projects(buf: &mut Buffer, area: Rect, app: &App, agents: &AgentsByProject, h
     } else {
         total.to_string()
     };
-    let inner = hud::frame(buf, area, "Projects", &tag, true, th);
-    search_label(buf, area, &tag, th, hits);
+    let inner = hud::frame(buf, area, "Projects", &tag, true, &app.theme);
+    search_label(buf, area, &tag, &app.theme, hits);
     if inner.height == 0 || inner.width < 10 {
         return;
     }
@@ -326,12 +377,16 @@ fn projects(buf: &mut Buffer, area: Rect, app: &App, agents: &AgentsByProject, h
             buf,
             x,
             y,
-            &[("search ", th.dim()), (&app.bridge.filter, th.accent_bold()), (cursor, th.accent())],
+            &[
+                ("search ", app.theme.dim()),
+                (&app.bridge.filter, app.theme.accent_bold()),
+                (cursor, app.theme.accent()),
+            ],
             w,
         );
         y += 1;
     }
-    let mut list_h = inner.bottom().saturating_sub(y + footer_h);
+    let avail_h = inner.bottom().saturating_sub(y + footer_h);
     let ago_w = 4u16;
     let status_w = if w >= 76 {
         16u16
@@ -364,16 +419,38 @@ fn projects(buf: &mut Buffer, area: Rect, app: &App, agents: &AgentsByProject, h
         spare -= grow;
         if status_w > 0 { status_pad = spare } else { branch_w += spare }
     }
-    let header = list_h >= 6 && branch_w > 0;
-    let rule = header && list_h >= 9;
-    // If the list stays short, the selected project's card fills the space below.
-    let needed = u16::from(header) + u16::from(rule) + vis.len() as u16;
-    let card_h = if app.projects_loaded && !vis.is_empty() && footer_h == 3 && w >= 40 && list_h >= needed + CARD_MIN {
-        list_h - needed
+    let header = avail_h >= 6 && branch_w > 0;
+    let rule = header && avail_h >= 9;
+    let chrome = u16::from(header) + u16::from(rule);
+    // Short lists give the selected project's card all the space below. Long lists keep the card at least
+    // `CARD_MIN` tall while the list scrolls (up to ~55% of the panel); on small screens the list wins.
+    let needed = chrome + u16::try_from(vis.len()).unwrap_or(u16::MAX);
+    let can_card = app.projects_loaded && !vis.is_empty() && footer_h == 3 && w >= 40;
+    let (mut list_h, card_h) = if can_card && avail_h >= needed.saturating_add(CARD_MIN) {
+        (needed, avail_h - needed)
+    } else if can_card && avail_h >= chrome + LIST_MIN + 1 + CARD_MIN {
+        let share = avail_h - chrome - 1;
+        let list_rows = ((u32::from(share) * 55) / 100) as u16;
+        let list_rows = list_rows.clamp(LIST_MIN, share - CARD_MIN);
+        let list_h = chrome + list_rows + 1;
+        (list_h, avail_h - list_h)
     } else {
-        0
+        (avail_h, 0)
     };
-    list_h -= card_h;
+
+    // Sync the persistent scroll offset before borrowing `&app.theme` for drawing.
+    let list_body_h =
+        if !app.projects_loaded || total == 0 || vis.is_empty() { 0 } else { list_h.saturating_sub(chrome) };
+    let show_more = vis.len() > list_body_h as usize && list_body_h >= 2;
+    let visible_rows = if show_more { list_body_h as usize - 1 } else { list_body_h as usize };
+    let (sel, offset) = if app.projects_loaded && !vis.is_empty() {
+        let sel = app.bridge.proj_sel.min(vis.len() - 1);
+        let offset = app.bridge.scroll.sync(sel, visible_rows, vis.len());
+        (sel, offset)
+    } else {
+        (0, 0)
+    };
+    let th = &app.theme;
 
     if !app.projects_loaded {
         hud::put(
@@ -399,7 +476,7 @@ fn projects(buf: &mut Buffer, area: Rect, app: &App, agents: &AgentsByProject, h
         // Column headers above the list when there is room, dimmed.
         if header {
             hud::set_bg_row(buf, inner.x, y, inner.width, th.raised);
-            let head = th.dim().add_modifier(Modifier::BOLD);
+            let head = th.dim_on(th.raised).add_modifier(Modifier::BOLD);
             let mut hx = x + 1;
             hud::put(buf, hx, y, "PROJECT", head, name_w);
             hx += name_w + 1;
@@ -418,10 +495,8 @@ fn projects(buf: &mut Buffer, area: Rect, app: &App, agents: &AgentsByProject, h
                 list_h -= 1;
             }
         }
-        let sel = app.bridge.proj_sel.min(vis.len() - 1);
-        let offset = if sel >= list_h as usize { sel + 1 - list_h as usize } else { 0 };
         let glide = app.fx.glide("projects", sel);
-        for (row, idx) in vis.iter().enumerate().skip(offset).take(list_h as usize) {
+        for (row, idx) in vis.iter().enumerate().skip(offset).take(visible_rows) {
             let p = &app.projects[*idx];
             let ry = y + (row - offset) as u16;
             let selected = row == sel;
@@ -478,7 +553,8 @@ fn projects(buf: &mut Buffer, area: Rect, app: &App, agents: &AgentsByProject, h
                 cx = hud::put(buf, cx, ry, " ", st(th.dim()), 1);
                 let end = cx + status_w + status_pad;
                 for (text, color) in git_badge(p, status_w >= 16, th) {
-                    cx = hud::put(buf, cx, ry, &text, st(Style::default().fg(color)), end.saturating_sub(cx));
+                    let fg = if color == th.dim { th.dim_color_on(bgc) } else { color };
+                    cx = hud::put(buf, cx, ry, &text, st(Style::default().fg(fg)), end.saturating_sub(cx));
                 }
                 cx = hud::put(
                     buf,
@@ -514,6 +590,22 @@ fn projects(buf: &mut Buffer, area: Rect, app: &App, agents: &AgentsByProject, h
                     hits.push((Rect::new(ax, ry, lw, 1), Hit::ProjectAct(row, act)));
                     ax += lw;
                 }
+            }
+        }
+        if show_more {
+            let above = offset;
+            let below = vis.len().saturating_sub(offset + visible_rows);
+            let marker = match (above, below) {
+                (a, b) if a > 0 && b > 0 => {
+                    let both = format!("↑ {a} · ↓ {b} more");
+                    if util::width(&both) <= w as usize { both } else { format!("↓ {b} more") }
+                }
+                (_, b) if b > 0 => format!("↓ {b} more"),
+                (a, _) if a > 0 => format!("↑ {a} more"),
+                _ => String::new(),
+            };
+            if !marker.is_empty() && util::width(&marker) <= w as usize {
+                hud::put_right(buf, x + w, y + visible_rows as u16, &marker, th.dim());
             }
         }
     }
@@ -585,8 +677,10 @@ fn projects(buf: &mut Buffer, area: Rect, app: &App, agents: &AgentsByProject, h
     }
     let end = x + w;
     let mut cx = x;
+    let typing = app.bridge.filtering;
     let mut button = |cx: &mut u16, key: &str, label: &str, hit: Hit, enabled: bool| {
-        let need = (util::width(key) + util::width(label) + 4) as u16;
+        let pad = if key.is_empty() { 3 } else { util::width(key) + 4 };
+        let need = (pad + util::width(label)) as u16;
         if *cx + need > end {
             return;
         }
@@ -597,17 +691,51 @@ fn projects(buf: &mut Buffer, area: Rect, app: &App, agents: &AgentsByProject, h
     };
     if total == 0 {
         // No project to act on: the one button adds a project, as the `a` key does.
-        button(&mut cx, "a", "Add project", Hit::AddProject, true);
+        button(&mut cx, if typing { "" } else { "a" }, "Add project", Hit::AddProject, true);
     } else if !vis.is_empty() {
         // The action bar acts on the selected project. A filter that matches none has no project to act on, so it
-        // draws no buttons.
+        // draws no buttons. Launchers are drawn in order; when not all fit, a clickable "+N ›" button opens the
+        // Start agent menu with all of them.
         button(&mut cx, "⏎", "Open", Hit::OpenSelected, true);
-        for (i, l) in app.quick_launchers() {
-            // A full quota of the agent's subscription marks its chip (`App::launcher_quota_full`).
-            let full = if app.launcher_quota_full(&l.command) { " ⚠" } else { "" };
-            button(&mut cx, &l.key, &format!("{}{full}", capitalize(&l.name)), Hit::Launcher(i), true);
+        let btn_w = |k: &str, l: &str| (if k.is_empty() { 3 } else { util::width(k) + 4 } + util::width(l)) as u16;
+        let launchers: Vec<(usize, String, String)> = app
+            .quick_launchers()
+            .map(|(i, l)| {
+                // A full quota of the agent's subscription marks its chip (`App::launcher_quota_full`).
+                let full = if app.launcher_quota_full(&l.command) { " ⚠" } else { "" };
+                (i, if typing { String::new() } else { l.key.clone() }, format!("{}{full}", capitalize(&l.name)))
+            })
+            .collect();
+        let all_launchers_w: u16 =
+            launchers.iter().enumerate().map(|(n, (_, k, l))| btn_w(k, l) + u16::from(n > 0)).sum();
+        if cx + all_launchers_w <= end {
+            for (i, key, label) in &launchers {
+                button(&mut cx, key, label, Hit::Launcher(*i), true);
+            }
+            button(&mut cx, if typing { "" } else { "o" }, "Folder", Hit::OpenFiles, true);
+        } else {
+            let avail = end.saturating_sub(cx);
+            let mut shown = 0usize;
+            let mut used = 0u16;
+            for (n, (_, key, label)) in launchers.iter().enumerate() {
+                let bw = btn_w(key, label) + u16::from(n > 0);
+                let left = launchers.len() - (n + 1);
+                let more_w = if left > 0 { 1 + btn_w(&format!("+{left}"), "›") } else { 0 };
+                if used + bw + more_w <= avail {
+                    used += bw;
+                    shown = n + 1;
+                } else {
+                    break;
+                }
+            }
+            for (i, key, label) in launchers.iter().take(shown) {
+                button(&mut cx, key, label, Hit::Launcher(*i), true);
+            }
+            let hidden = launchers.len() - shown;
+            if hidden > 0 {
+                button(&mut cx, &format!("+{hidden}"), "›", Hit::MoreLaunchers, true);
+            }
         }
-        button(&mut cx, "o", "Folder", Hit::OpenFiles, true);
     }
 }
 
@@ -642,6 +770,9 @@ fn search_label(buf: &mut Buffer, area: Rect, tag: &str, th: &Theme, hits: &mut 
     hits.push((Rect::new(start + 1, area.top(), util::width("/ search") as u16, 1), Hit::HomeSearch));
 }
 
+/// Minimum visible project rows before sharing the panel with the card (on tiny screens the list wins).
+const LIST_MIN: u16 = 5;
+
 /// Minimum height of a project card (separator + title + a few rows).
 const CARD_MIN: u16 = 6;
 
@@ -665,9 +796,9 @@ fn project_card(buf: &mut Buffer, area: Rect, app: &App, p: &Project, hits: &mut
     if folder_room >= 8 {
         let folder = util::truncate_left(&util::tilde(&p.path), folder_room);
         let (head, tail) = (format!(" {name}"), format!(" · {folder} "));
-        hud::put_spans(buf, x + 1, y, &[(&head, th.accent_bold()), (&tail, th.dim())], w);
+        hud::put_spans(buf, x + 1, y, &[(&head, th.accent_bold().bg(th.raised)), (&tail, th.dim_on(th.raised))], w);
     } else {
-        hud::put(buf, x + 1, y, &format!(" {name} "), th.accent_bold(), w);
+        hud::put(buf, x + 1, y, &format!(" {name} "), th.accent_bold().bg(th.raised), w);
     }
     y += 1;
     // The spacer row under the title carries the pull request and the ports.
@@ -948,11 +1079,12 @@ fn footer_live_parts(app: &App, p: &Project) -> Vec<(String, Style, Option<Hit>)
     parts
 }
 
-/// Section header: bold dim label, an optional warn count and a faint rule to the edge (as in Settings).
+/// Section header: bold accent label, an optional count and a faint rule to the edge (as in Settings).
 fn section_header(buf: &mut Buffer, x: u16, y: u16, w: u16, label: &str, count: &str, th: &Theme) {
     let mut cx = hud::put(buf, x, y, label, th.accent().add_modifier(Modifier::BOLD), w);
     if !count.is_empty() {
-        cx = hud::put(buf, cx + 1, y, count, Style::default().fg(th.warn).add_modifier(Modifier::BOLD), 6);
+        // Uncommitted changes are ordinary work, not a warning: keep the count in the text color.
+        cx = hud::put(buf, cx + 1, y, count, th.text().add_modifier(Modifier::BOLD), 6);
     }
     let start = cx + 1;
     hud::hline(buf, start, y, (x + w).saturating_sub(start), "─", th.line());
@@ -966,7 +1098,7 @@ fn change_mark(code: &str, th: &Theme) -> (&'static str, ratatui::style::Color) 
         'D' => ("D", th.crit),
         'R' => ("R", th.accent2),
         'U' => ("U", th.crit),
-        _ => ("M", th.warn),
+        _ => ("M", th.accent2),
     }
 }
 
@@ -1042,9 +1174,11 @@ const MAX_SESSION_ROWS: usize = 4;
 /// Maximum background Claude rows (`claude --bg`) shown under the session rows.
 const MAX_BG_ROWS: usize = 3;
 
-/// `w`: the panel's text width (its width less the frame and a margin on each side).
-fn ai_height(app: &App, list: &[&ProviderState], sessions: usize, bg: usize, w: u16) -> u16 {
-    let mut h: u16 = 2;
+/// Height of the AI usage panel, capped at `max_h`. When the full multi-bar view exceeds `max_h`,
+/// `ai_panel` shrinks providers to one row each, so the panel shrinks to fit that compact height instead
+/// of leaving blank rows and starving the System panel below it.
+fn ai_height(app: &App, list: &[&ProviderState], sessions: usize, bg: usize, w: u16, max_h: u16) -> u16 {
+    let mut base: u16 = 2;
     // Agent and background rows share one spacer row under the session block; the background rows have their own
     // "BACKGROUND" header row above them.
     let rows = sessions.min(MAX_SESSION_ROWS)
@@ -1052,21 +1186,19 @@ fn ai_height(app: &App, list: &[&ProviderState], sessions: usize, bg: usize, w: 
         + bg.min(MAX_BG_ROWS)
         + usize::from(bg > MAX_BG_ROWS);
     if rows > 0 {
-        h += rows as u16 + 1 + u16::from(bg > 0);
+        base += rows as u16 + 1 + u16::from(bg > 0);
     }
-    for p in list {
-        let rows = p.usage.as_ref().map(|u| u.windows.len().min(3) as u16).unwrap_or(1).max(1);
-        // The row under the bars: an expired login's hint, or an error that does not fit on the name row.
-        let has_bars = p.usage.as_ref().is_some_and(|u| !u.windows.is_empty());
-        let note = u16::from(match p.status {
-            Status::Error(_) => has_bars && !name_note(p, w).1,
-            Status::Expired => has_bars,
-            _ => false,
-        });
-        let pace = pace_forecasts(app, p).len() as u16;
-        h += 1 + rows + note + pace + 1;
+    let full_provs: u16 = list
+        .iter()
+        .map(|p| provider_full_height(app, p, w))
+        .sum::<u16>()
+        .saturating_add(list.len().saturating_sub(1) as u16);
+    let full_h = base + full_provs + u16::from(!list.is_empty());
+    if full_h <= max_h {
+        return full_h;
     }
-    h
+    let compact_h = base + list.len() as u16;
+    compact_h.min(max_h)
 }
 
 fn reset_in(ts: i64) -> String {
@@ -1121,27 +1253,29 @@ fn expired_hint(p: &ProviderState, w: u16) -> String {
     if util::width(&full) as u16 <= w { full } else { format!("expired · run {}", p.login_hint) }
 }
 
-/// One background Claude session: `… Fix the build`, its state at the right edge in the glyph's color. The section's
-/// "BACKGROUND" header says what the rows are. The name is the session's name, or its folder when it has none.
+/// One background Claude session: `… Fix the build`, its mapped state at the right edge (falling back to the
+/// CLI's raw word only for unknown states). The section's "BACKGROUND" header says what the rows are. The name
+/// is the session's name, or its folder when it has none.
 fn bg_row(buf: &mut Buffer, x: u16, y: u16, w: u16, s: &crate::bg::BgSession, th: &Theme) {
     use crate::bg::BgKind;
-    let state = match s.kind() {
-        BgKind::Working => Some(AgentState::Working),
-        BgKind::NeedsYou => Some(AgentState::NeedsYou),
-        BgKind::Done => Some(AgentState::Idle),
-        BgKind::Failed => Some(AgentState::Error),
-        BgKind::Other => None,
+    let (state, label) = match s.kind() {
+        BgKind::Working => (Some(AgentState::Working), "working"),
+        BgKind::NeedsYou => (Some(AgentState::NeedsYou), "needs you"),
+        BgKind::Done => (Some(AgentState::Idle), "done"),
+        BgKind::Failed => (Some(AgentState::Error), "failed"),
+        BgKind::Other => (None, s.state.as_str()),
     };
     let (glyph, style) = state.map_or(("·", th.dim()), |state| state_mark(state, th));
-    let color = style.fg.unwrap_or(th.dim);
+    // Only the glyph takes the warning color; "needs you" stays in the text color so light themes stay readable.
+    let color = if state == Some(AgentState::NeedsYou) { th.fg } else { style.fg.unwrap_or(th.dim) };
     hud::put(buf, x, y, glyph, style, 1);
     let folder = s.cwd.as_ref().and_then(|c| c.file_name()).map(|n| n.to_string_lossy().into_owned());
     let place = if s.name.is_empty() { folder.unwrap_or_default() } else { s.name.clone() };
     // The title starts two cells in; one cell stays free before the state at the right edge.
     let text_x = x + 2;
-    let room = (x + w).saturating_sub(text_x + util::width(&s.state) as u16 + 1);
+    let room = (x + w).saturating_sub(text_x + util::width(label) as u16 + 1);
     hud::put(buf, text_x, y, &util::truncate(&place, room as usize), th.text(), room);
-    hud::put_right(buf, x + w, y, &s.state, Style::default().fg(color));
+    hud::put_right(buf, x + w, y, label, Style::default().fg(color));
 }
 
 /// "◆ 2 need you" on the AI panel's top line, after its title: opens the Agent Inbox. Drawn only while an agent needs
@@ -1158,17 +1292,18 @@ fn inbox_chip(
     if needs == 0 {
         return;
     }
-    let chip = format!(" ◆ {needs} {} you ", if needs == 1 { "needs" } else { "need" });
+    let tail = format!(" {needs} {} you ", if needs == 1 { "needs" } else { "need" });
     // After " AI usage " (the title and a blank on each side); the age tag keeps the right end.
     let x = area.x + 12;
     let tag_w = if tag.is_empty() { 0 } else { util::width(tag) as u16 + 4 };
     let room = area.right().saturating_sub(1 + tag_w).saturating_sub(x);
-    let w = util::width(&chip) as u16;
+    let w = (2 + util::width(&tail)) as u16;
     if w > room {
         return;
     }
-    let style = Style::default().fg(th.warn).add_modifier(Modifier::BOLD);
-    let end = hud::put(buf, x, area.y, &chip, style, w);
+    let glyph = Style::default().fg(th.warn).add_modifier(Modifier::BOLD);
+    let words = th.text().add_modifier(Modifier::BOLD);
+    let end = hud::put_spans(buf, x, area.y, &[(" ", words), ("◆", glyph), (&tail, words)], w);
     hits.push((Rect::new(x, area.y, end - x, 1), Hit::Inbox));
 }
 
@@ -1214,7 +1349,8 @@ fn ai_panel(
             let cx = hud::put(buf, cx + 1, y, sess.kind, th.text().add_modifier(Modifier::BOLD), w);
             let room = (x + w).saturating_sub(cx + util::width(label) as u16 + 4);
             hud::put(buf, cx, y, &format!(" · {}", util::truncate(&sess.place, room as usize)), th.dim(), room + 3);
-            hud::put_right(buf, x + w, y, label, Style::default().fg(color));
+            let label_color = if sess.state == AgentState::NeedsYou { th.fg } else { color };
+            hud::put_right(buf, x + w, y, label, Style::default().fg(label_color));
             hits.push((Rect::new(inner.x, y, inner.width, 1), Hit::Tab(app.tabs[sess.tab].id)));
             y += 1;
         }
@@ -1246,91 +1382,212 @@ fn ai_panel(
         }
         y += 1;
     }
-    for p in list {
-        if y + 2 > bottom {
+    let prov_room = bottom.saturating_sub(y);
+    if list.is_empty() || prov_room == 0 {
+        return;
+    }
+    let full_need: u16 = list
+        .iter()
+        .map(|p| provider_full_height(app, p, w))
+        .sum::<u16>()
+        .saturating_add(list.len().saturating_sub(1) as u16);
+    if full_need <= prov_room {
+        for p in list {
+            draw_provider_full(buf, inner, x, &mut y, w, bottom, ms, app, p);
+        }
+        return;
+    }
+    // Not every provider fits in full: shrink to one row each (name, bar and highest window). If even
+    // those do not all fit, keep the providers closest to their limits visible and count the rest.
+    let name_w = list.iter().map(|p| util::width(p.name) as u16).max().unwrap_or(8).min(w.saturating_sub(14).max(8));
+    if list.len() <= prov_room as usize {
+        for p in list {
+            draw_provider_compact(buf, x, y, w, name_w, app, p, None);
+            y += 1;
+        }
+    } else if prov_room == 1 {
+        let best = (0..list.len()).max_by_key(|&i| (list[i].peak(), std::cmp::Reverse(i))).unwrap_or(0);
+        draw_provider_compact(buf, x, y, w, name_w, app, list[best], Some(list.len() - 1));
+    } else {
+        let slots = (prov_room as usize) - 1;
+        let mut by_peak: Vec<usize> = (0..list.len()).collect();
+        by_peak.sort_by_key(|&i| (std::cmp::Reverse(list[i].peak()), i));
+        let mut shown: Vec<usize> = by_peak[..slots].to_vec();
+        shown.sort_unstable();
+        let hidden = &by_peak[slots..];
+        for i in shown {
+            draw_provider_compact(buf, x, y, w, name_w, app, list[i], None);
+            y += 1;
+        }
+        let highest = hidden.iter().filter_map(|&i| list[i].peak()).max();
+        let summary = match highest {
+            Some(pct) => format!("+{} more · highest {pct}%", hidden.len()),
+            None => format!("+{} more", hidden.len()),
+        };
+        hud::put(buf, x, y, &util::truncate(&summary, w as usize), th.dim(), w);
+    }
+}
+
+/// Rows a single provider takes in the full AI panel layout (without the trailing blank row).
+fn provider_full_height(app: &App, p: &ProviderState, w: u16) -> u16 {
+    let bars = p.usage.as_ref().map(|u| u.windows.len().min(3) as u16).unwrap_or(1).max(1);
+    let has_bars = p.usage.as_ref().is_some_and(|u| !u.windows.is_empty());
+    let note = u16::from(match p.status {
+        Status::Error(_) => has_bars && !name_note(p, w).1,
+        Status::Expired => has_bars,
+        _ => false,
+    });
+    let pace = pace_forecasts(app, p).len() as u16;
+    1 + bars + note + pace
+}
+
+/// Draws one provider in full (header, up to three window bars, optional note and pace forecasts).
+#[allow(clippy::too_many_arguments)]
+fn draw_provider_full(
+    buf: &mut Buffer,
+    inner: Rect,
+    x: u16,
+    y: &mut u16,
+    w: u16,
+    bottom: u16,
+    ms: u128,
+    app: &App,
+    p: &ProviderState,
+) {
+    let th = &app.theme;
+    if *y + 2 > bottom {
+        return;
+    }
+    let ok = p.status == Status::Ok;
+    hud::set_bg_row(buf, inner.x, *y, inner.width, th.raised);
+    let name_style = th.text().add_modifier(Modifier::BOLD);
+    let cx = hud::put(buf, x, *y, p.name, name_style, w);
+    let spinning = p.status == Status::Loading || p.status == Status::Pending;
+    if spinning {
+        hud::put(buf, cx + 1, *y, hud::spinner(ms), th.dim_on(th.raised), 1);
+    }
+    let plan_x = match p.usage.as_ref().and_then(|u| u.plan.clone()) {
+        Some(plan) => {
+            let chip = format!(" {} ", capitalize(&plan.to_lowercase()));
+            hud::put_right(buf, x + w, *y, &chip, Style::default().fg(th.accent2).bg(th.raised))
+        }
+        None => x + w,
+    };
+    // Cached numbers ("~" below): why they did not refresh and how old they are, e.g. "· offline · 5m ago".
+    // Home redraws at least once a minute, so the age keeps up without extra wakeups.
+    let (note, error_shown) = name_note(p, w);
+    if let Some(note) = note {
+        let ax = cx + if spinning { 3 } else { 1 };
+        hud::put_spans(
+            buf,
+            ax,
+            *y,
+            &[("· ", Style::default().fg(th.line).bg(th.raised)), (&note, th.dim_on(th.raised))],
+            plan_x.saturating_sub(ax + 1),
+        );
+    }
+    *y += 1;
+    match &p.usage {
+        Some(u) if !u.windows.is_empty() => {
+            for win in u.windows.iter().take(3) {
+                if *y >= bottom {
+                    break;
+                }
+                // The bar and the number slide to a new value.
+                let pct = app.fx.tween(&format!("ai:{}:{}", p.id, win.label), win.used as f64, 1.0);
+                let color = if ok { th.level(pct) } else { th.dim };
+                hud::put(buf, x, *y, &crate::ai::window_name(&win.label), th.dim().add_modifier(Modifier::BOLD), 5);
+                let reset = win.resets_at.map(reset_in).unwrap_or_default();
+                let bar_w = w.saturating_sub(5 + 5 + 7);
+                hud::bar(buf, x + 5, *y, bar_w, pct, color, th);
+                let pct_s = format!("{}{}%", if ok { "" } else { "~" }, pct.round() as u64);
+                hud::put(buf, x + 5 + bar_w, *y, &util::pad_left(&pct_s, 5), Style::default().fg(color), 5);
+                hud::put(buf, x + 10 + bar_w, *y, &util::pad_left(&reset, 7), th.dim(), 7);
+                *y += 1;
+            }
+        }
+        _ => {
+            let msg = match &p.status {
+                Status::Error(e) => e.clone(),
+                Status::Expired => expired_hint(p, w),
+                _ => "connecting…".into(),
+            };
+            hud::put(buf, x, *y, &msg, th.dim(), w);
+            *y += 1;
+        }
+    }
+    let has_bars = p.usage.as_ref().is_some_and(|u| !u.windows.is_empty());
+    let cached_note = match (&p.status, &p.usage) {
+        (Status::Error(e), Some(_)) if has_bars && !error_shown => Some(e.clone()),
+        (Status::Expired, Some(_)) if has_bars => Some(expired_hint(p, w)),
+        _ => None,
+    };
+    if let Some(note) = cached_note
+        && *y < bottom
+    {
+        // The age of the cached numbers is on the name row.
+        hud::put(buf, x, *y, &note, th.dim(), w);
+        *y += 1;
+    }
+    let now = crate::util::unix_now();
+    for f in pace_forecasts(app, p) {
+        if *y >= bottom {
             break;
         }
-        let ok = p.status == Status::Ok;
-        hud::set_bg_row(buf, inner.x, y, inner.width, th.raised);
-        let name_style = th.text().add_modifier(Modifier::BOLD);
-        let cx = hud::put(buf, x, y, p.name, name_style, w);
-        let spinning = p.status == Status::Loading || p.status == Status::Pending;
-        if spinning {
-            hud::put(buf, cx + 1, y, hud::spinner(ms), th.dim(), 1);
+        let text = crate::pace::line(&f, now, &jiff::tz::TimeZone::system(), w as usize);
+        // Only the warning glyph takes `th.warn`; the words stay in the text color so light themes stay readable.
+        if let Some(rest) = text.strip_prefix('▲') {
+            hud::put_spans(buf, x, *y, &[("▲", Style::default().fg(th.warn)), (rest, th.text())], w);
+        } else {
+            hud::put(buf, x, *y, &text, th.text(), w);
         }
-        let plan_x = match p.usage.as_ref().and_then(|u| u.plan.clone()) {
-            Some(plan) => {
-                let chip = format!(" {} ", capitalize(&plan.to_lowercase()));
-                hud::put_right(buf, x + w, y, &chip, Style::default().fg(th.accent2).bg(th.raised))
-            }
-            None => x + w,
+        *y += 1;
+    }
+    *y += 1;
+}
+
+/// Draws one provider on a single row: its name, a compact bar for its highest window and its percentage
+/// (with an optional `+N` suffix when only one row is left for several providers).
+#[allow(clippy::too_many_arguments)]
+fn draw_provider_compact(
+    buf: &mut Buffer,
+    x: u16,
+    y: u16,
+    w: u16,
+    name_w: u16,
+    app: &App,
+    p: &ProviderState,
+    more: Option<usize>,
+) {
+    let th = &app.theme;
+    let more_text = more.map(|n| format!(" +{n}")).unwrap_or_default();
+    let more_w = util::width(&more_text) as u16;
+    let right = (x + w).saturating_sub(more_w);
+    if more_w > 0 {
+        hud::put_right(buf, x + w, y, &more_text, th.dim());
+    }
+    let row_w = right.saturating_sub(x);
+    let name_w = name_w.min(row_w.saturating_sub(6));
+    hud::put(buf, x, y, &util::truncate(p.name, name_w as usize), th.text().add_modifier(Modifier::BOLD), name_w);
+    let ok = p.status == Status::Ok;
+    if let Some(pct) = p.peak() {
+        let color = if ok { th.level(pct as f64) } else { th.dim };
+        let pct_s = format!("{}{}%", if ok { "" } else { "~" }, pct);
+        let pct_w = util::width(&pct_s) as u16;
+        let bar_x = x + name_w + 1;
+        let bar_w = right.saturating_sub(bar_x + pct_w + 1);
+        if bar_w >= 4 {
+            hud::bar(buf, bar_x, y, bar_w, pct as f64, color, th);
+        }
+        hud::put_right(buf, right, y, &pct_s, Style::default().fg(color));
+    } else {
+        let msg = match &p.status {
+            Status::Expired => "expired",
+            Status::Error(e) => e.as_str(),
+            _ => "…",
         };
-        // Cached numbers ("~" below): why they did not refresh and how old they are, e.g. "· offline · 5m ago".
-        // Home redraws at least once a minute, so the age keeps up without extra wakeups.
-        let (note, error_shown) = name_note(p, w);
-        if let Some(note) = note {
-            let ax = cx + if spinning { 3 } else { 1 };
-            hud::put_spans(
-                buf,
-                ax,
-                y,
-                &[("· ", Style::default().fg(th.line)), (&note, th.dim())],
-                plan_x.saturating_sub(ax + 1),
-            );
-        }
-        y += 1;
-        match &p.usage {
-            Some(u) if !u.windows.is_empty() => {
-                for win in u.windows.iter().take(3) {
-                    if y >= bottom {
-                        break;
-                    }
-                    // The bar and the number slide to a new value.
-                    let pct = app.fx.tween(&format!("ai:{}:{}", p.id, win.label), win.used as f64, 1.0);
-                    let color = if ok { th.level(pct) } else { th.dim };
-                    hud::put(buf, x, y, &crate::ai::window_name(&win.label), th.dim().add_modifier(Modifier::BOLD), 5);
-                    let reset = win.resets_at.map(reset_in).unwrap_or_default();
-                    let bar_w = w.saturating_sub(5 + 5 + 7);
-                    hud::bar(buf, x + 5, y, bar_w, pct, color, th);
-                    let pct_s = format!("{}{}%", if ok { "" } else { "~" }, pct.round() as u64);
-                    hud::put(buf, x + 5 + bar_w, y, &util::pad_left(&pct_s, 5), Style::default().fg(color), 5);
-                    hud::put(buf, x + 10 + bar_w, y, &util::pad_left(&reset, 7), th.dim(), 7);
-                    y += 1;
-                }
-            }
-            _ => {
-                let msg = match &p.status {
-                    Status::Error(e) => e.clone(),
-                    Status::Expired => expired_hint(p, w),
-                    _ => "connecting…".into(),
-                };
-                hud::put(buf, x, y, &msg, th.dim(), w);
-                y += 1;
-            }
-        }
-        let has_bars = p.usage.as_ref().is_some_and(|u| !u.windows.is_empty());
-        let cached_note = match (&p.status, &p.usage) {
-            (Status::Error(e), Some(_)) if has_bars && !error_shown => Some(e.clone()),
-            (Status::Expired, Some(_)) if has_bars => Some(expired_hint(p, w)),
-            _ => None,
-        };
-        if let Some(note) = cached_note
-            && y < bottom
-        {
-            // The age of the cached numbers is on the name row.
-            hud::put(buf, x, y, &note, th.dim(), w);
-            y += 1;
-        }
-        let now = crate::util::unix_now();
-        for f in pace_forecasts(app, p) {
-            if y >= bottom {
-                break;
-            }
-            let text = crate::pace::line(&f, now, &jiff::tz::TimeZone::system(), w as usize);
-            hud::put(buf, x, y, &text, Style::default().fg(th.warn), w);
-            y += 1;
-        }
-        y += 1;
+        let room = right.saturating_sub(x + name_w + 1);
+        hud::put_right(buf, right, y, &util::truncate(msg, room as usize), th.dim());
     }
 }
 

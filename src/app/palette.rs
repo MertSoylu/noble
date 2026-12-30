@@ -2,6 +2,8 @@
 
 use std::path::PathBuf;
 
+use crossterm::event::KeyCode;
+
 use super::{App, Notice, Overlay, SettingItem, SettingKey, ToastLevel, ToastTarget, View};
 use crate::keys::Action;
 use crate::term::TabId;
@@ -25,6 +27,8 @@ pub enum PaletteCmd {
     },
     /// A launcher (by its command) in a new split of the focused pane.
     LaunchSplit(String),
+    /// Continues the project's last Claude conversation (`claude --continue`).
+    ContinueClaude(PathBuf),
     /// A quick task of a project (`Project::tasks`) in a new tab in its folder.
     RunTask {
         path: PathBuf,
@@ -70,6 +74,7 @@ pub struct PaletteState {
     pub placeholder: &'static str,
     pub query: String,
     pub selected: usize,
+    pub scroll: super::ListScroll,
     pub all: Vec<PaletteItem>,
     pub matches: Vec<usize>,
     /// For each match: the char positions of its title that the query matched (drawn in bold accent).
@@ -116,9 +121,26 @@ impl PaletteState {
     }
 }
 
+/// Where a list's selection goes for a navigation key (arrows, Tab, Ctrl+P/N/K/J, the page and end keys); `None` for
+/// any other key. Shared by the palette and the project picker.
+pub(super) fn list_key(code: KeyCode, ctrl: bool, selected: usize, len: usize) -> Option<usize> {
+    let last = len.saturating_sub(1);
+    Some(match code {
+        KeyCode::Up => selected.saturating_sub(1),
+        KeyCode::Char('p' | 'k') if ctrl => selected.saturating_sub(1),
+        KeyCode::Down | KeyCode::Tab => (selected + 1).min(last),
+        KeyCode::Char('n' | 'j') if ctrl => (selected + 1).min(last),
+        KeyCode::PageUp => selected.saturating_sub(8),
+        KeyCode::PageDown => (selected + 8).min(last),
+        KeyCode::Home => 0,
+        KeyCode::End => last,
+        _ => return None,
+    })
+}
+
 /// How well a query matches a row: the first thing the palette sorts by (lower is better).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Quality {
+pub(super) enum Quality {
     /// The query stands at the start of a word (or each of its words does, in order), or starts a hidden word.
     Word,
     /// The query stands somewhere inside a word.
@@ -169,7 +191,7 @@ fn match_item(query: &str, it: &PaletteItem) -> Option<(Quality, i32, Vec<usize>
 
 /// `Word` or `Inside` when the query stands unbroken in `text` (or each of its words starts a later word of it), with
 /// the char positions it covers.
-fn contiguous_match(query: &str, text: &str) -> Option<(Quality, Vec<usize>)> {
+pub(super) fn contiguous_match(query: &str, text: &str) -> Option<(Quality, Vec<usize>)> {
     // One lowercase char per char, as `util::fuzzy_match` does, so positions index `text` as it is written.
     let lower = |c: char| c.to_lowercase().next().unwrap_or(c);
     let orig: Vec<char> = text.chars().collect();
@@ -379,6 +401,14 @@ impl App {
                 });
             }
         } else if let Some(p) = self.selected_project().filter(|_| !in_term) {
+            if p.claude.is_some() && self.claude_launcher().is_some() {
+                items.push(PaletteItem {
+                    title: format!("Continue claude in {}", p.name),
+                    group: "RUN",
+                    hint: String::new(),
+                    cmd: PaletteCmd::ContinueClaude(p.path.clone()),
+                });
+            }
             for (_, l) in self.quick_launchers() {
                 items.push(PaletteItem {
                     title: format!("Launch {} in {}", l.name, p.name),
@@ -511,6 +541,7 @@ impl App {
             placeholder,
             query: String::new(),
             selected: 0,
+            scroll: crate::app::ListScroll::default(),
             all,
             matches: Vec::new(),
             positions: Vec::new(),
@@ -536,6 +567,7 @@ impl App {
                 let (l, _) = &self.launchers[self.launcher_running(command)?];
                 format!("launch_split:{}", l.name)
             }
+            PaletteCmd::ContinueClaude(p) => format!("continue_claude:{}", p.display()),
             PaletteCmd::RunTask { path, command } => format!("task:{}:{command}", path.display()),
             PaletteCmd::Theme(name) => format!("theme:{name}"),
             PaletteCmd::Workspace(name) => format!("workspace:{name}"),
@@ -564,16 +596,19 @@ impl App {
     pub fn run_palette(&mut self, cmd: PaletteCmd) {
         self.remember_palette_cmd(&cmd);
         match cmd {
-            PaletteCmd::Setting(item) => {
-                self.enter_setting(item);
-                // A switch flips without its row in view: say what it is now.
-                if let SettingItem::Setting(key) = item
-                    && key.is_toggle()
-                {
+            PaletteCmd::Setting(item) => match item {
+                SettingItem::Setting(key) if key.is_toggle() => {
+                    self.enter_setting(item);
+                    // A switch flips without its row in view: say what it is now.
                     let value = self.setting_value(key).to_lowercase();
                     self.toast(ToastLevel::Info, format!("{}: {value}", setting_name_of(key)));
                 }
-            }
+                SettingItem::Setting(key) if key.enters_popup() => self.enter_setting(item),
+                // A cycling value with no popup (Prefix key, Shell, Refresh every…) opens Settings on that row
+                // instead of stepping it silently.
+                SettingItem::Setting(_) => self.open_settings_at(item),
+                other => self.enter_setting(other),
+            },
             PaletteCmd::Action(a) => self.run(a),
             PaletteCmd::GoTab(id) => {
                 if let Some(i) = self.tab_index(id) {
@@ -591,6 +626,7 @@ impl App {
                     self.launch_in_split(i);
                 }
             }
+            PaletteCmd::ContinueClaude(p) => self.continue_claude_in(Some(p)),
             PaletteCmd::RunTask { path, command } => self.run_task(path, &command),
             PaletteCmd::Theme(name) => self.set_theme(name),
             PaletteCmd::Workspace(name) => {
@@ -635,6 +671,7 @@ mod tests {
             placeholder: "",
             query: query.into(),
             selected: 0,
+            scroll: crate::app::ListScroll::default(),
             all,
             matches: Vec::new(),
             positions: Vec::new(),

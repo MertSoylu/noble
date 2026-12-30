@@ -420,8 +420,9 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
-/// A stand-in `claude` or `codex` that writes its first argument (the task) to `<dir>/<name>.args` instead of
-/// starting an agent, so the test never runs a real one. The launcher command is its path. Unix: a shell script.
+/// A stand-in `claude` or `codex` that writes its one argument (the task) to `<dir>/<name>.args` instead of
+/// starting an agent, so the test never runs a real one. Claude's session hooks (`--settings <file>`) may come before
+/// the task: the file must exist, and any other extra argument is reported in place of the task. The launcher command is its path. Unix: a shell script.
 /// Windows: a `.cmd` file, only when the path has no space (a launcher command is split at spaces).
 fn stand_in(dir: &Path, name: &str) -> Option<String> {
     let out = dir.join(format!("{name}.args"));
@@ -434,7 +435,12 @@ fn stand_in(dir: &Path, name: &str) -> Option<String> {
     } else {
         // Unix: any POSIX shell runs it; `printf '%s'` writes the argument exactly.
         let path = dir.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\nprintf '%s' \"$1\" > '{}'\n", out.display())).ok()?;
+        let text = format!(
+            "#!/bin/sh\nif [ \"$1\" = --settings ] && [ -f \"$2\" ]; then shift 2; fi\n\
+             [ $# -eq 1 ] || set -- \"$# arguments: $*\"\nprintf '%s' \"$1\" > '{}'\n",
+            out.display()
+        );
+        std::fs::write(&path, text).ok()?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
