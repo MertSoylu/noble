@@ -35,7 +35,9 @@ struct Fixture {
 
 fn fixture(name: &str, w: u16, h: u16) -> Fixture {
     let dir = TempDir::new(&format!("noble-picker-{name}"));
-    let root = dir.path().to_path_buf();
+    // macOS: the temp folder is a link (`/var` → `/private/var`) and a shell's folder is the real one. Windows keeps
+    // the plain path (the real one would start with `\\?\`).
+    let root = if cfg!(windows) { dir.path().to_path_buf() } else { std::fs::canonicalize(dir.path()).unwrap() };
     let (alpha, beta) = (root.join("alpha"), root.join("beta"));
     std::fs::create_dir_all(&alpha).unwrap();
     std::fs::create_dir_all(&beta).unwrap();
