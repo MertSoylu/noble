@@ -186,6 +186,15 @@ impl App {
                     .agent_hooks
                     .get(&pane)
                     .filter(|r| shown_state(r, self.agent_answered.get(&pane)) == Some(AgentState::NeedsYou));
+                let report = rec
+                    .is_none()
+                    .then(|| {
+                        self.panes
+                            .get(&pane)?
+                            .agent_report()
+                            .filter(|r| r.state == crate::term::pane::ReportState::Blocked)
+                    })
+                    .flatten();
                 let cwd = self.panes.get(&pane).map(|p| p.cwd()).unwrap_or_default();
                 let place = crate::projects::project_containing(&self.projects, &cwd)
                     .map(|p| p.name.clone())
@@ -201,11 +210,17 @@ impl App {
                     tab_title: self.tab_title(ti),
                     place,
                     cwd: crate::util::tilde(&cwd),
-                    since: rec.map(|r| r.ts),
+                    since: rec.map(|r| r.ts).or_else(|| report.as_ref().map(|r| r.ts)),
                     message: rec
                         .and_then(|r| r.message.clone())
+                        .or_else(|| report.as_ref().map(|r| super::agents::report_blocked_message(kind, r)))
                         .unwrap_or_else(|| format!("{who} needs your attention")),
-                    permission: rec.is_some_and(permission_record),
+                    permission: rec.is_some_and(permission_record)
+                        || (rec.is_none()
+                            && kind == "claude"
+                            && report
+                                .as_ref()
+                                .is_some_and(|r| r.kind == Some(crate::term::pane::ReportKind::Permission))),
                 });
             }
         }
@@ -274,6 +289,10 @@ impl App {
             KeyCode::Enter => {
                 if let Some(item) = items.get(at) {
                     self.inbox_jump(item.pane);
+                    return false;
+                }
+                if self.unhooked_agents() > 0 {
+                    self.open_agent_hooks();
                     return false;
                 }
                 return true;

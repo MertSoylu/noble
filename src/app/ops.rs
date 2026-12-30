@@ -364,7 +364,21 @@ impl App {
             _ => None,
         };
         let Some(pane) = super::next_waiting_agent(&order, current) else {
-            self.toast(ToastLevel::Info, "no agent is waiting");
+            match self.unhooked_agents() {
+                0 => self.toast(ToastLevel::Info, "no agent is waiting"),
+                1 => self.toast_target(
+                    ToastLevel::Info,
+                    "1 agent runs without status hooks: NOBLE cannot see when it waits · Settings → Agent status hooks",
+                    Some(super::ToastTarget::AgentHooks),
+                ),
+                n => self.toast_target(
+                    ToastLevel::Info,
+                    format!(
+                        "{n} agents run without status hooks: NOBLE cannot see when they wait · Settings → Agent status hooks"
+                    ),
+                    Some(super::ToastTarget::AgentHooks),
+                ),
+            }
             return;
         };
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.root.contains(pane))
@@ -638,12 +652,14 @@ impl App {
             return;
         }
         self.warn_full_quota(&launcher.command);
-        let command = self.shell.invocation(&launcher.command);
+        let (line, session_hooks) = self.claude_session_command(&launcher.command);
+        let command = self.shell.invocation(&line);
         // Side by side, like "Split right"; the pane remembers the launcher so a restored session runs it again.
         if let Some(new) = self.split_with(Dir::Row, Some(&command))
             && let Some(p) = self.panes.get_mut(&new)
         {
             p.launcher = Some(launcher.command.clone());
+            p.session_hooks = session_hooks;
         }
         self.note_agent_offer(&launcher.command);
     }
@@ -918,6 +934,7 @@ impl App {
         } else {
             launcher.command.clone()
         };
+        let (line, session_hooks) = self.claude_session_command(&line);
         let command = self.shell.invocation(&line);
         let before = self.tabs.len();
         self.new_tab(path, Some(&command), Some(origin));
@@ -926,6 +943,7 @@ impl App {
             && let Some(p) = self.tabs.last().map(|t| t.focus).and_then(|id| self.panes.get_mut(&id))
         {
             p.launcher = Some(launcher.command.clone());
+            p.session_hooks = session_hooks;
         }
         self.note_agent_offer(&launcher.command);
     }
@@ -1318,7 +1336,13 @@ impl App {
                 let resumed =
                     launch.as_deref().zip(resume).and_then(|(l, r)| crate::hooks::resume::resume_command(l, r));
                 // A quick-launch pane runs its command again (prepared for the current shell).
-                let command = resumed.as_deref().or(launch.as_deref()).map(|l| self.shell.invocation(l));
+                let (command, session_hooks) = match resumed.as_deref().or(launch.as_deref()) {
+                    Some(l) => {
+                        let (line, hooked) = self.claude_session_command(l);
+                        (Some(self.shell.invocation(&line)), hooked)
+                    }
+                    None => (None, false),
+                };
                 let command = command.as_deref();
                 // Never run a project launcher or resume a conversation outside its project directory.
                 let id = if let Some(Ok(id)) =
@@ -1338,6 +1362,7 @@ impl App {
                 };
                 if let Some(p) = self.panes.get_mut(&id) {
                     p.launcher = launch.clone();
+                    p.session_hooks = session_hooks;
                 }
                 // The pane keeps the conversation, so saving it again (or closing it into the reopen list) keeps it.
                 if let Some(r) = resume {

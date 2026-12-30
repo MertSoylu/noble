@@ -166,7 +166,10 @@ fn palette_hints_follow_the_view() {
     };
     assert_eq!(hooks(&app), (false, false));
     app.hooks_offer = true;
+    // Claude Code is excluded from the one-time offer (session hooks + OSC 7501 cover it); other agents keep it.
     app.agents_found = vec![noble::hooks::Agent::Claude];
+    assert_eq!(hooks(&app), (false, false));
+    app.agents_found = vec![noble::hooks::Agent::Codex];
     assert_eq!(hooks(&app), (true, true));
     app.run(Action::DismissHooksOffer);
     assert!(!app.hooks_offer);

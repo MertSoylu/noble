@@ -548,7 +548,10 @@ fn hooks_offer_notice() {
     let mut app = demo_app(120, 32);
     assert!(!render(&mut app, 120, 32).contains("Show agent status"));
     app.hooks_offer = true;
+    // Claude Code needs no global hooks (session hooks + OSC 7501), so it alone does not show the offer.
     app.agents_found = vec![noble::hooks::Agent::Claude];
+    assert!(!render(&mut app, 120, 32).contains("Show agent status"));
+    app.agents_found = vec![noble::hooks::Agent::Codex];
     let text = render(&mut app, 120, 32);
     save("hooks-offer-120x32", &text);
     // The status bar's row (H-1) under the panels' bottom border; the action buttons above it (H-3) stay whole.
@@ -568,7 +571,7 @@ fn hooks_offer_notice() {
     assert!(!render(&mut app, 120, 32).contains("Show agent status in NOBLE?"));
 
     app.hooks_offer = true;
-    app.agents_found = vec![noble::hooks::Agent::Claude];
+    app.agents_found = vec![noble::hooks::Agent::Codex];
     app.handle(AppEvent::Update(Ok("99.0.0".into())));
     let text = render(&mut app, 120, 32);
     assert!(text.contains("99.0.0") && !text.contains("Show agent status"), "{text}");
@@ -786,6 +789,7 @@ fn agent_hooks_popup_lists_every_agent() {
         assert!(text.contains(name), "{text}");
     }
     assert!(text.contains("not found") && text.contains(" on") && text.contains(" off"), "{text}");
+    assert!(text.contains("OSC 7501") && text.contains("session hooks"), "{text}");
     for (w, h) in [(80, 24), (40, 12), (30, 8)] {
         let small = render(&mut app, w, h);
         save(&format!("agent-hooks-{w}x{h}"), &small);

@@ -364,6 +364,8 @@ pub enum ToastTarget {
     /// Both ids are stable: a tab's index and a pane's place in the layout change when other tabs close. A tab
     /// or pane that has gone makes the click a plain dismiss.
     Pane { tab: TabId, pane: PaneId },
+    /// Opens the "Agent status hooks" popup (e.g. from the `jump_to_agent` notice when agents run without hooks).
+    AgentHooks,
 }
 
 pub struct Toast {
@@ -544,6 +546,8 @@ pub enum Hit {
     InboxRow(PaneId),
     /// A quick answer chip of the Agent Inbox's selected row.
     InboxAnswer(QuickAnswer),
+    /// Empty Agent Inbox prompt when open agents run without status hooks: opens the hooks popup.
+    InboxHooks,
     /// A target of an agent duel overlay (`app/duel.rs`).
     Duel(DuelHit),
 }
@@ -925,6 +929,8 @@ pub struct App {
     pub ui_state: crate::store::UiState,
     /// Latest events from the agent hooks (pane → record).
     pub agent_hooks: HashMap<PaneId, crate::hooks::HookRecord>,
+    /// Last OSC 7501 report seen per pane (`on_pty_output`), so background notifications fire once per change.
+    agent_reports: HashMap<PaneId, crate::term::pane::AgentReport>,
     /// When each pane's shell prompt last came back (Unix seconds): a hook record written
     /// until then belongs to a program that has exited (`clear_agent`).
     agent_cleared: HashMap<PaneId, i64>,
@@ -1262,6 +1268,7 @@ impl App {
             usage_history: UsageHistory::memory(),
             ui_state: crate::store::UiState::memory(),
             agent_hooks: HashMap::new(),
+            agent_reports: HashMap::new(),
             agent_cleared: HashMap::new(),
             agent_resume: HashMap::new(),
             last_agent: None,
@@ -1589,8 +1596,7 @@ impl App {
         self.send_due_git();
         self.sync_power_state();
         self.request_home_live_data();
-        let hooks_live = !self.hooks_on.is_empty() || !self.agent_hooks.is_empty();
-        if self.services.is_some() && hooks_live && self.last_hook_scan.elapsed() >= Duration::from_secs(1) {
+        if self.services.is_some() && self.hooks_live() && self.last_hook_scan.elapsed() >= Duration::from_secs(1) {
             self.last_hook_scan = now;
             let records = crate::hooks::read_records(&self.paths.data, std::process::id());
             self.apply_hook_records(records);

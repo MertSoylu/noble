@@ -68,6 +68,7 @@ impl App {
         };
         let mut clip: Option<String> = None;
         let mut signals = Vec::new();
+        let mut report_changes = Vec::new();
         // A changed progress report redraws too, also in a background tab: its busy marker is on the tab strip.
         let mut progress = false;
         for (id, pane) in &self.panes {
@@ -77,8 +78,11 @@ impl App {
                     clip = Some(c);
                 }
                 progress |= pane.take_progress_changed();
-                // An agent's own state report (OSC 7501) shows on the tab strip too.
-                progress |= pane.take_agent_report_changed();
+                // An agent's own state report (OSC 7501) shows on the tab strip too and can notify from a background tab.
+                if pane.take_agent_report_changed() {
+                    progress = true;
+                    report_changes.push((*id, visible.contains(id)));
+                }
                 let started = pane.take_started();
                 let prompt = pane.take_prompt();
                 signals.push(PaneSignal {
@@ -129,10 +133,17 @@ impl App {
                     p.ran = false;
                     p.entered.set(false);
                     p.prompted = true;
+                    p.session_hooks = false;
                 }
             }
             self.search_output(sig.id);
             self.notify(&sig);
+            if sig.cwd.is_none() {
+                self.note_typed_agent_offer(sig.id);
+            }
+        }
+        for (id, is_visible) in report_changes {
+            self.on_agent_report(id, is_visible);
         }
         // The output may have moved the link under the pointer (its highlight and ctrl+click target follow).
         self.refresh_link_hover();

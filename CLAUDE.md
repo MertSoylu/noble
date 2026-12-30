@@ -232,12 +232,19 @@ keys and the config schema, and `CONTRIBUTING.md` for the contributor guide.
   `App::agent_state` makes an agent without hooks Working while its report is busy (`pane_busy`); the title badge is
   `ui/terminal.rs` `progress_badge`, the tab's busy dot `ui/mod.rs` `tab_cell`. A busy report with no percentage spins
   through `agent_spinning` (`redraw_after`), never on battery.
-- **Agent state reports:** `term/osc.rs` stores OSC 7501 `state=<idle|working|blocked|done|error>[:app=<id>…]`
-  (`AgentReport`, `state=clear` takes it back; written by OpenCode 2's interface and Codex) in
-  `Callbacks::agent_report`, and the prompt marks clear it. The query `7501;?` is not answered (its reply is not
-  known). `App::agent_state` uses it after the hook record and before the launcher guess (`report_state`: blocked is
-  NeedsYou, done is Idle); `take_agent_report_changed` redraws in `on_pty_output`. It is OpenCode 2's only per-pane
-  state: its plugins cannot tell panes apart.
+- **Agent state reports:** `term/osc.rs` implements the OSC 7501 Program Status Protocol: `7501;?` is answered in the
+  reader path in order with other terminal replies (`STATUS_QUERY_REPLY`:
+  `ESC ]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth ST`); reports are parsed per spec
+  (value charset, sequence/field limits, whitespace trimming, last key wins, strict base64 with optional padding,
+  control characters refused, bidi/invisible characters disarmed and truncated to 120 cols) into per-id
+  `Callbacks::status_records` (capped at `MAX_STATUS_RECORDS` 256, LRU eviction, parent/child clearing and nearest
+  ancestor `app` inheritance; `claude-code` maps to `Agent::Claude`), summarized into `Callbacks::agent_report`
+  (blocked anywhere wins; otherwise the root decides, with a working child counting when the root is absent or idle).
+  RIS (`reset_modes`) and the prompt marks (`shell_prompt`) clear all records. `App::agent_state` uses it after the
+  hook record and before the launcher guess (`report_state`: blocked is NeedsYou, done is Idle); `take_agent_report_changed`
+  redraws in `on_pty_output` and `App::on_agent_report` notifies for report-only panes (no hook record; hook records
+  keep precedence and avoid duplicates; `idle` never notifies) on blocked, done and error via `App::notify`. It is
+  OpenCode 2's only per-pane state and gives hand-typed Claude Code (2.1.295+) live state without global hooks.
 - **Command blocks:** `term/blocks.rs` (pure: `CommandBlock`, the epoch and history pruning, the context line, the
   agent size cap) and `Callbacks::blocks` (`osc.rs`: `133;C` opens a block with the typed line above the cursor, `133;D`
   closes it with the exit code). Line numbers are `screen_base` based; a column change (reflow) drops every block.
@@ -252,16 +259,20 @@ keys and the config schema, and `CONTRIBUTING.md` for the contributor guide.
   `SavedNode::Leaf.resume` only when the launcher runs that agent
   (`resume_command`); `build_node` restores it through the launcher's own command, so session restore, workspaces and
   prefix `T` share it. `[terminal] resume_agents` (default on) turns both off. Home: `projects::claude_activity` stats
-  `~/.claude/projects/<claude_folder_name>` in the scan thread (never a transcript; `None` under `ai::isolated`);
-  `Hit::ClaudeContinue` runs `continue_command`.
+  `$CLAUDE_CONFIG_DIR/projects` (else `~/.claude/projects`, via `hooks::claude::config_dir`) in the scan thread (never
+  a transcript; `None` under `ai::isolated`); `Hit::ClaudeContinue` runs `continue_command`.
 - **Agent Inbox:** `app/inbox.rs` (state `InboxState` in `Overlay::Inbox`, the list `App::inbox_items`, sorted longest wait
   first, the selection follows its pane and falls back to its place: `resolve`) and `ui/inbox.rs` (drawing; rows are
-  `Hit::InboxRow(pane)`, Home's chips `Hit::Inbox`). The preview reads `Pane::live_rows` (the live screen whatever the
-  scroll offset). Quick answers are for Claude permission prompts only: `permission_record` (the record) and
-  `permission_options` (the screen shows `Do you want …` above `1. Yes` and a `No…` option, strict by design) must both
-  hold, checked again when the key is pressed; the digit sent is the one the screen shows, through `App::pane_key` (the
-  pane's normal input path, which calls `answer_prompt`). Anything else is jump only. While the inbox is open any PTY
-  output redraws (`on_pty_output`) and `redraw_after` wakes once a minute for the waiting times.
+  `Hit::InboxRow(pane)`, Home's chips `Hit::Inbox`, empty-inbox hooks prompt `Hit::InboxHooks`). The preview reads
+  `Pane::live_rows` (the live screen whatever the scroll offset). Quick answers are for Claude permission prompts only:
+  `permission_record` (or a Claude OSC 7501 `kind=permission` report) and `permission_options` (the screen shows
+  `Do you want …` above `1. Yes` and a `No…` option, strict by design) must both hold, checked again when the key is
+  pressed; the digit sent is the one the screen shows, through `App::pane_key` (the pane's normal input path, which
+  calls `answer_prompt` for hook-tracked panes only). Anything else is jump only. When empty and `App::unhooked_agents`
+  counts open hook-capable agents with no known state (no hook record, no OSC 7501 report, no session hooks and global
+  hooks off), the Inbox (and `jump_to_agent` via `ToastTarget::AgentHooks`) says so and `⏎` / click opens the hooks
+  popup. While the inbox is open any PTY output redraws (`on_pty_output`) and `redraw_after` wakes once a minute for
+  the waiting times.
 - **Agents:** `app/agents.rs` holds the hook-record and agent-session logic (`apply_hook_records`,
   `agent_sessions_by_project`, the one-time hooks offer); `app/agent_hooks.rs` holds the per-agent install state
   and the popup toggles; the state types stay in `app/mod.rs`. A key that answers a Claude prompt in the focused pane
@@ -315,7 +326,11 @@ keys and the config schema, and `CONTRIBUTING.md` for the contributor guide.
   (`ui/terminal.rs`) uses `TermPalette::resolve` every frame.
 - **Agent hooks:** `hooks/` — `mod.rs` holds what the agents share (`HookRecord` with its optional `agent`, the
   records folder, `run_cli`, `read_records`, `prune`, `remove_record`, `command_base`/`quote_for_shell`, the `Agent`
-  registry and `HOOK_ARGS`); one module per agent: `claude.rs` (`~/.claude/settings.json`), `codex.rs`
+  registry and `HOOK_ARGS`); one module per agent: `claude.rs` (`settings.json` under `$CLAUDE_CONFIG_DIR`, else
+  `~/.claude`; also `write_session_hooks` / `with_session_hooks` for `<data>/claude-hooks.json`, passed as
+  `claude --settings <file>` via `App::claude_session_command` whenever NOBLE launches Claude while global Claude hooks
+  are off and not isolated — skipped for subcommands, wrappers, `--settings`/`--bare`/`--safe-mode`, WSL or unsafe
+  paths, and setting `Pane::session_hooks` so `App::hooks_live` polls records for it), `codex.rs`
   (`hooks.json` under `$CODEX_HOME`), `copilot.rs` (its own `noble.json` under `$COPILOT_HOME/hooks`), `opencode.rs`
   (its own plugin file `plugins/noble.js`; a subagent's events come tagged `subagent: true` with `rootSessionID`, and
   `hook_arg` lets only their permission requests and answers through; its default export `{ id, setup, server }` loads
@@ -347,7 +362,10 @@ keys and the config schema, and `CONTRIBUTING.md` for the contributor guide.
   nothing, since a `code .` run in a pane leaves VS Code's terminals with the pane's ids; tmux inside a pane is not one;
   VS Code's `VSCODE_*` variables are no signal, since a pane keeps them)
   (`apply_hook_records` → `AgentState`, the record's agent names the pane; `tick` runs on every event and at least
-  every `IDLE_TICK` = 2 s, and this scan only while hooks are installed or records exist).
+  every `IDLE_TICK` = 2 s, and this scan only while `App::hooks_live` is true: global hooks on, active records, or a
+  pane with `Pane::session_hooks`). The one-time hooks offer (`missing_hooks`, `hooks_offer_notice`) excludes Claude
+  Code and triggers both on launch (`note_agent_offer`) and when another unhooked agent is recognized from hand-typed
+  pane output (`note_typed_agent_offer` in `on_pty_output`).
   `session-end` deletes the record, and the prompt signal clears the pane's agent (`App::clear_agent`; older
   records are ignored) and its window title; the launcher command only names the agent until the first prompt
   (`Pane::launch_running`). Running subagents are `<instance>-<pane>.<agent_id>.sub` marker files

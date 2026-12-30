@@ -61,8 +61,8 @@ get the whole screen: the top bar comes back while the pointer rests on the top 
 buttons, which stay clickable and draggable), the bottom bar while the prefix is armed, and a `◆ 2` chip on the top row shows the markers of the other tabs.
 Programs can rely on the usual terminal queries: synchronized output (no half-drawn frames), the pane's colors
 (OSC 4 / 10 / 11 / 12, `COLORFGBG`, color scheme notices) so AI CLIs pick the right light or dark theme, focus
-reports, XTVERSION, DECRQM, the kitty keyboard protocol (flag 1 only, one flag stack per screen) and, on Windows,
-ConPTY's win32-input-mode.
+reports, XTVERSION, DECRQM, the Program Status Protocol (OSC 7501), the kitty keyboard protocol (flag 1 only, one
+flag stack per screen) and, on Windows, ConPTY's win32-input-mode.
 
 </td>
 <td width="50%" valign="top">
@@ -466,18 +466,21 @@ NOBLE has to see Shift itself: it works when the outer terminal supports the kit
 Ghostty, WezTerm or foot), which NOBLE turns on at startup and off on exit. Any other terminal sends NOBLE a plain
 Enter, which submits.
 
-- **Real state for each agent:** Claude Code, Codex, GitHub Copilot and OpenCode report their prompts, answers,
-  permission requests and, where the agent has them, errors, through their own hooks. Antigravity CLI and Cursor CLI
-  report work and the end of a turn, but no permission requests (see their bullets below). Turn them on in
+- **Real state for each agent:** Claude Code started by NOBLE gets session-only hooks automatically (via `--settings`,
+  without editing `~/.claude/settings.json`), and a `claude` typed by hand reports its state through OSC 7501. Codex,
+  GitHub Copilot and OpenCode 1.x report their prompts, answers, permission requests and, where the agent has them,
+  errors through their own hooks (Codex and OpenCode 2 also report via OSC 7501). Antigravity CLI and Cursor CLI
+  report work and the end of a turn, but no permission requests (see their bullets below). Turn global hooks on in
   **Settings → Terminal → Agent status hooks** (listed when an agent is installed here). The state shows on the tab
   dots, in each pane's title and on Home, and **prefix `a`** jumps to the next agent waiting for you.
 - **Conversations come back:** with **Resume agent conversations** on (the default), a restored, saved or reopened pane
   whose launcher is an agent starts it again on its last conversation: `claude --resume <id>`, `codex resume <id>`,
-  `copilot --resume=<id>`, `opencode --session <id>` or `agy --conversation <id>`. The id comes from that agent's hooks,
-  so they must be on for it. A Cursor CLI pane starts a new chat: NOBLE keeps no id that `cursor-agent --resume` is
-  confirmed to take.
+  `copilot --resume=<id>`, `opencode --session <id>` or `agy --conversation <id>`. Claude Code started by NOBLE gets
+  the session id from its session hooks automatically; the other agents need their global hooks on. A Cursor CLI pane
+  starts a new chat: NOBLE keeps no id that `cursor-agent --resume` is confirmed to take.
   A shell pane where you typed `claude` by hand restores as a plain shell. The Home card's `↻ Continue claude · 2h ago`
-  chip runs `claude --continue` in a project and needs no hooks.
+  chip runs `claude --continue` in a project (reading `$CLAUDE_CONFIG_DIR/projects`, else `~/.claude/projects`) and
+  needs no hooks.
 - **Command blocks:** a PowerShell, bash 4.4+, zsh or fish pane marks where each command starts and ends, and NOBLE
   keeps the last 200 per pane. Jump to the previous or next command, copy the last output, or click a `✗` badge to go
   to a failed one. cmd.exe sends no marks, and bash 3.2 no command-start mark (OSC 133;C): these actions do
@@ -537,17 +540,22 @@ Enter, which submits.
 
 <br>
 
-Without help NOBLE can only guess whether an agent is busy. Turn on **Settings → Terminal → Agent status hooks**:
-NOBLE opens a popup with one row per agent it found on this machine (**Claude Code**, **Codex**, **GitHub Copilot**,
-**OpenCode**, **Antigravity CLI** and **Cursor CLI**; a row that is not found is shown as such). Click a row, or press
-⏎ or space on it, to install or remove that agent's hooks. The first time you launch an agent that has no hooks yet, NOBLE offers to turn them
-on for every agent it found. Installing keeps the hooks you already have and writes a backup of the settings file
-the first time; turning the hooks off removes only NOBLE's entries (Copilot: its own `noble.json`; OpenCode: its
-own plugin file).
+Without hooks or OSC 7501 reports NOBLE can only guess whether an agent is busy. **Claude Code** needs no global
+setup: when NOBLE starts Claude (launchers, splits, continue, session restore, workspaces, reopened tabs and duels)
+and global Claude hooks are off, NOBLE passes a session-only settings file (`claude --settings <file>`) from its own
+data folder, giving full state, conversation resume and peer notes without touching `~/.claude/settings.json`; a
+`claude` typed by hand reports its state through OSC 7501, and global Claude hooks are only needed for conversation
+resume and peer notes on hand-typed sessions. For the other agents, turn on **Settings → Terminal → Agent status
+hooks**: NOBLE opens a popup with one row per agent it found on this machine (**Claude Code**, **Codex**, **GitHub
+Copilot**, **OpenCode**, **Antigravity CLI** and **Cursor CLI**; a row that is not found is shown as such). Click a
+row, or press ⏎ or space on it, to install or remove that agent's global hooks. The first time you start or type an
+agent other than Claude whose state NOBLE cannot see yet, NOBLE offers to turn them on for every other agent it
+found. Installing keeps the hooks you already have and writes a backup of the settings file the first time; turning
+the hooks off removes only NOBLE's entries (Copilot: its own `noble.json`; OpenCode: its own plugin file).
 
 | Agent | Settings file (Windows, Linux and macOS alike) |
 |---|---|
-| Claude Code | `~/.claude/settings.json` |
+| Claude Code | `settings.json` in `$CLAUDE_CONFIG_DIR` when set, else `~/.claude` (optional: NOBLE passes session hooks on launch) |
 | Codex | `hooks.json` in `$CODEX_HOME` when set to an existing folder, else `~/.codex` |
 | GitHub Copilot | `noble.json` in `$COPILOT_HOME/hooks` when set, else `~/.copilot/hooks` |
 | OpenCode | `plugins/noble.js` in `$XDG_CONFIG_HOME/opencode` when set, else `~/.config/opencode` |
@@ -564,11 +572,17 @@ it writes nothing, and neither does a hook in another terminal application that 
 started with `code .` from a pane) (Antigravity CLI and Cursor CLI still get their JSON reply on stdout).
 The hooks apply to sessions started after the install: restart an agent that is already running.
 
-- **Claude Code:** also reports a failed turn (`StopFailure`: an API error or a rate limit) as an error, and a permission request
-  as "needs you" at once. The notifications name the request: "Claude asks to run Bash", "Claude asks a question".
-  An Esc interrupt sends no event (Claude's stop does not run on an interrupt), so an interrupted session stays
-  **working** until its next prompt. NOBLE cannot tell that from a turn still running, and does not use Claude Code's
-  OSC 9;4 progress report for it: Claude Code sends that report only in some terminals (not under Windows Terminal, for one).
+- **Claude Code:** works out of the box without editing `~/.claude/settings.json`. When NOBLE launches Claude and
+  global Claude hooks are off, NOBLE passes its hooks for that session only with `--settings` (never added to
+  `claude attach` or other subcommands, or commands that already pass `--settings`, `--bare` or `--safe-mode`); while
+  global hooks are on, no `--settings` is added so no event runs twice. A `claude` typed by hand reports its live
+  state (including permission, question and auth prompts) through OSC 7501, and only conversation resume and the
+  automatic peer note need global hooks. Also reports a failed turn (`StopFailure`: an API error or a rate limit) as
+  an error, and a permission request as "needs you" at once. The notifications name the request: "Claude asks to run
+  Bash", "Claude asks a question". An Esc interrupt sends no event (Claude's stop does not run on an interrupt), so an
+  interrupted session stays **working** until its next prompt. NOBLE cannot tell that from a turn still running, and
+  does not use Claude Code's OSC 9;4 progress report for it: Claude Code sends that report only in some terminals (not
+  under Windows Terminal, for one).
 - **Codex:** Codex runs user-level hooks only after you trust them once. After an install NOBLE says
   "Codex: open /hooks once to trust NOBLE's hooks"; open `/hooks` in Codex and trust them. NOBLE cannot do this for you.
 - **GitHub Copilot:** NOBLE's hooks are in its own file, `noble.json`. Turning them off deletes that file when nothing else is in it; otherwise NOBLE removes only its own entries. Copilot's subagent start has no id that pairs with its subagent stop, so NOBLE does not count Copilot's subagents: a running subagent does not keep the session working. An older NOBLE's subagent entries are removed on the next start.
@@ -621,7 +635,9 @@ number), its project, what it asks (`Claude asks to run Bash`) and how long it h
 on top. The selected row also shows the last lines of that pane's screen, so you see what you would approve. `↑↓`
 select, `⏎` (or a click on the selected row) goes to the pane, `esc` closes; a click on another row selects it. The
 list follows the records while it is open: an agent that stops waiting leaves it, and the selection stays on its agent
-or at its place. With nothing waiting it reads "No agent is waiting for you".
+or at its place. With nothing waiting it reads "No agent is waiting for you" — or, when open agents run without status
+hooks and have no OSC 7501 state report, says how many cannot be seen and lets `⏎` (or a click) open the hooks popup
+(prefix `a` gives the same hint).
 
 Quick answers exist for one case only: **a Claude Code permission prompt that the pane still shows**. `y` answers
 yes and `n` answers no (the `y yes` / `n no` chips do the same by mouse). NOBLE types the number that the dialog shows

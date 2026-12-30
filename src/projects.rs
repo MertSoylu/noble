@@ -192,13 +192,18 @@ fn last_active(git_dir: &Path) -> Option<SystemTime> {
         .max()
 }
 
-/// `~/.claude/projects`, where Claude Code keeps one folder per project. `None` without a home folder and when
-/// `ai::isolated` is set (a test must not look at the user's Claude folders).
+/// `$CLAUDE_CONFIG_DIR/projects` (else `~/.claude/projects`), where Claude Code keeps one folder per project. `None`
+/// without a home folder and when `ai::isolated` is set (a test must not look at the user's Claude folders).
 pub fn claude_projects_dir() -> Option<PathBuf> {
     if crate::ai::isolated() {
         return None;
     }
-    Some(dirs::home_dir()?.join(".claude").join("projects"))
+    claude_projects_dir_in(std::env::var_os("CLAUDE_CONFIG_DIR").as_deref(), dirs::home_dir())
+}
+
+/// `claude_projects_dir` for a given `CLAUDE_CONFIG_DIR` value and home folder (without the isolation check).
+pub(crate) fn claude_projects_dir_in(env: Option<&std::ffi::OsStr>, home: Option<PathBuf>) -> Option<PathBuf> {
+    crate::hooks::claude::config_dir(env, home).map(|dir| dir.join("projects"))
 }
 
 /// The name Claude Code gives a project's folder under `~/.claude/projects`: every character that is not an ASCII
@@ -1264,6 +1269,17 @@ mod tests {
         assert!(control_ran.contains(&"fsmonitor"), "the control run should show the hazard: {control_ran:?}");
         assert!(info.is_some(), "a background status still runs without the repo's programs");
         assert!(guarded_ran.is_empty(), "the repository's own config ran {guarded_ran:?}");
+    }
+
+    #[test]
+    fn claude_projects_dir_honors_claude_config_dir() {
+        let home = Some(PathBuf::from("/home/me"));
+        assert_eq!(claude_projects_dir_in(None, home.clone()), Some(PathBuf::from("/home/me/.claude/projects")));
+        assert_eq!(
+            claude_projects_dir_in(Some(std::ffi::OsStr::new("/srv/claude")), home),
+            Some(PathBuf::from("/srv/claude/projects"))
+        );
+        assert_eq!(claude_projects_dir_in(None, None), None);
     }
 }
 

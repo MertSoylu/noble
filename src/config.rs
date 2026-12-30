@@ -265,6 +265,9 @@ scrollback = 5000
 restore_session = true   # save tabs on exit, restore them at startup
 resume_agents = true     # restored agent panes resume their conversation (claude --resume, codex resume, copilot --resume=, opencode --session, agy --conversation)
 pane_messages = true     # agents in one tab can message each other: `noble panes`, `noble send <pane> "<text>"`
+# Claude Code started by NOBLE gets session hooks automatically (state, resume and peer notes without touching
+# ~/.claude/settings.json); hand-typed `claude` reports state via OSC 7501, so global hooks in Settings are
+# optional for Claude (needed only for resume and peer notes on hand-typed sessions, and for the other agents).
 copy_on_select = true    # copy mouse-selected text to the clipboard
 osc52_write = true       # programs in a pane may set the clipboard (OSC 52); false ignores them
 tab_follows_cwd = true   # name a tab after its current folder (false: the folder it was opened in)

@@ -321,6 +321,13 @@ pub fn render(f: &Facts) -> String {
         if let Some(path) = &h.settings {
             line(&mut out, "  settings", &util::tilde(path));
         }
+        if h.agent == Agent::Claude && h.state == Hooks::NotInstalled {
+            line(
+                &mut out,
+                "  note",
+                "NOBLE passes session hooks when starting Claude; hand-typed claude uses OSC 7501 (global hooks add resume and peer notes)",
+            );
+        }
     }
 
     section(&mut out, "AI providers");
@@ -619,8 +626,32 @@ mod tests {
         for (state, expected) in cases {
             let mut facts = sample();
             facts.hooks = hooks_all(state);
-            assert!(has_line(&render(&facts), expected), "{state:?}");
+            let text = render(&facts);
+            assert!(has_line(&text, expected), "{state:?}:\n{text}");
+            if state == Hooks::NotInstalled {
+                assert!(text.contains("OSC 7501") && text.contains("session hooks"), "{text}");
+            }
         }
+    }
+
+    #[test]
+    fn claude_config_dir_moves_doctor_settings_path() {
+        let dir = TempDir::new("noble-doctor-claude-dir");
+        let custom = dir.0.join("custom-claude");
+        std::fs::create_dir_all(&custom).unwrap();
+        let settings = custom.join("settings.json");
+        crate::hooks::claude::install(&settings, "noble").unwrap();
+        let paths = Paths { config: dir.0.join("config.toml"), data: dir.0.join("data") };
+        let scope = Scope {
+            home: Some(dir.0.clone()),
+            system: true,
+            gh_auth: false,
+            env: crate::hooks::HookEnv { claude_config_dir: Some(custom.into_os_string()), ..Default::default() },
+        };
+        let facts = gather(&paths, &scope);
+        let claude = facts.hooks.iter().find(|h| h.agent == Agent::Claude).unwrap();
+        assert_eq!(claude.state, Hooks::Installed);
+        assert_eq!(claude.settings.as_deref(), Some(settings.as_path()));
     }
 
     #[test]

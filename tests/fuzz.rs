@@ -377,7 +377,7 @@ fn key_encoding_never_panics() {
 fn terminal_queries_never_panic() {
     use noble::term::colors::{ColorReport, OscScan, SharedColors, Terminator};
     use noble::term::pane::{Callbacks, feed};
-    const BITS: [&str; 66] = [
+    const BITS: [&str; 76] = [
         "\x1b[?9001h",
         "\x1b[?9001l",
         "\x1b[?9001$p",
@@ -410,6 +410,16 @@ fn terminal_queries_never_panic() {
         "\x1b]9;4;\x07",
         "\x1b]9;4;9;4\x07",
         "\x1b]9;4;0\x07",
+        "\x1b]7501;?\x1b\\",
+        "\x1b]7501;state=working:app=claude-code:id=a/b:progress=50\x1b\\",
+        "\x1b]7501;state=blocked:kind=permission:id=a/b:msg=aGVsbG8=\x07",
+        "\x1b]7501;state=clear:id=a\x1b\\",
+        "\x1b]7501;state=clear\x07",
+        "\x1b]7501;state=done:msg=YQ===\x07",
+        "\x1b]7501;state=error:id=/bad//id:msg=Cg==\x1b\\",
+        "\x1b]7501;state=idle:app=bad,app:title=aGVsbG8\x07",
+        "\x1b]7501;badpair:state=working:state=done\x1b\\",
+        "\x1b]7501;aaaaaaaaaaaaaaaaa=1:state=idle\x07",
         "\x1b]104\x07",
         "\x1b]11;#zzzz\x07",
         "\x1b]",

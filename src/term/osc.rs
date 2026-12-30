@@ -45,9 +45,14 @@ pub struct Callbacks {
     /// `progress` changed since the app last took the flag (`Pane::take_progress_changed`): the pane's title and
     /// tab need a redraw.
     pub progress_changed: bool,
-    /// The state the agent in the pane reported itself with OSC 7501 (see `AgentReport`). Cleared by `state=clear` and
-    /// by the next prompt mark (`shell_prompt`), like `progress`.
+    /// The summarized state the agent in the pane reported itself with OSC 7501 (see `AgentReport`), derived from
+    /// `status_records`. Cleared by `state=clear`, RIS (`reset_modes`) and the next prompt mark (`shell_prompt`).
     pub agent_report: Option<AgentReport>,
+    /// Per-id OSC 7501 records (`""` is the root record), capped at `MAX_STATUS_RECORDS` (evicting the least recently
+    /// updated).
+    status_records: std::collections::BTreeMap<String, StatusRecord>,
+    /// Monotonic counter for OSC 7501 record updates (eviction order and tie-breaking).
+    status_seq: u64,
     /// `agent_report` changed since the app last took the flag (`Pane::take_agent_report_changed`).
     pub agent_report_changed: bool,
     /// OSC 8 links (newest last, capped in number).
@@ -130,7 +135,7 @@ impl Callbacks {
         // The program that reported its progress has exited with the prompt (a bar left behind would read as busy).
         self.store_progress(None);
         // So has the agent that reported its state.
-        self.store_agent_report(None);
+        self.clear_status_reports();
         // A program that exited without popping its keyboard flags must not leave the shell with CSI u keys, and the
         // ask that went with it must not make the shell's Shift+Enter a CSI u either (`kitty_asked`).
         self.kitty = Default::default();
@@ -200,59 +205,335 @@ impl Progress {
     }
 }
 
-/// An agent's own report of its state: `OSC 7501 ; state=<state>[:<key>=<value>…]`, ended by BEL or ST. OpenCode 2's
-/// terminal interface and Codex write it to the pane (seen: `state=idle:app=opencode`,
-/// `state=working:id=<session>:app=opencode:title=<base64>`, `state=working:app=codex`, `state=done:app=codex`); it is
-/// the per-pane signal of an agent whose hooks cannot name the pane (OpenCode 2 runs its plugins in a background service
-/// that every terminal shares). `state=clear` takes the report back. Only `state` and `app` are read. The query
-/// `7501;?` (Claude Code, Antigravity and OpenCode ask it) is not answered: its reply format is not known.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Reply to the OSC 7501 feature detection query (`ESC ] 7501 ; ? ST`).
+pub const STATUS_QUERY_REPLY: &[u8] =
+    b"\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\";
+
+/// OSC 7501 limits from the Program Status Protocol specification.
+const MAX_STATUS_SEQ: usize = 4096;
+/// Longest payload after `ESC ] 7501 ;` (7 bytes) and before `ESC \` (2 bytes).
+const MAX_STATUS_PAYLOAD: usize = MAX_STATUS_SEQ - 9;
+const MAX_STATUS_KEY: usize = 16;
+const MAX_STATUS_MSG_ENCODED: usize = 2732;
+const MAX_STATUS_MSG_DECODED: usize = 2048;
+const MAX_STATUS_TITLE_ENCODED: usize = 256;
+const MAX_STATUS_TITLE_DECODED: usize = 192;
+const MAX_STATUS_APP: usize = 32;
+const MAX_STATUS_ID: usize = 128;
+const MAX_STATUS_SEGMENT: usize = 32;
+const MAX_STATUS_DEPTH: usize = 8;
+/// Maximum number of per-id records stored per pane (the spec's limit; least recently updated is evicted).
+pub const MAX_STATUS_RECORDS: usize = 256;
+
+/// Summarized OSC 7501 Program Status Protocol report for a pane, computed from the pane's per-id records.
+/// Blocked anywhere wins (needs you); otherwise the root record decides (a working child counts while the root has
+/// no active state saying otherwise). `app` is resolved via nearest-ancestor inheritance.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AgentReport {
     pub state: ReportState,
-    /// The agent the `app` field names, when NOBLE knows it (`hooks::Agent::from_id`).
+    /// Why a `Blocked` record waits (`permission`, `question`, `auth`), `None` otherwise.
+    pub kind: Option<ReportKind>,
+    /// The agent the `app` field names (including ancestor inheritance), when NOBLE knows it (`report_agent`).
     pub app: Option<crate::hooks::Agent>,
+    /// Sanitized, truncated single-line message from the winning record's `msg` field, when present.
+    pub msg: Option<String>,
+    /// When the winning record entered its current state (Unix seconds).
+    pub ts: i64,
 }
 
-/// The states of an OSC 7501 report. `idle` and `working` were seen from OpenCode 2.3 and Codex 0.169, `done` from
-/// Codex; `blocked` and `error` are the other names in their programs and are not verified live.
+/// The states of an OSC 7501 report.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReportState {
-    /// `idle`: waiting for a prompt.
+    /// `idle`: at rest, waiting for the user's next instruction.
     Idle,
     /// `working`: running a turn.
     Working,
-    /// `blocked`: waiting for the user (a permission, a question).
+    /// `blocked`: waiting for the user (a permission, a question, or authentication).
     Blocked,
-    /// `done`: the turn finished.
+    /// `done`: finished a piece of work.
     Done,
-    /// `error`: the turn failed.
+    /// `error`: failed and stopped.
     Error,
 }
 
-impl AgentReport {
-    /// The report in an OSC 7501 payload (the text after `7501;`). `Some(None)` for `state=clear`; `None` for the
-    /// query (`?`), a missing or unknown state, or anything else that changes nothing.
-    fn parse(payload: &str) -> Option<Option<AgentReport>> {
-        let mut state = None;
-        let mut app = None;
-        for field in payload.trim().split(':') {
-            match field.split_once('=') {
-                Some(("state", value)) => state = Some(value.trim()),
-                Some(("app", value)) => app = crate::hooks::Agent::from_id(value.trim()),
-                _ => {}
-            }
-        }
-        let state = match state? {
-            "clear" => return Some(None),
-            "idle" => ReportState::Idle,
-            "working" => ReportState::Working,
-            "blocked" => ReportState::Blocked,
-            "done" => ReportState::Done,
-            "error" => ReportState::Error,
-            _ => return None,
-        };
-        Some(Some(AgentReport { state, app }))
+/// Why a `Blocked` OSC 7501 record is waiting on the user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReportKind {
+    Permission,
+    Question,
+    Auth,
+}
+
+/// One stored OSC 7501 record for a specific `id` (`""` for the root record).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct StatusRecord {
+    state: ReportState,
+    kind: Option<ReportKind>,
+    #[allow(dead_code)]
+    progress: Option<u8>,
+    app: Option<String>,
+    #[allow(dead_code)]
+    title: Option<String>,
+    msg: Option<String>,
+    seq: u64,
+    ts: i64,
+}
+
+/// Maps an OSC 7501 `app` identifier to a NOBLE `Agent`: the known hook ids plus `claude-code`.
+pub fn report_agent(app: &str) -> Option<crate::hooks::Agent> {
+    match app {
+        "claude-code" => Some(crate::hooks::Agent::Claude),
+        other => crate::hooks::Agent::from_id(other),
     }
+}
+
+/// Result of parsing an OSC 7501 report payload (after `7501;`).
+#[derive(Debug, PartialEq, Eq)]
+enum ParsedStatus {
+    Clear {
+        id: String,
+    },
+    Set {
+        id: String,
+        state: ReportState,
+        kind: Option<ReportKind>,
+        progress: Option<u8>,
+        app: Option<String>,
+        title: Option<String>,
+        msg: Option<String>,
+    },
+}
+
+/// Whether `b` is in the OSC 7501 value character set `[A-Za-z0-9_.,+/=-]`.
+fn is_status_value_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b',' | b'+' | b'/' | b'=' | b'-')
+}
+
+/// Whether `b` is in the OSC 7501 `id` segment and `app` character set `[A-Za-z0-9_.+-]`.
+fn is_status_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'+' | b'-')
+}
+
+/// Checks the OSC 7501 `id` length and depth limits (breaking any limit discards the whole report).
+fn check_status_id_limits(raw: &[u8]) -> bool {
+    if raw.len() > MAX_STATUS_ID {
+        return false;
+    }
+    let mut segments = 0usize;
+    for seg in raw.split(|&b| b == b'/') {
+        segments += 1;
+        if segments > MAX_STATUS_DEPTH || seg.len() > MAX_STATUS_SEGMENT {
+            return false;
+        }
+    }
+    true
+}
+
+/// Validates an OSC 7501 `id` against `segment ("/" segment)*`, `segment := [A-Za-z0-9_.+-]{1,32}`, max 8 levels,
+/// max 128 bytes.
+fn valid_status_id(raw: &[u8]) -> Option<String> {
+    if raw.is_empty() || !check_status_id_limits(raw) {
+        return None;
+    }
+    for seg in raw.split(|&b| b == b'/') {
+        if seg.is_empty() || !seg.iter().all(|&b| is_status_ident_byte(b)) {
+            return None;
+        }
+    }
+    std::str::from_utf8(raw).ok().map(str::to_string)
+}
+
+/// Strict standard base64 decoder for OSC 7501 `msg` and `title`: optional `=` padding only at the end, valid UTF-8,
+/// decoded length capped at `max_decoded`, and no control characters (`U+0000..=U+001F`, `U+007F`, `U+0080..=U+009F`).
+fn decode_status_base64(raw: &[u8], max_decoded: usize) -> Option<String> {
+    fn val(c: u8) -> Option<u32> {
+        Some(match c {
+            b'A'..=b'Z' => (c - b'A') as u32,
+            b'a'..=b'z' => (c - b'a' + 26) as u32,
+            b'0'..=b'9' => (c - b'0' + 52) as u32,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        })
+    }
+    if raw.is_empty() {
+        return Some(String::new());
+    }
+    let pad = raw.iter().rev().take_while(|&&b| b == b'=').count();
+    if pad > 2 {
+        return None;
+    }
+    let data = &raw[..raw.len() - pad];
+    if data.contains(&b'=') {
+        return None;
+    }
+    if pad > 0 && !raw.len().is_multiple_of(4) {
+        return None;
+    }
+    if data.len() % 4 == 1 {
+        return None;
+    }
+    let decoded_len = (data.len() / 4) * 3
+        + match data.len() % 4 {
+            2 => 1,
+            3 => 2,
+            _ => 0,
+        };
+    if decoded_len > max_decoded {
+        return None;
+    }
+    let mut out = Vec::with_capacity(decoded_len);
+    for chunk in data.chunks(4) {
+        let mut acc = 0u32;
+        for (i, &c) in chunk.iter().enumerate() {
+            acc |= val(c)? << (18 - 6 * i);
+        }
+        out.push((acc >> 16) as u8);
+        if chunk.len() > 2 {
+            out.push((acc >> 8) as u8);
+        }
+        if chunk.len() > 3 {
+            out.push(acc as u8);
+        }
+    }
+    let text = String::from_utf8(out).ok()?;
+    if text.chars().any(char::is_control) {
+        return None;
+    }
+    Some(text)
+}
+
+/// Disarms bidi overrides and invisible formatting characters in untrusted status text, collapses whitespace, and
+/// truncates to 120 display columns. Returns `None` when nothing visible remains.
+pub fn sanitize_status_text(text: &str) -> Option<String> {
+    let cleaned: String = text
+        .chars()
+        .filter(|&c| {
+            !c.is_control()
+                && !matches!(
+                    c,
+                    '\u{00AD}'
+                        | '\u{061C}'
+                        | '\u{180E}'
+                        | '\u{200B}'..='\u{200F}'
+                        | '\u{202A}'..='\u{202E}'
+                        | '\u{2060}'..='\u{206F}'
+                        | '\u{FEFF}'
+                        | '\u{FFF9}'..='\u{FFFB}'
+                        | '\u{E0000}'..='\u{E007F}'
+                )
+        })
+        .collect();
+    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!collapsed.is_empty()).then(|| util::truncate(&collapsed, 120))
+}
+
+/// Parses an OSC 7501 report payload (the bytes after `7501;`). Returns `None` when the report breaks any limit,
+/// has invalid base64 / UTF-8 / control characters, has an invalid `id`, or has a missing/unrecognized `state`.
+fn parse_status_report(payload: &[u8]) -> Option<ParsedStatus> {
+    if payload.is_empty() || payload.len() > MAX_STATUS_PAYLOAD {
+        return None;
+    }
+    let mut state_raw: Option<&[u8]> = None;
+    let mut id_raw: Option<&[u8]> = None;
+    let mut kind_raw: Option<&[u8]> = None;
+    let mut progress_raw: Option<&[u8]> = None;
+    let mut app_raw: Option<&[u8]> = None;
+    let mut title_raw: Option<&[u8]> = None;
+    let mut msg_raw: Option<&[u8]> = None;
+
+    for pair in payload.split(|&b| b == b':') {
+        let Some(eq) = pair.iter().position(|&b| b == b'=') else { continue };
+        let key = pair[..eq].trim_ascii();
+        let val = pair[eq + 1..].trim_ascii();
+        // A key over the limit discards the whole report.
+        if key.len() > MAX_STATUS_KEY {
+            return None;
+        }
+        // A malformed pair (empty key, non-[a-z] key, or a byte outside the value set) is skipped.
+        if key.is_empty() || !key.iter().all(u8::is_ascii_lowercase) || !val.iter().all(|&b| is_status_value_byte(b)) {
+            continue;
+        }
+        match key {
+            b"state" => state_raw = Some(val),
+            b"id" => {
+                if !check_status_id_limits(val) {
+                    return None;
+                }
+                id_raw = Some(val);
+            }
+            b"kind" => kind_raw = Some(val),
+            b"progress" => progress_raw = Some(val),
+            b"app" => {
+                if val.len() > MAX_STATUS_APP {
+                    return None;
+                }
+                app_raw = Some(val);
+            }
+            b"msg" => {
+                if val.len() > MAX_STATUS_MSG_ENCODED {
+                    return None;
+                }
+                msg_raw = Some(val);
+            }
+            b"title" => {
+                if val.len() > MAX_STATUS_TITLE_ENCODED {
+                    return None;
+                }
+                title_raw = Some(val);
+            }
+            // Unknown keys MUST be ignored.
+            _ => {}
+        }
+    }
+
+    let msg = match msg_raw {
+        Some(raw) => sanitize_status_text(&decode_status_base64(raw, MAX_STATUS_MSG_DECODED)?),
+        None => None,
+    };
+    let title = match title_raw {
+        Some(raw) => sanitize_status_text(&decode_status_base64(raw, MAX_STATUS_TITLE_DECODED)?),
+        None => None,
+    };
+
+    let id = match id_raw {
+        None => String::new(),
+        Some(raw) => valid_status_id(raw)?,
+    };
+    let state = match state_raw? {
+        b"clear" => return Some(ParsedStatus::Clear { id }),
+        b"idle" => ReportState::Idle,
+        b"working" => ReportState::Working,
+        b"blocked" => ReportState::Blocked,
+        b"done" => ReportState::Done,
+        b"error" => ReportState::Error,
+        _ => return None,
+    };
+    let kind = if state == ReportState::Blocked {
+        match kind_raw {
+            Some(b"permission") => Some(ReportKind::Permission),
+            Some(b"question") => Some(ReportKind::Question),
+            Some(b"auth") => Some(ReportKind::Auth),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let progress = if matches!(state, ReportState::Working | ReportState::Blocked) {
+        progress_raw
+            .filter(|r| !r.is_empty() && r.iter().all(u8::is_ascii_digit))
+            .and_then(|r| std::str::from_utf8(r).ok()?.parse::<u8>().ok())
+            .filter(|&n| n <= 100)
+    } else {
+        None
+    };
+    // An `app` value outside `[A-Za-z0-9_.+-]{1,32}` is treated as absent (length > 32 was already rejected above).
+    let app = app_raw
+        .filter(|r| !r.is_empty() && r.iter().all(|&b| is_status_ident_byte(b)))
+        .and_then(|r| std::str::from_utf8(r).ok())
+        .map(str::to_string);
+
+    Some(ParsedStatus::Set { id, state, kind, progress, app, title, msg })
 }
 
 impl crate::vt100::Callbacks for Callbacks {
@@ -306,12 +587,8 @@ impl crate::vt100::Callbacks for Callbacks {
             }
             // OSC 9;4;<state>[;<progress>]: ConEmu's progress report (`Progress`). It is no notification.
             [b"9", b"4", state, rest @ ..] => self.set_progress(state, rest.first().copied()),
-            // OSC 7501;state=…: an agent's report of its own state (`AgentReport`).
-            [b"7501", rest @ ..] => {
-                if let Some(next) = AgentReport::parse(&join(rest)) {
-                    self.store_agent_report(next);
-                }
-            }
+            // OSC 7501;?: feature detection query; OSC 7501;state=…: Program Status Protocol report.
+            [b"7501", rest @ ..] => self.handle_status_osc(rest),
             // OSC 9;<text>: iTerm2-style notification. Numeric subcodes (other ConEmu
             // extensions) are not notifications.
             [b"9", rest @ ..] if !rest.is_empty() && !rest[0].iter().all(u8::is_ascii_digit) => {
@@ -554,13 +831,15 @@ impl Callbacks {
         }
     }
 
-    /// A full reset (RIS) or the end of the program: the modes it set are gone, an open block is over.
+    /// A full reset (RIS) or the end of the program: the modes it set are gone, an open block is over, and every
+    /// OSC 7501 status record is cleared.
     pub fn reset_modes(&mut self) {
         self.tracked_modes.clear();
         self.sync_since = None;
         self.held_since = None;
         self.kitty = Default::default();
         self.kitty_asked = false;
+        self.clear_status_reports();
         // `win32_input` is deliberately kept: ConPTY asked for it once at startup, not the program (see the field).
     }
 
@@ -696,10 +975,129 @@ impl Callbacks {
         }
     }
 
-    /// Stores an agent's state report and flags the change when it differs from the stored one.
+    /// Handles an OSC 7501 sequence: answers `?` feature detection in order with other terminal replies, or parses
+    /// and applies a status report / clear.
+    fn handle_status_osc(&mut self, rest: &[&[u8]]) {
+        if rest == [b"?"] {
+            self.responses.extend_from_slice(STATUS_QUERY_REPLY);
+            return;
+        }
+        let payload_len = rest.iter().map(|p| p.len()).sum::<usize>() + rest.len().saturating_sub(1);
+        if payload_len == 0 || payload_len > MAX_STATUS_PAYLOAD {
+            return;
+        }
+        let payload = rest.join(&b';');
+        let Some(parsed) = parse_status_report(&payload) else { return };
+        match parsed {
+            ParsedStatus::Clear { id } => {
+                if id.is_empty() {
+                    self.status_records.clear();
+                } else {
+                    let prefix = format!("{id}/");
+                    self.status_records.retain(|k, _| k != &id && !k.starts_with(&prefix));
+                }
+            }
+            ParsedStatus::Set { id, state, kind, progress, app, title, msg } => {
+                // Keep the original wait timestamp when the same record re-reports the same state/kind/msg.
+                let ts = self
+                    .status_records
+                    .get(&id)
+                    .filter(|old| old.state == state && old.kind == kind && old.msg == msg)
+                    .map_or_else(util::unix_now, |old| old.ts);
+                self.status_seq += 1;
+                if !self.status_records.contains_key(&id)
+                    && self.status_records.len() >= MAX_STATUS_RECORDS
+                    && let Some(oldest) = self.status_records.iter().min_by_key(|(_, r)| r.seq).map(|(k, _)| k.clone())
+                {
+                    self.status_records.remove(&oldest);
+                }
+                self.status_records
+                    .insert(id, StatusRecord { state, kind, progress, app, title, msg, seq: self.status_seq, ts });
+            }
+        }
+        let next = self.summarize_status();
+        self.store_agent_report(next);
+    }
+
+    /// Resolves `app` for record `id` by walking up its parent chain (`a/b/c` → `a/b` → `a` → root `""`).
+    fn resolve_status_app(&self, id: &str) -> Option<crate::hooks::Agent> {
+        let mut cur: Option<&str> = Some(id);
+        while let Some(key) = cur {
+            if let Some(rec) = self.status_records.get(key)
+                && let Some(app) = rec.app.as_deref()
+            {
+                return report_agent(app);
+            }
+            cur = if key.is_empty() { None } else { Some(key.rsplit_once('/').map_or("", |(parent, _)| parent)) };
+        }
+        None
+    }
+
+    /// Summarizes the stored OSC 7501 records into one `AgentReport` for the pane:
+    /// - blocked anywhere means `Blocked` (root if blocked, else the earliest blocked child);
+    /// - otherwise the root record decides (a working child counts while the root is absent or `Idle`).
+    fn summarize_status(&self) -> Option<AgentReport> {
+        if self.status_records.is_empty() {
+            return None;
+        }
+        let pick = |id: &str, rec: &StatusRecord| AgentReport {
+            state: rec.state,
+            kind: rec.kind,
+            app: self.resolve_status_app(id),
+            msg: rec.msg.clone(),
+            ts: rec.ts,
+        };
+        // Blocked anywhere wins: root first, else the child waiting longest.
+        if let Some(root) = self.status_records.get("").filter(|r| r.state == ReportState::Blocked) {
+            return Some(pick("", root));
+        }
+        if let Some((id, rec)) = self
+            .status_records
+            .iter()
+            .filter(|(_, r)| r.state == ReportState::Blocked)
+            .min_by_key(|(_, r)| (r.ts, r.seq))
+        {
+            return Some(pick(id, rec));
+        }
+        // Otherwise the root record decides, except a working child still shows working when the root is idle or absent.
+        if let Some(root) = self.status_records.get("") {
+            if root.state == ReportState::Idle
+                && let Some((id, rec)) = self
+                    .status_records
+                    .iter()
+                    .filter(|(k, r)| !k.is_empty() && r.state == ReportState::Working)
+                    .max_by_key(|(_, r)| r.seq)
+            {
+                return Some(pick(id, rec));
+            }
+            return Some(pick("", root));
+        }
+        // No root record: prefer working, then error, then done, then idle (most recently updated on ties).
+        for want in [ReportState::Working, ReportState::Error, ReportState::Done, ReportState::Idle] {
+            if let Some((id, rec)) =
+                self.status_records.iter().filter(|(_, r)| r.state == want).max_by_key(|(_, r)| r.seq)
+            {
+                return Some(pick(id, rec));
+            }
+        }
+        None
+    }
+
+    /// Clears all OSC 7501 status records and flags the change when the summarized report changed.
+    fn clear_status_reports(&mut self) {
+        self.status_records.clear();
+        self.store_agent_report(None);
+    }
+
+    /// Stores the summarized agent state report and flags the change when any visible field differs.
     fn store_agent_report(&mut self, next: Option<AgentReport>) {
-        if next != self.agent_report {
-            self.agent_report = next;
+        let same = match (&self.agent_report, &next) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.state == b.state && a.kind == b.kind && a.app == b.app && a.msg == b.msg,
+            _ => false,
+        };
+        self.agent_report = next;
+        if !same {
             self.agent_report_changed = true;
         }
     }
@@ -1187,34 +1585,41 @@ mod tests {
         }
     }
 
-    /// OSC 7501: an agent's state report, ended by BEL or ST (OpenCode sends ST), as OpenCode 2.3 and Codex 0.169 write
-    /// it. `state=clear` and a prompt mark take it back; the query, an unknown state and a payload without one change
-    /// nothing, and an unknown `app` is kept as no agent.
+    /// OSC 7501: feature detection query is answered in order with device attributes, and status reports set, update
+    /// and clear records across ids, ended by BEL or ST. `state=clear`, RIS and prompt marks take them back.
     #[test]
     fn agent_state_reports_set_and_clear() {
         use crate::hooks::Agent;
         let mut p = parser(10, 40);
-        let report = |state, app| Some(AgentReport { state, app });
-        p.process(b"\x1b]7501;?\x1b\\");
+        let summary = |p: &crate::vt100::Parser<Callbacks>| {
+            p.callbacks().agent_report.as_ref().map(|r| (r.state, r.kind, r.app, r.msg.clone()))
+        };
+        // Feature detection query answered immediately, before the primary DA query that follows it.
+        let reply = answer(&mut p, b"\x1b]7501;?\x1b\\\x1b[c");
+        assert_eq!(
+            reply,
+            format!("{}\x1b[?1;2c", std::str::from_utf8(STATUS_QUERY_REPLY).unwrap()),
+            "7501 reply must precede CSI c reply"
+        );
         assert_eq!(p.callbacks().agent_report, None, "the query is no report");
         assert!(!p.callbacks().agent_report_changed);
         p.process(b"\x1b]7501;state=idle:app=opencode\x1b\\");
-        assert_eq!(p.callbacks().agent_report, report(ReportState::Idle, Some(Agent::OpenCode)));
+        assert_eq!(summary(&p), Some((ReportState::Idle, None, Some(Agent::OpenCode), None)));
         assert!(std::mem::take(&mut p.callbacks_mut().agent_report_changed));
         p.process(b"\x1b]7501;state=working:id=ses_e0c5:app=opencode:title=TmV3IHNlc3Npb24=\x1b\\");
-        assert_eq!(p.callbacks().agent_report, report(ReportState::Working, Some(Agent::OpenCode)));
+        assert_eq!(summary(&p), Some((ReportState::Working, None, Some(Agent::OpenCode), None)));
         assert!(std::mem::take(&mut p.callbacks_mut().agent_report_changed));
         p.process(b"\x1b]7501;state=working:id=ses_e0c5:app=opencode:title=b3RoZXI=\x1b\\");
         assert!(!p.callbacks().agent_report_changed, "the same state again is no change");
         p.process(b"\x1b]7501;state=done:app=codex\x07");
-        assert_eq!(p.callbacks().agent_report, report(ReportState::Done, Some(Agent::Codex)));
+        assert_eq!(summary(&p), Some((ReportState::Done, None, Some(Agent::Codex), None)));
         p.process(b"\x1b]7501;state=blocked:app=codex:kind=permission\x07");
-        assert_eq!(p.callbacks().agent_report, report(ReportState::Blocked, Some(Agent::Codex)));
+        assert_eq!(summary(&p), Some((ReportState::Blocked, Some(ReportKind::Permission), Some(Agent::Codex), None)));
         p.process(b"\x1b]7501;state=error:app=zed\x07");
-        assert_eq!(p.callbacks().agent_report, report(ReportState::Error, None), "an app NOBLE does not know");
+        assert_eq!(summary(&p), Some((ReportState::Error, None, None, None)), "an app NOBLE does not know");
         for ignored in [&b"\x1b]7501;state=sleeping:app=codex\x07"[..], b"\x1b]7501;app=codex\x07", b"\x1b]7501\x07"] {
             p.process(ignored);
-            assert_eq!(p.callbacks().agent_report, report(ReportState::Error, None), "{ignored:?}");
+            assert_eq!(summary(&p), Some((ReportState::Error, None, None, None)), "{ignored:?}");
         }
         p.process(b"\x1b]7501;state=clear\x07");
         assert_eq!(p.callbacks().agent_report, None);
@@ -1225,6 +1630,145 @@ mod tests {
             p.process(mark);
             assert_eq!(p.callbacks().agent_report, None, "the agent exited: {mark:?}");
         }
+        // Full reset (RIS) clears every record too.
+        p.process(b"\x1b]7501;state=working:app=claude-code\x1b\\");
+        assert_eq!(summary(&p), Some((ReportState::Working, None, Some(Agent::Claude), None)));
+        crate::term::pane::feed(&mut p, b"\x1bc");
+        assert_eq!(p.callbacks().agent_report, None, "RIS clears all records");
+    }
+
+    /// OSC 7501 parsing per specification: whitespace trimming, last key wins, malformed pairs skipped, unknown keys
+    /// ignored, base64 with optional padding, control chars refused, bidi disarmed, bad id ignored, and all limits
+    /// enforced before touching stored records.
+    #[test]
+    fn osc_7501_parsing_validation_and_limits() {
+        use crate::hooks::Agent;
+        let mut p = parser(10, 40);
+        let b64 = |s: &str| util::base64_encode(s.as_bytes());
+
+        // Whitespace around keys/values, malformed pair skipped, unknown key ignored, last key wins, unpadded base64.
+        let unpadded = b64("Run cargo test").trim_end_matches('=').to_string();
+        let seq = format!(
+            "\x1b]7501; state = working : broken : bad!key=1 : state = blocked : kind = question : kind = permission : future = 123 : app = claude-code : msg = {unpadded} \x1b\\"
+        );
+        p.process(seq.as_bytes());
+        let r = p.callbacks().agent_report.clone().expect("report");
+        assert_eq!(r.state, ReportState::Blocked);
+        assert_eq!(r.kind, Some(ReportKind::Permission));
+        assert_eq!(r.app, Some(Agent::Claude));
+        assert_eq!(r.msg.as_deref(), Some("Run cargo test"));
+
+        // Bidi override and invisible format characters are stripped; long messages are truncated to 120 cols.
+        let bidi = b64("Approve \u{202e}evil\u{200b} command");
+        p.process(format!("\x1b]7501;state=blocked:kind=permission:app=claude-code:msg={bidi}\x1b\\").as_bytes());
+        assert_eq!(p.callbacks().agent_report.as_ref().unwrap().msg.as_deref(), Some("Approve evil command"));
+        let long = b64(&"x".repeat(200));
+        p.process(format!("\x1b]7501;state=blocked:kind=auth:app=claude-code:msg={long}\x1b\\").as_bytes());
+        let msg = p.callbacks().agent_report.as_ref().unwrap().msg.as_deref().unwrap();
+        assert_eq!(util::width(msg), 120);
+        assert!(msg.ends_with('…'));
+
+        // Bad ids, bad base64, control characters in msg/title, and limit violations discard the whole report without
+        // touching the existing record.
+        let before = p.callbacks().agent_report.clone();
+        let bad_reports: Vec<String> = vec![
+            // Bad ids: empty, leading/trailing/double slash, comma (in value set, not id segment set).
+            "state=idle:id=".into(),
+            "state=idle:id=/a".into(),
+            "state=idle:id=a/".into(),
+            "state=idle:id=a//b".into(),
+            "state=idle:id=a,b".into(),
+            // Id limits: > 8 levels, segment > 32, total > 128.
+            "state=idle:id=a/b/c/d/e/f/g/h/i".into(),
+            format!("state=idle:id={}", "a".repeat(33)),
+            format!(
+                "state=idle:id={}/{}/{}/{}/{}",
+                "a".repeat(30),
+                "b".repeat(30),
+                "c".repeat(30),
+                "d".repeat(30),
+                "e".repeat(10)
+            ),
+            // Key > 16 bytes, app > 32 bytes.
+            format!("{}=1:state=idle", "k".repeat(17)),
+            format!("state=idle:app={}", "a".repeat(33)),
+            // Bad base64: impossible len%4==1, bad padding, middle '=', base64url '-', invalid UTF-8.
+            "state=idle:msg=a".into(),
+            "state=idle:msg=YQ===".into(),
+            "state=idle:msg=Y=Q=".into(),
+            "state=idle:msg=YQ-=".into(),
+            "state=idle:msg=//8=".into(),
+            // Control chars in decoded msg/title (newline, tab, NUL, DEL, C1).
+            format!("state=idle:msg={}", b64("line1\nline2")),
+            format!("state=idle:msg={}", b64("col1\tcol2")),
+            format!("state=idle:msg={}", b64("a\x00b")),
+            format!("state=idle:msg={}", b64("a\x7fb")),
+            format!("state=idle:title={}", b64("a\u{85}b")),
+            // Encoded/decoded size limits for msg (2732/2048) and title (256/192), and whole sequence (4096).
+            format!("state=idle:msg={}", "A".repeat(2736)),
+            format!("state=idle:title={}", "A".repeat(260)),
+            format!("state=idle:x={}", "a".repeat(4090)),
+        ];
+        for body in &bad_reports {
+            p.process(format!("\x1b]7501;{body}\x1b\\").as_bytes());
+            assert_eq!(p.callbacks().agent_report, before, "must ignore: {body}");
+        }
+        // An `app` with characters outside `[A-Za-z0-9_.+-]` (but inside value set) is treated as absent, not discarded.
+        p.process(b"\x1b]7501;state=working:app=bad,app\x1b\\");
+        assert_eq!(p.callbacks().agent_report.as_ref().unwrap().state, ReportState::Working);
+        assert_eq!(p.callbacks().agent_report.as_ref().unwrap().app, None);
+    }
+
+    /// Per-id records: children never overwrite root, blocked anywhere wins, parent/child clearing removes descendants
+    /// only, `app` inherits from nearest ancestor, and the 256-record cap evicts the least recently updated record.
+    #[test]
+    fn osc_7501_records_hierarchy_clearing_and_cap() {
+        use crate::hooks::Agent;
+        let mut p = parser(10, 40);
+        let b64 = |s: &str| util::base64_encode(s.as_bytes());
+
+        // Root working with app=claude-code; two children working, then one child blocked (inherits app from root).
+        p.process(b"\x1b]7501;state=working:app=claude-code\x1b\\");
+        p.process(b"\x1b]7501;state=working:id=worker/a\x1b\\");
+        let approve = b64("Approve Bash?");
+        p.process(format!("\x1b]7501;state=blocked:kind=permission:id=worker/b:msg={approve}\x1b\\").as_bytes());
+        let r = p.callbacks().agent_report.clone().unwrap();
+        assert_eq!(
+            (r.state, r.kind, r.app, r.msg.as_deref()),
+            (ReportState::Blocked, Some(ReportKind::Permission), Some(Agent::Claude), Some("Approve Bash?"))
+        );
+
+        // Child `worker/a` finishes: blocked child still wins.
+        p.process(b"\x1b]7501;state=done:id=worker/a\x1b\\");
+        assert_eq!(p.callbacks().agent_report.as_ref().unwrap().state, ReportState::Blocked);
+
+        // Clearing `worker/b` does not clear `worker/a` or `worker2`, and root is still Working (`worker/a`'s Done does
+        // not overwrite root).
+        p.process(b"\x1b]7501;state=working:id=worker2\x1b\\");
+        p.process(b"\x1b]7501;state=clear:id=worker/b\x1b\\");
+        assert_eq!(p.callbacks().agent_report.as_ref().unwrap().state, ReportState::Working);
+        assert_eq!(p.callbacks().agent_report.as_ref().unwrap().app, Some(Agent::Claude));
+
+        // Clearing `worker` removes `worker/a` beneath it, but keeps `worker2` and root.
+        p.process(b"\x1b]7501;state=clear:id=worker\x1b\\");
+        assert!(!p.callbacks().status_records.contains_key("worker/a"));
+        assert!(p.callbacks().status_records.contains_key("worker2"));
+        assert!(p.callbacks().status_records.contains_key(""));
+
+        // Nearest-ancestor `app` inheritance: `team` overrides root's `claude-code` with `codex` for `team/sub`.
+        p.process(b"\x1b]7501;state=working:id=team:app=codex\x1b\\");
+        p.process(b"\x1b]7501;state=blocked:kind=question:id=team/sub\x1b\\");
+        assert_eq!(p.callbacks().agent_report.as_ref().unwrap().app, Some(Agent::Codex));
+        p.process(b"\x1b]7501;state=clear\x1b\\");
+        assert!(p.callbacks().status_records.is_empty());
+
+        // Cap: inserting more than MAX_STATUS_RECORDS evicts the least recently updated record.
+        for i in 0..=MAX_STATUS_RECORDS {
+            p.process(format!("\x1b]7501;state=working:id=r{i}\x1b\\").as_bytes());
+        }
+        assert_eq!(p.callbacks().status_records.len(), MAX_STATUS_RECORDS);
+        assert!(!p.callbacks().status_records.contains_key("r0"), "oldest record evicted");
+        assert!(p.callbacks().status_records.contains_key(&format!("r{MAX_STATUS_RECORDS}")));
     }
 
     /// `progress_changed` is set when the stored report changes and only then; the app takes it once.

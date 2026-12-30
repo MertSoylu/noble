@@ -47,8 +47,16 @@ pub(super) fn draw(buf: &mut Buffer, area: Rect, app: &App, st: &InboxState, hit
     if w < 12 || area.height < 5 {
         return;
     }
+    let blind = if n == 0 { app.unhooked_agents() } else { 0 };
+    let empty_text = match blind {
+        0 => "No agent is waiting for you".to_string(),
+        1 => "1 agent runs without status hooks: NOBLE cannot see when it waits · ⏎ turn them on".to_string(),
+        k => format!("{k} agents run without status hooks: NOBLE cannot see when they wait · ⏎ turn them on"),
+    };
+    let empty_lines =
+        if n == 0 { super::overlay::wrap_text(&empty_text, usize::from(w.saturating_sub(4))) } else { Vec::new() };
     // The box is as tall as its content wants (a list, the detail row, the preview, the hints), or what the window has.
-    let want = if n == 0 { 5 } else { n.min(LIST_MAX) + 1 + PREVIEW_MAX.min(8) + 1 };
+    let want = if n == 0 { (empty_lines.len() + 3).max(5) } else { n.min(LIST_MAX) + 1 + PREVIEW_MAX.min(8) + 1 };
     let h = (want as u16 + 2).min(area.height.saturating_sub(2));
     let rect = centered(area, w, h);
     hits.push((rect, Hit::Inert));
@@ -63,7 +71,8 @@ pub(super) fn draw(buf: &mut Buffer, area: Rect, app: &App, st: &InboxState, hit
     let selected = items.get(at);
     let options = selected.and_then(|i| app.inbox_quick(i));
 
-    let mut pairs: Vec<(&str, &str)> = vec![("↑↓", "select"), ("⏎", "jump")];
+    let mut pairs: Vec<(&str, &str)> =
+        if n == 0 && blind > 0 { vec![("⏎", "turn on hooks")] } else { vec![("↑↓", "select"), ("⏎", "jump")] };
     if options.is_some() {
         pairs.extend([("y", "yes"), ("n", "no")]);
     }
@@ -72,11 +81,16 @@ pub(super) fn draw(buf: &mut Buffer, area: Rect, app: &App, st: &InboxState, hit
 
     if n == 0 {
         // The sentence wraps in a narrow box and stays in the middle of the rows above the hints.
-        let lines = super::overlay::wrap_text("No agent is waiting for you", usize::from(iw));
+        let lines = super::overlay::wrap_text(&empty_text, usize::from(iw));
         let room = usize::from(inner.height - 1);
         let first = inner.y + (room.saturating_sub(lines.len()) / 2) as u16;
+        let style = if blind > 0 { th.text() } else { th.dim() };
         for (k, line) in lines.iter().take(room).enumerate() {
-            hud::put_center(buf, Rect::new(x, 0, iw, 1), first + k as u16, line, th.dim());
+            let y = first + k as u16;
+            hud::put_center(buf, Rect::new(x, 0, iw, 1), y, line, style);
+            if blind > 0 {
+                hits.push((Rect::new(x, y, iw, 1), Hit::InboxHooks));
+            }
         }
         return;
     }

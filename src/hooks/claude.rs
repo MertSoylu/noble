@@ -1,6 +1,9 @@
-//! Claude Code's hooks: `~/.claude/settings.json` gets one command per event that runs `noble hook <arg>`.
+//! Claude Code's hooks: `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`) gets one command per event
+//! that runs `noble hook <arg>`. When global hooks are off, NOBLE also writes a session-only settings file into its own
+//! data folder (`claude-hooks.json`) and passes it with `claude --settings <file>` when starting Claude itself.
 //! This module also reads Claude's payloads (the JSON it passes on stdin) into the pane's record.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -33,18 +36,197 @@ const NEEDS_USER: [&str; 4] =
 /// The idle reminder's text, for Claude versions that do not send `notification_type`.
 const IDLE_MESSAGE: &str = "Claude is waiting for your input";
 
-/// `~/.claude/settings.json`; `None` without a home directory or when `ai::ISOLATED_ENV` is set
-/// (tests that run the real binary must never install, upgrade or remove the user's hooks).
-pub fn settings_path() -> Option<PathBuf> {
-    if crate::ai::isolated() {
-        return None;
+/// The folder Claude Code keeps its config in: `CLAUDE_CONFIG_DIR` when it is set (and non-empty),
+/// else `~/.claude`. `None` without a home folder.
+pub fn config_dir(env: Option<&OsStr>, home: Option<PathBuf>) -> Option<PathBuf> {
+    match env.filter(|d| !d.to_string_lossy().trim().is_empty()) {
+        Some(dir) => Some(PathBuf::from(dir)),
+        None => home.map(|h| h.join(".claude")),
     }
-    settings_in(dirs::home_dir())
 }
 
-/// `<home>/.claude/settings.json` for a given home folder (`settings_path` without the isolation check).
-pub(super) fn settings_in(home: Option<PathBuf>) -> Option<PathBuf> {
-    Some(home?.join(".claude").join("settings.json"))
+/// `settings.json` in Claude's config folder (`$CLAUDE_CONFIG_DIR`, else `~/.claude`); `None` without a home folder
+/// or when `ai::ISOLATED_ENV` is set (tests that run the real binary must never install, upgrade or remove the user's
+/// hooks).
+pub fn settings_path() -> Option<PathBuf> {
+    settings_file(crate::ai::isolated(), std::env::var_os("CLAUDE_CONFIG_DIR").as_deref(), dirs::home_dir())
+}
+
+pub(super) fn settings_file(isolated: bool, env: Option<&OsStr>, home: Option<PathBuf>) -> Option<PathBuf> {
+    if isolated {
+        return None;
+    }
+    config_dir(env, home).map(|dir| dir.join("settings.json"))
+}
+
+/// Session-only hooks file in NOBLE's data folder (`<data>/claude-hooks.json`), passed to Claude with `--settings`.
+pub fn session_hooks_path(data: &Path) -> PathBuf {
+    data.join("claude-hooks.json")
+}
+
+/// The JSON content of NOBLE's session-only Claude hooks file: the same events and `noble hook <arg>` commands as
+/// [`install`] writes.
+pub fn session_hooks_content(base: &str) -> String {
+    let mut hooks = serde_json::Map::new();
+    for &(event, arg) in &EVENTS {
+        hooks.insert(
+            event.to_string(),
+            json!([{ "hooks": [{ "type": "command", "command": format!("{base} hook {arg}") }] }]),
+        );
+    }
+    let text = serde_json::to_string_pretty(&json!({ "hooks": hooks })).unwrap_or_default();
+    text + "\n"
+}
+
+/// Ensures `<data>/claude-hooks.json` holds the current session hooks, rewriting it only when its content changed.
+/// Written through `store::write_text` (private 0700 folder, 0600 file on Unix, atomic rename).
+pub fn write_session_hooks(data: &Path, base: &str) -> Result<PathBuf, String> {
+    let path = session_hooks_path(data);
+    let content = session_hooks_content(base);
+    if std::fs::read_to_string(&path).ok().as_deref() == Some(content.as_str()) {
+        return Ok(path);
+    }
+    crate::store::write_text(&path, &content).map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
+/// Known `claude` subcommands that do not start a normal interactive session with `--settings`.
+const SUBCOMMANDS: &[&str] = &[
+    "accept-program",
+    "agents",
+    "attach",
+    "auth",
+    "auto-mode",
+    "config",
+    "doctor",
+    "gateway",
+    "import",
+    "install",
+    "kill",
+    "login",
+    "logout",
+    "logs",
+    "mcp",
+    "migrate-installer",
+    "plugin",
+    "plugins",
+    "purge",
+    "remote-control",
+    "respawn",
+    "rm",
+    "setup-token",
+    "stop",
+    "ultrareview",
+    "update",
+    "upgrade",
+];
+
+/// Splits a command line into its first word (preserving quotes around a path with spaces, and an optional leading
+/// `& ` from PowerShell) and the rest of the line after it.
+fn split_program_token(command: &str) -> (&str, &str) {
+    let s = command.trim();
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    if s.starts_with('&') && bytes.get(1).is_some_and(u8::is_ascii_whitespace) {
+        i = 1;
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+    }
+    if let Some(&q) = bytes.get(i).filter(|&&b| b == b'\'' || b == b'"') {
+        i += 1;
+        while i < bytes.len() {
+            if bytes[i] == q {
+                if q == b'\'' && bytes.get(i + 1) == Some(&b'\'') {
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+                break;
+            }
+            i += 1;
+        }
+    } else {
+        while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+    }
+    (&s[..i], s[i..].trim_start())
+}
+
+/// Whether `command`'s program word really is the `claude` executable (`claude`, `/usr/bin/claude`, `claude.exe`,
+/// `claude.cmd`), not a wrapper script or a shell line that merely mentions `claude`.
+pub fn is_claude_program(command: &str) -> bool {
+    let program = crate::ai::program_word(command);
+    let Some(name) = program.rsplit(['/', '\\']).next() else { return false };
+    let lower = name.to_ascii_lowercase();
+    let stem =
+        [".exe", ".cmd", ".bat", ".com", ".ps1"].iter().find_map(|ext| lower.strip_suffix(ext)).unwrap_or(&lower);
+    stem == "claude"
+}
+
+/// Whether `command` can safely take `--settings <file>` for session hooks:
+/// - the program word really is `claude`;
+/// - there is no subcommand (`claude attach`, `claude doctor`, …);
+/// - it does not already pass `--settings`, `--bare`, `--safe-mode`, `--help`/`-h` or `--version`/`-v`.
+pub fn eligible_for_session_hooks(command: &str) -> bool {
+    if !is_claude_program(command) {
+        return false;
+    }
+    let (_, rest) = split_program_token(command);
+    if rest.is_empty() {
+        return true;
+    }
+    let words: Vec<&str> = rest.split_whitespace().collect();
+    if !words[0].starts_with('-') {
+        return false;
+    }
+    let mut prev_takes_value = false;
+    for &word in &words {
+        if word == "--" {
+            break;
+        }
+        let flag = word.split('=').next().unwrap_or(word);
+        if matches!(flag, "--settings" | "--bare" | "--safe-mode" | "-h" | "--help" | "-v" | "--version") {
+            return false;
+        }
+        if !word.starts_with('-') && !prev_takes_value && SUBCOMMANDS.contains(&word) {
+            return false;
+        }
+        prev_takes_value = word.starts_with('-')
+            && !word.contains('=')
+            && !matches!(
+                word,
+                "-c" | "--continue"
+                    | "--verbose"
+                    | "--dangerously-skip-permissions"
+                    | "--allow-dangerously-skip-permissions"
+                    | "--brief"
+                    | "--chrome"
+                    | "--tmux"
+                    | "--restricted"
+                    | "--bg"
+                    | "--background"
+            );
+    }
+    true
+}
+
+/// Inserts `--settings <file>` (quoted for `shell`) right after the `claude` program word so it comes before any
+/// options and any positional duel prompt (`--settings` takes exactly one value). `None` when `command` is not
+/// eligible or `shell` cannot pass the path safely (e.g. `%` in cmd.exe, or WSL).
+pub fn with_session_hooks(command: &str, settings_file: &Path, shell: &crate::term::pane::ShellSpec) -> Option<String> {
+    if !eligible_for_session_hooks(command) || shell.is_wsl() {
+        return None;
+    }
+    let path = settings_file.to_str()?;
+    let quoted = shell.quote_arg(path)?;
+    let (program, rest) = split_program_token(command);
+    if rest.is_empty() {
+        Some(format!("{program} --settings {quoted}"))
+    } else {
+        Some(format!("{program} --settings {quoted} {rest}"))
+    }
 }
 
 /// The message a Claude payload leaves on the pane's record: `None` when the event is not recorded at all (the
@@ -531,5 +713,112 @@ mod tests {
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), EVENTS.len());
+    }
+
+    /// `CLAUDE_CONFIG_DIR` moves Claude's settings file when set (and non-empty); isolation still turns it off.
+    #[test]
+    fn claude_config_dir_moves_settings_path() {
+        let home = Some(PathBuf::from("/home/me"));
+        assert_eq!(settings_file(false, None, home.clone()), Some(PathBuf::from("/home/me/.claude/settings.json")));
+        assert_eq!(
+            settings_file(false, Some(OsStr::new("  ")), home.clone()),
+            Some(PathBuf::from("/home/me/.claude/settings.json"))
+        );
+        assert_eq!(
+            settings_file(false, Some(OsStr::new("/srv/claude")), home.clone()),
+            Some(PathBuf::from("/srv/claude/settings.json"))
+        );
+        assert_eq!(
+            settings_file(false, Some(OsStr::new("/srv/claude")), None),
+            Some(PathBuf::from("/srv/claude/settings.json"))
+        );
+        assert_eq!(settings_file(false, None, None), None);
+        assert_eq!(settings_file(true, Some(OsStr::new("/srv/claude")), home), None, "isolated");
+    }
+
+    /// Session hooks file holds every Claude hook event and is rewritten only when its content changes.
+    #[test]
+    fn session_hooks_file_writes_only_on_change() {
+        let dir = temp("session-file");
+        let path = write_session_hooks(&dir, "noble").unwrap();
+        assert_eq!(path, session_hooks_path(&dir));
+        assert!(is_installed(&path), "same structure as global install");
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(v["hooks"]["Stop"][0]["hooks"][0]["command"], "noble hook stop");
+        assert_eq!(v["hooks"]["PermissionRequest"][0]["hooks"][0]["command"], "noble hook permission-request");
+        // Mark an older mtime, call again with the same base: the file is not rewritten.
+        let before = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let path2 = write_session_hooks(&dir, "noble").unwrap();
+        assert_eq!(path2, path);
+        assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), before, "unchanged content is not rewritten");
+        // A different base updates the file.
+        write_session_hooks(&dir, "noble-dev").unwrap();
+        let v2: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(v2["hooks"]["Stop"][0]["hooks"][0]["command"], "noble-dev hook stop");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Only commands whose program word really is `claude` and that are not subcommands or already configured with
+    /// `--settings`, `--bare` or `--safe-mode` receive session hooks; `--settings <file>` is quoted per shell and
+    /// sits before options and positional duel prompts.
+    #[test]
+    fn session_hooks_command_eligibility_and_quoting() {
+        use crate::term::pane::ShellSpec;
+        let bash = ShellSpec::new("bash", vec![]);
+        let pwsh = ShellSpec::new("pwsh", vec![]);
+        let cmd = ShellSpec::new("cmd.exe", vec![]);
+        let file = Path::new("/tmp/my noble/claude-hooks.json");
+
+        assert_eq!(
+            with_session_hooks("claude", file, &bash).as_deref(),
+            Some("claude --settings '/tmp/my noble/claude-hooks.json'")
+        );
+        assert_eq!(
+            with_session_hooks("claude --model opus --continue", file, &bash).as_deref(),
+            Some("claude --settings '/tmp/my noble/claude-hooks.json' --model opus --continue")
+        );
+        assert_eq!(
+            with_session_hooks(r"C:\Tools\claude.exe --resume abc", Path::new(r"C:\my dir\claude-hooks.json"), &pwsh)
+                .as_deref(),
+            Some(r"C:\Tools\claude.exe --settings 'C:\my dir\claude-hooks.json' --resume abc")
+        );
+        assert_eq!(
+            with_session_hooks("claude", Path::new(r"C:\my dir\claude-hooks.json"), &cmd).as_deref(),
+            Some("claude --settings \"C:\\my dir\\claude-hooks.json\"")
+        );
+        // Unsafe path for cmd.exe (`%` would expand): falls back to starting Claude as before.
+        assert_eq!(with_session_hooks("claude", Path::new(r"C:\50%\claude-hooks.json"), &cmd), None);
+        // Quoted program path with spaces keeps its quotes intact.
+        assert_eq!(
+            with_session_hooks("\"/opt/my tools/claude\" --model opus", file, &bash).as_deref(),
+            Some("\"/opt/my tools/claude\" --settings '/tmp/my noble/claude-hooks.json' --model opus")
+        );
+        // Positional duel prompt sits after `--settings <file>`.
+        let hooked = with_session_hooks("claude --model opus", file, &bash).unwrap();
+        let duel = crate::duel::launch_line(&hooked, "fix the bug", &bash).unwrap();
+        assert_eq!(duel, "claude --settings '/tmp/my noble/claude-hooks.json' --model opus 'fix the bug'");
+
+        // Refused: subcommands, wrappers, other programs, and commands with --settings / --bare / --safe-mode.
+        for skipped in [
+            "codex",
+            "bash -c claude",
+            "cmd /c echo claude",
+            "my-claude",
+            "claude.sh",
+            "FOO=1 claude",
+            "claude attach 922d0aee",
+            "claude doctor",
+            "claude mcp list",
+            "claude update",
+            "claude --verbose attach 922d0aee",
+            "claude --settings mine.json",
+            "claude --settings=mine.json",
+            "claude --bare",
+            "claude --safe-mode",
+            "claude --help",
+            "claude -v",
+        ] {
+            assert_eq!(with_session_hooks(skipped, file, &bash), None, "must not alter: {skipped}");
+        }
     }
 }

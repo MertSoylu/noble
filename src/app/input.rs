@@ -983,6 +983,7 @@ impl App {
             }
             ToastTarget::Config { line: None } => self.run(Action::OpenConfig),
             ToastTarget::Pane { tab, pane } => self.show_toast_pane(tab, pane),
+            ToastTarget::AgentHooks => self.open_agent_hooks(),
         }
     }
 
@@ -990,7 +991,7 @@ impl App {
     pub fn toast_target_open(&self, target: &ToastTarget) -> bool {
         match target {
             ToastTarget::Pane { tab, pane } => self.toast_pane_tab(*tab, *pane).is_some(),
-            ToastTarget::Config { .. } => true,
+            ToastTarget::Config { .. } | ToastTarget::AgentHooks => true,
         }
     }
 
@@ -1383,6 +1384,7 @@ impl App {
             Hit::Inbox => self.open_inbox(),
             Hit::InboxRow(pane) => self.inbox_click(pane),
             Hit::InboxAnswer(answer) => self.inbox_chip(answer),
+            Hit::InboxHooks => self.open_agent_hooks(),
             Hit::HelpRow(i) => {
                 if let Some(Overlay::Help(st)) = &self.overlay {
                     let query = st.query.clone();

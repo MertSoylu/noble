@@ -117,14 +117,47 @@ impl App {
         }
     }
 
-    /// Agents installed here whose hooks are off and can be written: what the one-time offer installs.
+    /// Whether NOBLE should poll hook record files on disk: global hooks are on for some agent, a hook record is
+    /// still active, or an open pane was started with Claude's session-only hooks (`--settings`).
+    pub(super) fn hooks_live(&self) -> bool {
+        !self.hooks_on.is_empty() || !self.agent_hooks.is_empty() || self.panes.values().any(|p| p.session_hooks)
+    }
+
+    /// Passes NOBLE's session-only hooks file (`claude --settings <file>`) when NOBLE itself starts Claude and global
+    /// Claude hooks are not installed. Returns the command line to invoke and whether session hooks were attached.
+    /// Does nothing when global Claude hooks are on, under `ai::isolated()`, for wrappers / subcommands / commands
+    /// that already pass `--settings`, `--bare` or `--safe-mode`, or when the shell cannot quote the file path safely.
+    pub(super) fn claude_session_command(&self, command: &str) -> (String, bool) {
+        if self.hooks_on(Agent::Claude)
+            || crate::ai::isolated()
+            || !crate::hooks::claude::eligible_for_session_hooks(command)
+        {
+            return (command.to_string(), false);
+        }
+        let base = crate::hooks::command_base();
+        let Ok(file) = crate::hooks::claude::write_session_hooks(&self.paths.data, &base) else {
+            return (command.to_string(), false);
+        };
+        match crate::hooks::claude::with_session_hooks(command, &file, &self.shell) {
+            Some(augmented) => (augmented, true),
+            None => (command.to_string(), false),
+        }
+    }
+
+    /// Agents installed here whose hooks are off and can be written: what the one-time offer installs. Claude Code
+    /// is excluded because NOBLE passes session hooks on launch and hand-typed `claude` reports state via OSC 7501.
     pub(super) fn missing_hooks(&self) -> Vec<Agent> {
         if self.services.is_none() {
             return Vec::new();
         }
         Agent::ALL
             .into_iter()
-            .filter(|a| self.agents_found.contains(a) && !self.hooks_on(*a) && a.settings_path().is_some())
+            .filter(|a| {
+                *a != Agent::Claude
+                    && self.agents_found.contains(a)
+                    && !self.hooks_on(*a)
+                    && a.settings_path().is_some()
+            })
             .collect()
     }
 }
@@ -183,5 +216,35 @@ mod tests {
         app.install_agent_hooks(&Agent::ALL, true);
         assert!(app.hooks_on.is_empty(), "headless apps have no services and touch no settings");
         assert!(app.missing_hooks().is_empty());
+    }
+
+    /// Session hooks are added when global Claude hooks are off, skipped when global Claude hooks are on, and keep
+    /// `hooks_live` true so hook records are polled for that pane.
+    #[test]
+    fn claude_session_hooks_and_hooks_live() {
+        let mut app = App::headless(Config::default(), (100, 30));
+        let real_shell = app.shell.clone();
+        app.shell = crate::term::pane::ShellSpec::new("bash", vec![]);
+        let _ = std::fs::create_dir_all(&app.paths.data);
+        if !crate::ai::isolated() {
+            let (cmd, hooked) = app.claude_session_command("claude --model opus");
+            assert!(hooked, "global hooks off: session hooks added");
+            assert!(cmd.starts_with("claude --settings '") && cmd.ends_with("' --model opus"), "{cmd}");
+            assert!(crate::hooks::claude::session_hooks_path(&app.paths.data).is_file());
+        }
+        // Global Claude hooks installed: no `--settings` added so events are not recorded twice.
+        app.hooks_on = vec![Agent::Claude];
+        let (cmd, hooked) = app.claude_session_command("claude --model opus");
+        assert!(!hooked);
+        assert_eq!(cmd, "claude --model opus");
+
+        // `hooks_live` turns on when a pane has `session_hooks`, even with `hooks_on` and `agent_hooks` empty.
+        app.shell = real_shell;
+        app.hooks_on.clear();
+        app.open_project_shell(std::env::temp_dir());
+        let pane = app.tabs.last().unwrap().focus;
+        assert!(!app.hooks_live());
+        app.panes.get_mut(&pane).unwrap().session_hooks = true;
+        assert!(app.hooks_live());
     }
 }

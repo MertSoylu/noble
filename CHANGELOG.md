@@ -7,15 +7,28 @@ All notable changes to NOBLE are documented here. The format is based on
 ## [Unreleased]
 
 ### Added
+- Full OSC 7501 Program Status Protocol support: NOBLE answers the `7501;?` feature query in order with device
+  attributes, tracks per-id status records with parent/child clearing and `app` inheritance (`claude-code` included),
+  and turns report-only `blocked`, `done` and `error` transitions into Agent Inbox rows and background notifications.
+- Claude Code started by NOBLE (launchers, splits, continue, session restore, workspaces, reopened tabs and duels)
+  passes session-only hooks via `--settings` from NOBLE's data folder when global Claude hooks are off — full state,
+  conversation resume and peer notes without editing `~/.claude/settings.json`.
 - A new terminal tab and a split ask which project to open. The first row is the folder they used before, so `⏎`
   alone does what it did; below it are the projects, recent folders and home, filtered as you type (a full folder
   path works too). Nothing is started until you choose, and `esc` or a click outside cancels. A split asks where the
   new pane will appear. `terminal.project_picker = false` (Settings → Project picker) turns it off.
 
 ### Changed
+- The empty Agent Inbox and prefix `a` now say when open agents run without status hooks (and have no known state)
+  and let `⏎` open the hooks popup. The one-time hooks offer no longer includes Claude Code and also appears when
+  another agent without hooks is typed by hand in a shell.
 - Panes have one minimum size, 24×6 cells with the frame. Splits, dividers, the resize keys, equalize and moving
   panes stop there, also for panes nested inside a split; a refused split says what it needs. A window made smaller
   can still shrink panes: their shares are kept, and a divider can always be moved to make them larger.
+
+### Fixed
+- Claude Code's settings file and project activity (`Continue claude`) now honor `CLAUDE_CONFIG_DIR`, matching
+  Codex's `CODEX_HOME` and AI usage detection.
 
 ## [1.16.3] - 2026-12-22
 

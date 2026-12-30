@@ -675,9 +675,15 @@ fn launchers(buf: &mut Buffer, area: Rect, app: &App, selected: usize, hits: &mu
 fn agent_hooks(buf: &mut Buffer, area: Rect, app: &App, selected: usize, hits: &mut Vec<(Rect, Hit)>) {
     let th = &app.theme;
     let agents = crate::hooks::Agent::ALL;
-    // Wide enough for the note under the rows on one line.
-    let w = 63.min(area.width.saturating_sub(2));
-    let h = (agents.len() as u16 + 5).min(area.height.saturating_sub(2));
+    // Wide enough for the settings note on one line and the Claude note on two.
+    let w = 66.min(area.width.saturating_sub(2));
+    let iw_est = usize::from(w.saturating_sub(4));
+    let mut note = wrap_text("Adds NOBLE's hooks to each agent's settings (backup kept)", iw_est);
+    note.extend(wrap_text(
+        "Claude started by NOBLE gets session hooks automatically; hand-typed claude uses OSC 7501 (global hooks add resume and peer notes).",
+        iw_est,
+    ));
+    let h = (agents.len() as u16 + note.len() as u16 + 5).min(area.height.saturating_sub(2));
     let rect = centered(area, w, h);
     hits.push((rect, Hit::Inert));
     let inner = boxed(buf, rect, "AGENT STATUS HOOKS", th, th.accent);
@@ -724,8 +730,7 @@ fn agent_hooks(buf: &mut Buffer, area: Rect, app: &App, selected: usize, hits: &
         hits.push((line, Hit::AgentHook(n)));
     }
     let by = inner.bottom() - 1;
-    // What turning one on does, in the free rows between the list and the key hints; a low box has none.
-    let note = wrap_text("Adds NOBLE's hooks to each agent's settings (backup kept)", usize::from(iw));
+    // What turning one on does, in the free rows between the list and the key hints; a low box drops the note.
     let top = by.saturating_sub(note.len() as u16);
     if top >= inner.y + agents.len() as u16 {
         for (row, line) in (top..).zip(&note) {
@@ -1002,7 +1007,7 @@ fn palette(buf: &mut Buffer, area: Rect, app: &App, st: &crate::app::PaletteStat
                 "⏎",
                 match target {
                     Some(ToastTarget::Pane { .. }) => "go to",
-                    Some(ToastTarget::Config { .. }) => "open",
+                    Some(ToastTarget::Config { .. } | ToastTarget::AgentHooks) => "open",
                     None => "copy",
                 },
             ));

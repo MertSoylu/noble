@@ -23,8 +23,8 @@ use super::input::KeyMode;
 #[cfg(test)]
 use super::osc::same_host;
 pub use super::osc::{
-    AgentReport, Callbacks, FOCUS_REPORTS, Hyperlink, Progress, ProgressState, ReportState, cwd_url_host,
-    is_network_path, msys_to_windows, parse_cwd_url, windows_cwd,
+    AgentReport, Callbacks, FOCUS_REPORTS, Hyperlink, Progress, ProgressState, ReportKind, ReportState,
+    STATUS_QUERY_REPLY, cwd_url_host, is_network_path, msys_to_windows, parse_cwd_url, windows_cwd,
 };
 
 /// The stable number of the first line of the live screen: lines scrolled out so far plus the scrollback length.
@@ -181,6 +181,12 @@ impl ShellSpec {
     /// cmd.exe (it cannot start in a UNC directory, see `Pane::spawn`).
     pub fn is_cmd(&self) -> bool {
         matches!(self.kind(), ShellKind::Cmd)
+    }
+
+    /// WSL (`wsl.exe` or Windows `System32\bash.exe`): runs a Linux shell where Windows file paths cannot be passed
+    /// directly.
+    pub fn is_wsl(&self) -> bool {
+        matches!(self.kind(), ShellKind::Wsl)
     }
 
     /// Do the user's PowerShell arguments already run something (`-Command`, `-File`, `-EncodedCommand`,
@@ -817,6 +823,9 @@ pub struct Pane {
     /// The quick-launch command (as configured, e.g. `claude`) this pane was opened with;
     /// saved in the session and run again on restore.
     pub launcher: Option<String>,
+    /// This pane was started with NOBLE's session-only Claude hooks (`claude --settings <file>`), so hook records
+    /// must be polled for it even while global hooks are off. Cleared when the shell prompt returns.
+    pub session_hooks: bool,
     pub selection: Option<Selection>,
     pub pid: Option<u32>,
     /// When the command at the prompt started: the shell's `OSC 133;C` mark, or, for a shell that
@@ -1242,6 +1251,7 @@ impl Pane {
             shell_label: spec.shell.label(),
             command: spec.command.map(str::to_string),
             launcher: None,
+            session_hooks: false,
             selection: None,
             pid,
             command_started: None,
@@ -1644,10 +1654,10 @@ impl Pane {
         std::mem::take(&mut lock(&self.parser).callbacks_mut().progress_changed)
     }
 
-    /// The state the agent in the pane reported itself (OSC 7501, `osc::AgentReport`): `None` after `state=clear` and
-    /// once the shell prompt came back.
+    /// The state the agent in the pane reported itself (OSC 7501, `osc::AgentReport`): `None` after `state=clear`,
+    /// a full reset (RIS) or once the shell prompt came back.
     pub fn agent_report(&self) -> Option<AgentReport> {
-        lock(&self.parser).callbacks().agent_report
+        lock(&self.parser).callbacks().agent_report.clone()
     }
 
     /// Whether the agent's state report changed since the last call (the pane's title and tab show it).

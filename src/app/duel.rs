@@ -415,8 +415,10 @@ impl App {
     fn open_duel_tab(&mut self, rec: &DuelRecord) -> bool {
         let mut lines = Vec::new();
         for side in Side::BOTH {
-            match duel::launch_line(&rec.side(side).launcher, &rec.prompt, &self.shell) {
-                Ok(line) => lines.push(self.shell.invocation(&line)),
+            // Session hooks go on the launcher before the positional task (`--settings` takes one value).
+            let (launcher, hooked) = self.claude_session_command(&rec.side(side).launcher);
+            match duel::launch_line(&launcher, &rec.prompt, &self.shell) {
+                Ok(line) => lines.push((self.shell.invocation(&line), hooked)),
                 Err(e) => {
                     self.toast(ToastLevel::Error, format!("duel {}: {e}", rec.id));
                     return false;
@@ -428,17 +430,17 @@ impl App {
             self.warn_full_quota(launcher);
         }
         let first = self.tabs.len();
-        if !self.new_tab(PathBuf::from(&a.worktree), Some(&lines[0]), Some(rec.tab_name())) {
+        if !self.new_tab(PathBuf::from(&a.worktree), Some(&lines[0].0), Some(rec.tab_name())) {
             return false;
         }
         let Some(tab) = self.tabs.last_mut() else { return false };
         tab.name = Some(rec.tab_name());
         let pane_a = tab.focus;
         // A restored pane runs the plain launcher again (and resumes its conversation): the task is not repeated.
-        self.remember_launcher(pane_a, &a.launcher);
-        match self.split_with_in(Dir::Row, Some(PathBuf::from(&b.worktree)), Some(&lines[1])) {
+        self.remember_launcher(pane_a, &a.launcher, lines[0].1);
+        match self.split_with_in(Dir::Row, Some(PathBuf::from(&b.worktree)), Some(&lines[1].0)) {
             Some(pane_b) => {
-                self.remember_launcher(pane_b, &b.launcher);
+                self.remember_launcher(pane_b, &b.launcher, lines[1].1);
                 if let Some(tab) = self.tabs.last_mut() {
                     tab.focus = pane_a;
                 }
@@ -446,11 +448,11 @@ impl App {
             None => {
                 // No room for two panes: the second agent gets a tab of its own.
                 let name = format!("{} · B", rec.tab_name());
-                if self.new_tab(PathBuf::from(&b.worktree), Some(&lines[1]), Some(name.clone())) {
+                if self.new_tab(PathBuf::from(&b.worktree), Some(&lines[1].0), Some(name.clone())) {
                     if let Some(tab) = self.tabs.last_mut() {
                         tab.name = Some(name);
                         let pane_b = tab.focus;
-                        self.remember_launcher(pane_b, &b.launcher);
+                        self.remember_launcher(pane_b, &b.launcher, lines[1].1);
                     }
                     self.view = View::Term(first);
                     self.toast(ToastLevel::Info, "no room to split: the second agent is in its own tab");
@@ -462,9 +464,10 @@ impl App {
         true
     }
 
-    fn remember_launcher(&mut self, pane: PaneId, launcher: &str) {
+    fn remember_launcher(&mut self, pane: PaneId, launcher: &str, session_hooks: bool) {
         if let Some(p) = self.panes.get_mut(&pane) {
             p.launcher = Some(launcher.to_string());
+            p.session_hooks = session_hooks;
         }
     }
 
