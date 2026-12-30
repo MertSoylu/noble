@@ -13,7 +13,14 @@ use super::common::*;
 fn empty_menu_keys_do_not_panic() {
     use noble::app::{Menu, Overlay};
     let mut app = demo_app(110, 30);
-    app.overlay = Some(Overlay::Menu(Menu { title: "empty".into(), x: 0, y: 0, items: Vec::new(), selected: 0 }));
+    app.overlay = Some(Overlay::Menu(Menu {
+        title: "empty".into(),
+        x: 0,
+        y: 0,
+        items: Vec::new(),
+        selected: 0,
+        scroll: Default::default(),
+    }));
     for code in [KeyCode::Up, KeyCode::Char('k'), KeyCode::Down, KeyCode::Tab, KeyCode::Enter] {
         app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
     }
@@ -92,7 +99,7 @@ fn prefix_is_cancelled_by_other_input() {
     app.handle(AppEvent::Input(Event::Paste("x".into())));
     assert!(!app.prefix_armed, "a paste cancels");
     app.on_key(ctrl_a());
-    app.overlay = Some(noble::app::Overlay::Launchers { selected: 0 });
+    app.overlay = Some(noble::app::Overlay::Launchers { selected: 0, scroll: Default::default() });
     app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
     assert!(!app.prefix_armed, "an overlay key cancels");
     app.on_key(ctrl_a());

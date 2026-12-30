@@ -730,3 +730,87 @@ fn settings_more_markers_count_hidden_rows() {
     assert_eq!(more_count(&text, '↑'), Some(first), "{text}");
     assert_eq!(more_count(&text, '↓'), Some(total - last - 1), "{text}");
 }
+
+/// F15: double-clicking a middle visible row of a scrolled Key bindings list captures that exact action
+/// instead of jumping the list on click 1 and hitting an earlier row on click 2.
+#[test]
+fn double_clicking_scrolled_key_bindings_captures_the_clicked_action() {
+    use noble::app::{Hit, Overlay};
+    let mut app = demo_app(110, 30);
+    app.open_bindings();
+    let rows = app.binding_rows("");
+    assert!(rows.len() > 35);
+    // Scroll down to row 30.
+    if let Some(Overlay::Bindings(st)) = &mut app.overlay {
+        st.selected = 30;
+    }
+    render(&mut app, 110, 30);
+    let visible: Vec<(usize, ratatui::layout::Rect)> = app
+        .hits
+        .iter()
+        .filter_map(|(r, h)| match h {
+            Hit::BindingsRow(i) => Some((*i, *r)),
+            _ => None,
+        })
+        .collect();
+    assert!(visible.len() >= 10, "enough visible rows");
+    let (target_idx, target_rect) = visible[visible.len() / 2];
+    let target_action = rows[target_idx];
+    // Click 1 selects it, frame redraws, click 2 double-clicks the same cell: must stay put and capture it.
+    click(&mut app, target_rect.x + 4, target_rect.y);
+    render(&mut app, 110, 30);
+    let after_first = find_hit(&app, |h| *h == Hit::BindingsRow(target_idx)).expect("row still visible");
+    assert_eq!(after_first.y, target_rect.y, "the list did not jump after click 1");
+    click(&mut app, target_rect.x + 4, target_rect.y);
+    let Some(Overlay::Bindings(st)) = &app.overlay else { panic!("bindings closed") };
+    assert_eq!(st.selected, target_idx);
+    assert_eq!(st.capture.map(|(a, _)| a), Some(target_action), "double-click captured the clicked action");
+}
+
+/// F19: dim secondary text on a selected Settings row (its description and an Off value) and on the
+/// raised status bar reaches at least 3:1 WCAG contrast in every one of the 22 themes.
+#[test]
+fn selected_setting_description_and_off_value_meet_contrast_in_all_themes() {
+    use noble::app::{SettingItem, SettingKey};
+    use ratatui::style::Color;
+    fn lum(c: Color) -> f64 {
+        let Color::Rgb(r, g, b) = c else { panic!("expected RGB color, got {c:?}") };
+        let lin = |v: u8| {
+            let s = v as f64 / 255.0;
+            if s <= 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+    }
+    fn ratio(a: Color, b: Color) -> f64 {
+        let (la, lb) = (lum(a), lum(b));
+        (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+    }
+    for name in noble::theme::theme_names() {
+        let mut app = demo_app(110, 30);
+        app.set_theme(name);
+        app.open_settings();
+        // Focus mode defaults to Off, so its row shows `○ Off` and its `Line::Note` description below it.
+        let key = SettingKey::FocusMode;
+        assert!(!app.setting_on(key));
+        let idx = app.settings_items().iter().position(|i| *i == SettingItem::Setting(key)).unwrap();
+        app.settings_sel = idx;
+        app.settings_follow = true;
+        let buf = render_cells(&mut app, 110, 30);
+        let (dx, dy) = find_text(&buf, &key.description()[..16], 0).expect("description drawn");
+        let desc_ratio = ratio(buf[(dx, dy)].fg, buf[(dx, dy)].bg);
+        assert!(desc_ratio >= 3.0, "{name}: description contrast {desc_ratio:.2} < 3.0");
+        let (ox, oy) = (0..110u16)
+            .find(|&x| buf[(x, dy - 1)].symbol() == "O" && buf[(x + 1, dy - 1)].symbol() == "f")
+            .map(|x| (x, dy - 1))
+            .expect("Off value drawn");
+        let off_ratio = ratio(buf[(ox, oy)].fg, buf[(ox, oy)].bg);
+        assert!(off_ratio >= 3.0, "{name}: Off value contrast {off_ratio:.2} < 3.0");
+        // Status bar dim hint text ("change") on raised background (row 29).
+        let (hx, hy) = (0..110u16)
+            .find(|&x| buf[(x, 29)].symbol() == "c" && buf[(x + 1, 29)].symbol() == "h")
+            .map(|x| (x, 29))
+            .expect("status bar hint drawn");
+        let hint_ratio = ratio(buf[(hx, hy)].fg, buf[(hx, hy)].bg);
+        assert!(hint_ratio >= 3.0, "{name}: status bar hint contrast {hint_ratio:.2} < 3.0");
+    }
+}

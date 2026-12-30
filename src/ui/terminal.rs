@@ -544,7 +544,7 @@ fn pane_frame(
     let title_w = spans_width(&title) as u16;
     let line = if focused { Style::default().fg(th.accent_dim) } else { th.line() };
     if title_w > 0 {
-        // Keep the active shell easy to spot in a grid, even on a shared divider.
+        // Keep the active shell easy to spot in a grid, even on a shared divider; quiet text lifts to 3:1 there.
         let bg = if focused { th.sel_bg } else { th.raised };
         hud::set_bg_row(buf, rect.x + 1, y, title_w + 2, bg);
         let x = if focused && ctx.multi {
@@ -552,7 +552,13 @@ fn pane_frame(
         } else {
             hud::put(buf, rect.x + 1, y, " ", line, 1)
         };
-        let spans: Vec<(&str, Style)> = title.iter().map(|(t, s)| (t.as_str(), *s)).collect();
+        let spans: Vec<(&str, Style)> = title
+            .iter()
+            .map(|(t, s)| {
+                let st = if s.fg == Some(th.dim) { s.fg(th.dim_color_on(bg)) } else { *s };
+                (t.as_str(), st)
+            })
+            .collect();
         let x = hud::put_spans(buf, x, y, &spans, title_w);
         hud::put(buf, x, y, " ", line, 1);
     }
@@ -579,7 +585,7 @@ fn pane_frame(
         left = cx;
         if focused || ctx.hover == Some(pane.id) {
             hud::set_bg_row(buf, cx + 1, y, 2 * n + 1, th.raised);
-            let glyph_style = if focused { th.accent() } else { th.dim() };
+            let glyph_style = if focused { th.accent() } else { th.dim_on(th.raised) };
             for (i, b) in buttons.iter().enumerate() {
                 let bx = cx + 1 + 2 * i as u16;
                 hud::put(buf, bx, y, " ", line, 1);
@@ -982,7 +988,7 @@ fn search_bar(buf: &mut Buffer, inner: Rect, s: &SearchState, th: &Theme) {
     if wide {
         let hx = rx.saturating_sub(hint_w);
         let spans: Vec<(&str, Style)> =
-            hint.iter().map(|&(t, key)| (t, if key { th.accent().bg(bg) } else { th.dim().bg(bg) })).collect();
+            hint.iter().map(|&(t, key)| (t, if key { th.accent().bg(bg) } else { th.dim_on(bg) })).collect();
         hud::put_spans(buf, hx, y, &spans, hint_w);
         // A thin divider between the counter and the hint (only when a counter is shown).
         if count_w > 0 {

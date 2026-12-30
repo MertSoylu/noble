@@ -8,7 +8,7 @@ use super::hud;
 use crate::app::{App, Hit, SortKey};
 use crate::util;
 
-pub fn draw(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit)>) {
+pub fn draw(buf: &mut Buffer, area: Rect, app: &mut App, hits: &mut Vec<(Rect, Hit)>) {
     let th = &app.theme;
     if area.width < 30 || area.height < 6 {
         hud::too_small(buf, area, th);
@@ -208,8 +208,7 @@ fn memory(buf: &mut Buffer, area: Rect, app: &App) {
     }
 }
 
-fn processes(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit)>) {
-    let th = &app.theme;
+fn processes(buf: &mut Buffer, area: Rect, app: &mut App, hits: &mut Vec<(Rect, Hit)>) {
     let procs = app.visible_procs();
     let total = app.sensors.last.as_ref().map(|s| s.proc_count).unwrap_or(0);
     let arrow = if app.system.desc { "▼" } else { "▲" };
@@ -222,7 +221,7 @@ fn processes(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit)
     // The frame says how many processes the filter keeps.
     let shown = if app.system.filter.is_empty() { format!("{total}") } else { format!("{}/{total}", procs.len()) };
     let tag = if area.width < 40 { shown } else { format!("{shown} · sort {sort_name} {arrow}") };
-    let inner = hud::frame(buf, area, "Processes", &tag, true, th);
+    let inner = hud::frame(buf, area, "Processes", &tag, true, &app.theme);
     if inner.height < 3 || inner.width < 24 {
         return;
     }
@@ -232,7 +231,13 @@ fn processes(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit)
     if app.system.filtering || !app.system.filter.is_empty() {
         let cursor = if app.system.filtering { "▏" } else { "" };
         let query = util::truncate_left(&app.system.filter, w.saturating_sub(3) as usize);
-        hud::put_spans(buf, x, y, &[("/ ", th.accent()), (&query, th.accent_bold()), (cursor, th.accent())], w);
+        hud::put_spans(
+            buf,
+            x,
+            y,
+            &[("/ ", app.theme.accent()), (&query, app.theme.accent_bold()), (cursor, app.theme.accent())],
+            w,
+        );
         y += 1;
     }
     // Columns: PID | NAME | CPU% + bar | MEM. NAME keeps its natural width (the longest listed name plus 2, at
@@ -252,10 +257,18 @@ fn processes(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit)
     // The bars fill relative to the busiest listed process; the 5% floor keeps an idle list from showing
     // full bars for 0.1%. The colors stay by absolute load.
     let top = procs.iter().map(|p| p.cpu as f64).fold(0.0, f64::max);
+    let rows = inner.bottom().saturating_sub(y + 2) as usize;
+    let sel = app.system.selected_pid.and_then(|pid| procs.iter().position(|p| p.pid == pid));
+    let offset = match sel {
+        Some(s) => app.system.scroll.sync(s, rows, procs.len()),
+        None => app.system.scroll.clamp(rows, procs.len()),
+    };
+    let th = &app.theme;
     let header = |key: SortKey, label: &str| {
         let active = app.system.sort == key;
         let text = if active { format!("{label}{arrow}") } else { label.to_string() };
-        let style = if active { th.accent_bold() } else { th.dim().add_modifier(Modifier::BOLD) };
+        let style =
+            if active { th.accent_bold().bg(th.raised) } else { th.dim_on(th.raised).add_modifier(Modifier::BOLD) };
         (text, style)
     };
     let cols = [
@@ -279,16 +292,10 @@ fn processes(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit)
     hits.push((Rect::new(cx, y, mem_w, 1), Hit::SortCol(SortKey::Mem)));
     y += 1;
 
-    let rows = inner.bottom().saturating_sub(y + 1) as usize;
     if procs.is_empty() && rows > 0 {
         let msg = if app.sensors.last.is_none() { "sampling processes…" } else { "no process matches the filter" };
         hud::put(buf, x, y, msg, th.dim(), w);
     }
-    let sel = app.system.selected_pid.and_then(|pid| procs.iter().position(|p| p.pid == pid));
-    let offset = match sel {
-        Some(s) if s >= rows => s + 1 - rows,
-        _ => 0,
-    };
     for (i, p) in procs.iter().enumerate().skip(offset).take(rows) {
         let ry = y + (i - offset) as u16;
         let selected = Some(i) == sel;
@@ -307,8 +314,9 @@ fn processes(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit)
         }
         let cpu = p.cpu as f64;
         let mut cx = x;
-        cx = hud::put(buf, cx, ry, &util::pad_left(&p.pid.to_string(), pid_w as usize - 1), th.dim().bg(bgc), pid_w);
-        cx = hud::put(buf, cx, ry, " ", th.dim().bg(bgc), 1);
+        let dim = th.dim_on(bgc);
+        cx = hud::put(buf, cx, ry, &util::pad_left(&p.pid.to_string(), pid_w as usize - 1), dim, pid_w);
+        cx = hud::put(buf, cx, ry, " ", dim, 1);
         let name_style = if selected { th.accent_bold().bg(bgc) } else { th.text().bg(bgc) };
         cx = hud::put(buf, cx, ry, &util::pad_right(&p.name, name_w as usize), name_style, name_w);
         cx = hud::put(

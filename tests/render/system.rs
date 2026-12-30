@@ -227,3 +227,41 @@ fn process_bars_fill_relative_to_the_busiest() {
         filled(y)
     );
 }
+
+/// F15: clicking a middle visible row of a scrolled process list selects it without jumping the list.
+#[test]
+fn clicking_scrolled_process_row_keeps_its_screen_position() {
+    use noble::app::Hit;
+    use noble::sensors::ProcInfo;
+    let mut app = demo_app(110, 30);
+    if let Some(last) = app.sensors.last.as_mut() {
+        last.procs = (0..40u32)
+            .map(|i| ProcInfo {
+                pid: 1000 + i,
+                started: 0,
+                name: format!("proc-{i:02}"),
+                cpu: 40.0 - i as f32,
+                mem: 10 << 20,
+            })
+            .collect();
+        last.proc_count = 40;
+    }
+    app.run(Action::System);
+    app.system.selected_pid = Some(1030);
+    render(&mut app, 110, 30);
+    let visible: Vec<(u32, ratatui::layout::Rect)> = app
+        .hits
+        .iter()
+        .filter_map(|(r, h)| match h {
+            Hit::Proc(pid) => Some((*pid, *r)),
+            _ => None,
+        })
+        .collect();
+    assert!(visible.len() >= 6);
+    let (target_pid, target_rect) = visible[visible.len() / 2];
+    click(&mut app, target_rect.x + 4, target_rect.y);
+    assert_eq!(app.system.selected_pid, Some(target_pid));
+    render(&mut app, 110, 30);
+    let after = find_hit(&app, |h| *h == Hit::Proc(target_pid)).expect("clicked process stays visible");
+    assert_eq!(after.y, target_rect.y, "process row stayed at the same screen row after click");
+}

@@ -351,7 +351,7 @@ pub const THEMES: [Theme; 22] = [
         ok: rgb(0x859900),
         warn: rgb(0xcb4b16),
         crit: rgb(0xd33682),
-        sel_bg: rgb(0xeee8d5),
+        sel_bg: rgb(0xf5e7b8),
         on_accent: rgb(0xfdf6e3),
     },
     Theme {
@@ -368,7 +368,7 @@ pub const THEMES: [Theme; 22] = [
         ok: rgb(0x2da44e),
         warn: rgb(0xbf8700),
         crit: rgb(0xcf222e),
-        sel_bg: rgb(0xe8eef9),
+        sel_bg: rgb(0xd6e4fb),
         on_accent: rgb(0xffffff),
     },
     Theme {
@@ -426,6 +426,34 @@ impl Theme {
     }
     pub fn dim(&self) -> Style {
         Style::default().fg(self.dim)
+    }
+    /// Quiet text color that reaches 3:1 WCAG contrast on `bg`: keeps `self.dim` on `self.bg` (so
+    /// unselected dim text keeps the theme's own shade) and whenever `self.dim` already passes on `bg`,
+    /// otherwise mixes it toward `self.fg` only as far as needed. Returns `self.dim` for non-RGB
+    /// backgrounds (transparent mode).
+    pub fn dim_color_on(&self, bg: Color) -> Color {
+        if bg == self.bg {
+            return self.dim;
+        }
+        let Some(r) = contrast_rgb(self.dim, bg) else { return self.dim };
+        if r >= 3.0 {
+            return self.dim;
+        }
+        let (mut lo, mut hi) = (0.0f64, 1.0f64);
+        for _ in 0..10 {
+            let mid = (lo + hi) * 0.5;
+            let c = Theme::mix(self.dim, self.fg, mid);
+            if contrast_rgb(c, bg).is_some_and(|ratio| ratio >= 3.0) {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        Theme::mix(self.dim, self.fg, hi)
+    }
+    /// Quiet text style on `bg`, reaching at least 3:1 contrast against `bg`.
+    pub fn dim_on(&self, bg: Color) -> Style {
+        Style::default().fg(self.dim_color_on(bg)).bg(bg)
     }
     pub fn line(&self) -> Style {
         Style::default().fg(self.line)
@@ -721,6 +749,22 @@ impl TermPalette {
     }
 }
 
+/// WCAG 2.x relative luminance of an RGB color.
+fn luminance_rgb(c: Color) -> Option<f64> {
+    let Color::Rgb(r, g, b) = c else { return None };
+    let lin = |v: u8| {
+        let s = v as f64 / 255.0;
+        if s <= 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
+    };
+    Some(0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b))
+}
+
+/// WCAG contrast ratio (1.0 ..= 21.0) of two RGB colors.
+fn contrast_rgb(a: Color, b: Color) -> Option<f64> {
+    let (la, lb) = (luminance_rgb(a)?, luminance_rgb(b)?);
+    Some((la.max(lb) + 0.05) / (la.min(lb) + 0.05))
+}
+
 /// The xterm 256-color index nearest to an RGB color: the 6×6×6 cube (16–231) or the gray ramp (232–255),
 /// whichever is closer. Used where the terminal has no truecolor (`ui::to_256_colors`).
 pub fn rgb_to_256(r: u8, g: u8, b: u8) -> u8 {
@@ -793,24 +837,76 @@ mod contrast_tests {
         ("solarized", "dim/bg"),     // 2.79, Solarized base01
         ("solarized", "fg/sel_bg"),  // 4.22, Solarized base1 on the selection
         ("latte", "dim/bg"),         // 2.83, Catppuccin Latte overlay1
-        ("solarlight", "fg/sel_bg"), // 4.39, Solarized base01 on base2
+        ("solarlight", "fg/sel_bg"), // 4.36, Solarized base01 on selection
         ("paper", "accent/bg"),      // 4.44, GitHub-style blue
     ];
 
     /// Foreground/background pairs the UI draws, with their minimum ratio: body text, dim text (3:1, used
-    /// for secondary labels), accent text, text on the selection row, and chips (`on_accent` on `accent`).
+    /// for secondary labels), quiet text on raised/selected backgrounds (`dim_color_on`), accent text, text
+    /// on the selection row, and chips (`on_accent` on `accent`).
     /// Glyphs and marks need 3:1 (WCAG non-text contrast): the error color (the hovered close button's
     /// chip) and `accent2` (search marks on the position bar).
-    fn pairs(t: &Theme) -> [(&'static str, Color, Color, f64); 7] {
+    fn pairs(t: &Theme) -> [(&'static str, Color, Color, f64); 10] {
         [
             ("fg/bg", t.fg, t.bg, 4.5),
             ("dim/bg", t.dim, t.bg, 3.0),
+            ("dim_on/sel_bg", t.dim_color_on(t.sel_bg), t.sel_bg, 3.0),
+            ("dim_on/raised", t.dim_color_on(t.raised), t.raised, 3.0),
+            ("dim_on/sel_strong", t.dim_color_on(t.sel_strong()), t.sel_strong(), 3.0),
             ("accent/bg", t.accent, t.bg, 4.5),
             ("fg/sel_bg", t.fg, t.sel_bg, 4.5),
             ("on_accent/accent", t.on_accent, t.accent, 4.5),
             ("crit/bg", t.crit, t.bg, 3.0),
             ("accent2/bg", t.accent2, t.bg, 3.0),
         ]
+    }
+
+    /// Popups and striped tables draw unselected rows on `raised` and the selected row on `sel_bg`, so the
+    /// two backgrounds must read as distinct colors in truecolor and stay separate indices in 256-color mode.
+    #[test]
+    fn sel_bg_and_raised_are_distinguishable() {
+        let mut failures = Vec::new();
+        for t in THEMES.iter() {
+            let de = delta_e2000(t.sel_bg, t.raised);
+            if de < 2.0 {
+                failures.push(format!(
+                    "{}: sel_bg {} vs raised {} ΔE2000 {de:.2} < 2.0",
+                    t.name,
+                    hex(t.sel_bg),
+                    hex(t.raised)
+                ));
+            }
+            let (Color::Rgb(sr, sg, sb), Color::Rgb(rr, rg, rb)) = (t.sel_bg, t.raised) else {
+                panic!("theme colors must be RGB");
+            };
+            let (si, ri) = (rgb_to_256(sr, sg, sb), rgb_to_256(rr, rg, rb));
+            if si == ri {
+                failures.push(format!(
+                    "{}: sel_bg {} and raised {} both map to 256-color index {si}",
+                    t.name,
+                    hex(t.sel_bg),
+                    hex(t.raised)
+                ));
+            }
+        }
+        assert!(failures.is_empty(), "selection highlight blends into raised:\n{}", failures.join("\n"));
+    }
+
+    /// `dim_color_on` keeps the theme's own `dim` color on `bg` and wherever it already passes 3:1,
+    /// lifts low-contrast pairs toward `fg` only as far as needed, and falls back to `dim` on `Reset`.
+    #[test]
+    fn dim_color_on_lifts_only_where_needed() {
+        let amber = Theme::by_name("amber", false);
+        assert_eq!(amber.dim_color_on(amber.bg), amber.dim);
+        assert_eq!(amber.dim_color_on(amber.sel_bg), amber.dim, "Amber already passes on sel_bg");
+        assert_eq!(amber.dim_color_on(Color::Reset), amber.dim, "transparent keeps dim");
+        for name in ["kanagawa", "tokyonight", "solarized", "latte"] {
+            let t = Theme::by_name(name, false);
+            assert_eq!(t.dim_color_on(t.bg), t.dim, "{name}: unselected dim text stays unchanged");
+            assert_ne!(t.dim_color_on(t.sel_bg), t.dim, "{name}: lifted on sel_bg");
+            assert!(contrast(t.dim_color_on(t.sel_bg), t.sel_bg) >= 3.0, "{name}");
+            assert!(contrast(t.dim_color_on(t.raised), t.raised) >= 3.0, "{name}");
+        }
     }
 
     /// The Home selected row (`sel_strong`): the bold project name (accent; kanagawa's accent is already

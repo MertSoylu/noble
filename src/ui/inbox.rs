@@ -38,7 +38,7 @@ fn rows_for(inner_h: u16, n: usize) -> (usize, usize) {
     }
 }
 
-pub(super) fn draw(buf: &mut Buffer, area: Rect, app: &App, st: &InboxState, hits: &mut Vec<(Rect, Hit)>) {
+pub(super) fn draw(buf: &mut Buffer, area: Rect, app: &App, st: &mut InboxState, hits: &mut Vec<(Rect, Hit)>) {
     let th = &app.theme;
     let items = app.inbox_items();
     let at = resolve(&items, st);
@@ -76,13 +76,13 @@ pub(super) fn draw(buf: &mut Buffer, area: Rect, app: &App, st: &InboxState, hit
         let room = usize::from(inner.height - 1);
         let first = inner.y + (room.saturating_sub(lines.len()) / 2) as u16;
         for (k, line) in lines.iter().take(room).enumerate() {
-            hud::put_center(buf, Rect::new(x, 0, iw, 1), first + k as u16, line, th.dim());
+            hud::put_center(buf, Rect::new(x, 0, iw, 1), first + k as u16, line, th.dim_on(th.raised));
         }
         return;
     }
 
     let (list_h, preview_h) = rows_for(inner.height, n);
-    let offset = (at + 1).saturating_sub(list_h);
+    let offset = st.scroll.sync(at, list_h, n);
     let glide = app.fx.glide("agent-inbox", at);
     let now = crate::util::unix_now();
     for (row, (i, item)) in items.iter().enumerate().skip(offset).take(list_h).enumerate() {
@@ -110,7 +110,8 @@ pub(super) fn draw(buf: &mut Buffer, area: Rect, app: &App, st: &InboxState, hit
     if usize::from(text_w) > msg_w + 6 {
         let place = format!("{} · {}", item.tab_title, item.cwd);
         let place = util::truncate(&place, usize::from(text_w) - msg_w - 5);
-        hud::put_spans(buf, at_x, dy, &[("  ·  ", th.dim()), (&place, th.dim())], text_w - msg_w as u16);
+        let quiet = th.dim_on(th.raised);
+        hud::put_spans(buf, at_x, dy, &[("  ·  ", quiet), (&place, quiet)], text_w - msg_w as u16);
     }
     if chips {
         let no_x = x + iw - 6;
@@ -126,7 +127,7 @@ pub(super) fn draw(buf: &mut Buffer, area: Rect, app: &App, st: &InboxState, hit
     let lines = preview_lines(&rows, preview_h);
     let top = dy + 1;
     if lines.is_empty() {
-        hud::put(buf, x, top, "▏ (nothing on the screen)", th.dim(), iw);
+        hud::put(buf, x, top, "▏ (nothing on the screen)", th.dim_on(th.raised), iw);
     }
     for (k, text) in lines.iter().enumerate() {
         let y = top + k as u16;
@@ -157,7 +158,8 @@ fn agent_row(
     let wait_w = util::width(&wait) as u16;
     hud::put(buf, x, y, "◆", Style::default().fg(th.warn).bg(bg).add_modifier(Modifier::BOLD), 1);
     if wait_w > 0 {
-        hud::put_right(buf, end, y, &wait, Style::default().fg(th.warn).bg(bg));
+        // Only the glyph takes the warning color; the words stay in the text color so light themes stay readable.
+        hud::put_right(buf, end, y, &wait, th.text().bg(bg));
     }
     // The text between the mark and the wait, with a blank before the wait.
     let left_end = end.saturating_sub(if wait_w > 0 { wait_w + 2 } else { 0 });
@@ -182,7 +184,7 @@ fn agent_row(
     }
     if room(cx) > 8 {
         let text = util::truncate(&format!("  {}", item.message), room(cx));
-        hud::put(buf, cx, y, &text, th.dim().bg(bg), left_end - cx);
+        hud::put(buf, cx, y, &text, th.dim_on(bg), left_end - cx);
     }
 }
 

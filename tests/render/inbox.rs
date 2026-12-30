@@ -324,3 +324,23 @@ fn the_open_inbox_follows_the_records() {
     assert!(text.contains("AGENT INBOX · 2/2"), "{text}");
     assert!(text.contains("Claude asks to run Edit"), "{text}");
 }
+
+/// F19: in the Agent Inbox and on Home's inbox chips, only the `◆` glyph uses `th.warn`; the words
+/// ("waiting 7m", "2 need you") use the text color so light themes like Latte stay readable.
+#[test]
+fn inbox_waiting_time_and_home_chips_color_only_the_glyph() {
+    let (mut app, _) = app_with_three(160, 45);
+    app.set_theme("latte");
+    for (w, h) in [(160u16, 45u16), (80, 24)] {
+        app.overlay = None;
+        app.view = View::Bridge;
+        let buf = render_cells(&mut app, w, h);
+        let (gx, gy) = find_text(&buf, "◆ 2 need you", 0).unwrap_or_else(|| panic!("{w}x{h} chip"));
+        assert_eq!(buf[(gx, gy)].fg, app.theme.warn, "{w}x{h}: ◆ glyph is warn");
+        assert_eq!(buf[(gx + 2, gy)].fg, app.theme.fg, "{w}x{h}: chip words are text color");
+    }
+    app.run(Action::AgentInbox);
+    let buf = render_cells(&mut app, 120, 34);
+    let (wx, wy) = find_text(&buf, "waiting 7m", 0).expect("waiting time");
+    assert_eq!(buf[(wx, wy)].fg, app.theme.fg, "inbox waiting time uses text color");
+}

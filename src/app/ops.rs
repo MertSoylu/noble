@@ -865,13 +865,18 @@ impl App {
             .position(|(l, available)| *available && crate::ai::agent_kind(Some(&l.command), "") == Some("claude"))
     }
 
-    /// Home's card line: a new tab in the selected project that continues its last Claude conversation
-    /// (`claude --continue`, through the `claude` launcher).
-    pub fn continue_claude(&mut self) {
+    /// Home's card line, project menu and palette: a new tab in `dir` (or the selected project)
+    /// that continues its last Claude conversation (`claude --continue`, through the `claude` launcher).
+    pub fn continue_claude_in(&mut self, dir: Option<PathBuf>) {
         match self.claude_launcher() {
-            Some(idx) => self.launch_with(idx, None, true),
+            Some(idx) => self.launch_with(idx, dir, true),
             None => self.toast(ToastLevel::Warn, "claude is not installed ('claude' not on PATH)"),
         }
+    }
+
+    /// Home's card line: a new tab in the selected project that continues its last Claude conversation.
+    pub fn continue_claude(&mut self) {
+        self.continue_claude_in(None);
     }
 
     /// Attaches to a background Claude session from Home (`claude attach <id>`) in a new tab, in the folder the

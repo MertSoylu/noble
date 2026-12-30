@@ -64,6 +64,31 @@ pub fn put_center(buf: &mut Buffer, area: Rect, y: u16, s: &str, style: Style) {
     put(buf, x, y, s, style, area.width);
 }
 
+/// Moves a list's first visible row (`offset`) only when the span `first..=last` leaves the visible
+/// window of `rows` rows (out of `total`), and clamps the result to the list's end.
+pub fn scroll_range(offset: usize, first: usize, last: usize, rows: usize, total: usize) -> usize {
+    if rows == 0 || total == 0 {
+        return 0;
+    }
+    let mut off = offset;
+    if first < off {
+        off = first;
+    } else if last >= off + rows {
+        off = last + 1 - rows;
+    }
+    off.min(total.saturating_sub(rows))
+}
+
+/// Moves a list's first visible row (`offset`) only when `selected` leaves the visible window of
+/// `rows` rows (out of `total`).
+pub fn scroll_into_view(offset: usize, selected: usize, rows: usize, total: usize) -> usize {
+    if total == 0 {
+        return 0;
+    }
+    let sel = selected.min(total - 1);
+    scroll_range(offset, sel, sel, rows, total)
+}
+
 /// The top row of an overlay box `h` rows tall: a third of the free rows down from the top of `area`. With two
 /// or more free rows, at least one stays above the box, so the top bar (the first row) is never covered.
 pub fn box_top(area: Rect, h: u16) -> u16 {
@@ -97,14 +122,15 @@ pub fn key_hints(buf: &mut Buffer, x: u16, y: u16, w: u16, pairs: &[(&str, &str)
         let head = (1..n).rev().find(|&k| span(k) <= budget).unwrap_or(0);
         (0..head).collect()
     };
+    let dim = Style::default().fg(th.dim_color_on(th.raised));
     let end = x.saturating_add(w);
     let mut cx = x;
     for (at, &i) in shown.iter().enumerate() {
         if at > 0 {
-            cx = put(buf, cx, y, &" ".repeat(HINT_GAP), th.dim(), end.saturating_sub(cx));
+            cx = put(buf, cx, y, &" ".repeat(HINT_GAP), dim, end.saturating_sub(cx));
         }
         let (key, what) = pairs[i];
-        cx = put_spans(buf, cx, y, &[(key, th.accent2()), (" ", th.dim()), (what, th.dim())], end.saturating_sub(cx));
+        cx = put_spans(buf, cx, y, &[(key, th.accent2()), (" ", dim), (what, dim)], end.saturating_sub(cx));
     }
     cx
 }
@@ -431,8 +457,9 @@ pub fn agent_spinner(ms: u128) -> &'static str {
 /// Clickable button: " ⏎ Open " — the key in the accent color, background slightly raised.
 pub fn button(buf: &mut Buffer, x: u16, y: u16, key: &str, label: &str, th: &Theme, enabled: bool) -> u16 {
     let bg = th.sel_bg;
-    let key_style = if enabled { th.accent2().bg(bg).add_modifier(Modifier::BOLD) } else { th.dim().bg(bg) };
-    let label_style = if enabled { th.text().bg(bg) } else { th.dim().bg(bg) };
+    let dim = th.dim_on(bg);
+    let key_style = if enabled { th.accent2().bg(bg).add_modifier(Modifier::BOLD) } else { dim };
+    let label_style = if enabled { th.text().bg(bg) } else { dim };
     put_spans(
         buf,
         x,
@@ -610,6 +637,25 @@ mod tests {
             assert!(whole.contains(&drawn.as_str()), "width {w}: {drawn:?} cuts a pair");
             assert_eq!(usize::from(end), 2 + util::width(&drawn), "width {w}: the end is not after the text");
         }
+    }
+
+    #[test]
+    fn list_scroll_moves_only_when_selection_leaves_the_window() {
+        // Inside the visible window 10..20: offset stays 10.
+        assert_eq!(scroll_into_view(10, 14, 10, 40), 10);
+        assert_eq!(scroll_into_view(10, 10, 10, 40), 10);
+        assert_eq!(scroll_into_view(10, 19, 10, 40), 10);
+        // Leaves above: snaps top to selection.
+        assert_eq!(scroll_into_view(10, 9, 10, 40), 9);
+        // Leaves below: snaps bottom to selection.
+        assert_eq!(scroll_into_view(10, 20, 10, 40), 11);
+        // Range (e.g. row + note below it): moves just enough to show both lines.
+        assert_eq!(scroll_range(5, 14, 15, 10, 40), 6);
+        assert_eq!(scroll_range(5, 4, 5, 10, 40), 4);
+        // Clamps to end and handles empty lists.
+        assert_eq!(scroll_into_view(35, 38, 10, 40), 30);
+        assert_eq!(scroll_into_view(5, 0, 10, 0), 0);
+        assert_eq!(scroll_into_view(5, 3, 0, 10), 0);
     }
 
     /// The keys take the accent color and their meanings the dim color, as the palette footer always did.

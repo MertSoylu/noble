@@ -71,7 +71,7 @@ impl App {
         if self.services.is_some() {
             self.scan_agent_hooks();
         }
-        self.overlay = Some(Overlay::AgentHooks { selected: 0 });
+        self.overlay = Some(Overlay::AgentHooks { selected: 0, scroll: super::ListScroll::default() });
     }
 
     /// Turns one agent's hooks on or off: on writes them into the agent's settings (only for an agent found here),

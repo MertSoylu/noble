@@ -11,11 +11,39 @@ All notable changes to NOBLE are documented here. The format is based on
   alone does what it did; below it are the projects, recent folders and home, filtered as you type (a full folder
   path works too). Nothing is started until you choose, and `esc` or a click outside cancels. A split asks where the
   new pane will appear. `terminal.project_picker = false` (Settings → Project picker) turns it off.
+- Tab bar: the first nine tabs show their number (`1`–`9`) before the title when all tabs fit, and always while the
+  prefix is armed.
+- Home: "Continue claude" is now also in a project's `⋯` menu and in the command palette.
 
 ### Changed
 - Panes have one minimum size, 24×6 cells with the frame. Splits, dividers, the resize keys, equalize and moving
   panes stop there, also for panes nested inside a split; a refused split says what it needs. A window made smaller
   can still shrink panes: their shares are kept, and a divider can always be moved to make them larger.
+- Home: a long project list scrolls and shows how many projects sit above or below while keeping the selected
+  project's card on screen; on a very small window the list still gets the space.
+- Home: the AI usage panel shrinks to one row per provider before hiding any, always keeps the fullest provider on
+  screen, and ends with a `+N more · highest M%` count; the narrow quota strip does the same.
+- Home: the quick-launch bar fills in order and ends with a clickable `+N ›` button that opens the Start agent menu
+  when not all launchers fit.
+- Tab bar: Home, System and Settings collapse to their glyphs whenever user tabs do not all fit beside them (not
+  only below 80 columns), and the right overflow chip reads `N›` to mirror `‹N`.
+- Home: the project card draws its uncommitted change count in the text color and `M` in the second accent color
+  instead of the warning color, and background Claude sessions use the same state words as the agent list above them
+  (`working`, `needs you`, `done`, `failed`).
+- Dim text on selected and raised rows (Settings descriptions and `Off` values, status bar hints, active tab badges,
+  popups) lifts to at least 3:1 contrast in every theme while unselected dim text stays unchanged, and warnings on
+  Home and in the Agent Inbox color only the glyph instead of the words.
+- The keyboard reference (`?`) wraps long descriptions and sizes each section's key column to its keys, so
+  explanations are no longer cut at any window size.
+
+### Fixed
+- Double-clicking a row in a scrolled list (Home projects, Key bindings, System processes, Palette, Project picker
+  and other popups) now acts on the row that was clicked: every list keeps its own scroll offset and only scrolls
+  when the selection leaves the visible window.
+- The hidden-tabs chip and the focus-mode chip keep a waiting or failed agent's marker (`◆` / `✗`) even after
+  visiting that tab cleared its one-time alert.
+- Solarized Light and Paper now have a distinct selection highlight in the palette, menus, process list and other
+  popups, also on 256-color terminals.
 
 ## [1.16.3] - 2026-12-22
 

@@ -125,3 +125,21 @@ fn pickers_follow_a_config_reload() {
     assert_eq!(app.cfg.terminal.colors, colors, "esc keeps the file's colors");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// F20: in Solarized Light and Paper the selected row in a popup (palette) has a visibly distinct
+/// background from the unselected rows on `raised`.
+#[test]
+fn solarized_light_and_paper_highlight_the_selected_popup_row() {
+    use noble::app::Hit;
+    for name in ["solarlight", "paper"] {
+        let mut app = demo_app(110, 30);
+        app.set_theme(name);
+        app.run(Action::Palette);
+        let buf = render_cells(&mut app, 110, 30);
+        let r0 = find_hit(&app, |h| *h == Hit::PaletteItem(0)).expect("row 0");
+        let r1 = find_hit(&app, |h| *h == Hit::PaletteItem(1)).expect("row 1");
+        let bg0 = buf[(r0.x + 2, r0.y)].bg;
+        let bg1 = buf[(r1.x + 2, r1.y)].bg;
+        assert_ne!(bg0, bg1, "{name}: selected palette row must differ from unselected row");
+    }
+}

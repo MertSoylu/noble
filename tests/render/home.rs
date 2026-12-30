@@ -1499,7 +1499,7 @@ fn bridge_lists_background_claude_sessions() {
     assert!(text.contains("BACKGROUND"), "{text}");
     assert!(!text.contains("claude bg"), "the rows do not repeat the label: {text}");
     let row = |name: &str| text.lines().find(|l| l.contains(name)).unwrap_or_default().to_string();
-    assert!(row("Fix the build").contains("… Fix the build") && row("Fix the build").contains("running"), "{text}");
+    assert!(row("Fix the build").contains("… Fix the build") && row("Fix the build").contains("working"), "{text}");
     assert!(row("Broken migration").contains("✗ Broken migration") && row("Broken migration").contains("failed"));
     let header = text.lines().position(|l| l.contains("BACKGROUND")).expect("header row");
     let first = text.lines().position(|l| l.contains("Fix the build")).expect("first row");
@@ -1635,4 +1635,312 @@ fn background_header_gives_way_to_a_single_row() {
     assert!(!text.contains("BACKGROUND"), "no header for one row: {text}");
     app.tabs.clear();
     app.panes.clear();
+}
+
+/// F15: double-clicking a middle row in a scrolled project list does not jump the list on the first click
+/// and opens the clicked project on the second click (tested at 110x30 and 80x24).
+#[test]
+fn double_clicking_scrolled_project_list_opens_the_clicked_project() {
+    use noble::app::Hit;
+    use std::path::PathBuf;
+    let dir = TempDir::new("noble-scroll-dblclick");
+    let projects: Vec<Project> = (0..40)
+        .map(|i| {
+            let path = dir.path().join(format!("proj-{i:02}"));
+            std::fs::create_dir_all(&path).unwrap();
+            Project {
+                name: format!("proj-{i:02}"),
+                path,
+                branch: Some("main".into()),
+                last_active: None,
+                git: None,
+                repo: true,
+                tasks: Vec::new(),
+                claude: None,
+            }
+        })
+        .collect();
+    for (w, h) in [(110u16, 30u16), (80, 24)] {
+        let mut app = demo_app(w, h);
+        app.handle(AppEvent::Projects(projects.clone()));
+        app.bridge.proj_sel = 30;
+        render(&mut app, w, h);
+        let visible: Vec<(usize, ratatui::layout::Rect)> = app
+            .hits
+            .iter()
+            .filter_map(|(r, h)| match h {
+                Hit::Project(i) => Some((*i, *r)),
+                _ => None,
+            })
+            .collect();
+        assert!(visible.len() >= 5, "{w}x{h}: visible {visible:?}");
+        let (target_idx, target_rect) = visible[visible.len() / 2];
+        assert!(target_idx < 30, "picked a row above the bottom of the window");
+        click(&mut app, target_rect.x + 4, target_rect.y);
+        assert_eq!(app.bridge.proj_sel, target_idx);
+        render(&mut app, w, h);
+        let after_first = find_hit(&app, |h| *h == Hit::Project(target_idx)).expect("row stays visible");
+        assert_eq!(after_first.y, target_rect.y, "{w}x{h}: list jumped after click 1");
+        click(&mut app, target_rect.x + 4, target_rect.y);
+        assert_eq!(app.tabs.len(), 1, "{w}x{h}: double-click opened the tab");
+        assert_eq!(app.tabs[0].origin, format!("proj-{target_idx:02}"), "{w}x{h}: opened the exact clicked project");
+        app.run(Action::CloseTab);
+    }
+    // Keyboard Up from the bottom keeps the row after selection visible; wheel scrolls the view.
+    let mut app = demo_app(110, 30);
+    app.handle(AppEvent::Projects(projects));
+    app.bridge.proj_sel = 30;
+    render(&mut app, 110, 30);
+    let off = app.bridge.scroll.offset;
+    app.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+    let text = render(&mut app, 110, 30);
+    assert_eq!(app.bridge.scroll.offset, off, "Up inside window does not slide the list");
+    assert!(text.contains("proj-30"), "row after selection stays visible:\n{text}");
+    let row = find_hit(&app, |h| matches!(h, Hit::Project(_))).expect("project row");
+    mouse(&mut app, crossterm::event::MouseEventKind::ScrollUp, row.x + 4, row.y);
+    render(&mut app, 110, 30);
+    assert_eq!(app.bridge.proj_sel, 29, "wheel scrolls the view without moving selection");
+    assert!(app.bridge.scroll.offset < off, "wheel scrolled view upward");
+    let _ = PathBuf::from(dir.path());
+}
+
+/// F16: a long project list keeps the project card (at least its minimum height) while the list scrolls
+/// with a `↓ N more` count below; on really small screens the list wins. `Continue claude` is also
+/// available in the project's `⋯` menu and in the command palette.
+#[test]
+fn long_project_list_keeps_card_and_continue_claude_is_in_menu_and_palette() {
+    use noble::app::{MenuCmd, Overlay, PaletteCmd};
+    let mut app = demo_app(110, 30);
+    let base_git = app.projects[0].git.clone();
+    let two_hours = SystemTime::now() - Duration::from_secs(2 * 3600);
+    let projects: Vec<Project> = (0..40)
+        .map(|i| Project {
+            name: format!("proj-{i:02}"),
+            path: std::path::PathBuf::from(format!("D:\\work\\proj-{i:02}")),
+            branch: Some("main".into()),
+            last_active: Some(two_hours),
+            git: base_git.clone(),
+            repo: true,
+            tasks: vec!["cargo test".into()],
+            claude: Some(two_hours),
+        })
+        .collect();
+    app.handle(AppEvent::Projects(projects));
+    app.launchers = vec![(
+        noble::config::Launcher { key: "c".into(), name: "claude".into(), command: "claude".into(), show: true },
+        true,
+    )];
+    for (w, h) in [(110u16, 30u16), (120, 34), (160, 45)] {
+        let text = render(&mut app, w, h);
+        save(&format!("bridge-long-list-{w}x{h}"), &text);
+        assert!(text.contains("↓ ") && text.contains(" more"), "{w}x{h}: missing scroll count:\n{text}");
+        assert!(text.contains("Continue claude"), "{w}x{h}: card missing on long list:\n{text}");
+        assert!(text.contains("CHANGES"), "{w}x{h}: card changes missing:\n{text}");
+    }
+    // Really small screens: the list wins (no card) and still shows the count below.
+    for (w, h) in [(76u16, 24u16), (56, 18)] {
+        let text = render(&mut app, w, h);
+        assert!(!text.contains("RECENT COMMITS"), "{w}x{h}: list wins on small screen:\n{text}");
+        assert!(text.contains("↓ ") && text.contains(" more"), "{w}x{h}: count below:\n{text}");
+    }
+    // Project menu includes "Continue claude".
+    let path = app.selected_project().unwrap().path.clone();
+    app.open_project_menu(path.clone(), 10, 10);
+    let Some(Overlay::Menu(m)) = &app.overlay else { panic!("project menu not open") };
+    assert!(
+        m.items.iter().any(|it| it.label == "Continue claude" && it.cmd == MenuCmd::ContinueClaude(path.clone())),
+        "Continue claude missing from project menu: {:?}",
+        m.items.iter().map(|i| &i.label).collect::<Vec<_>>()
+    );
+    app.overlay = None;
+    // Command palette includes "Continue claude in proj-00".
+    let pal = app.palette_items();
+    assert!(
+        pal.iter()
+            .any(|it| it.title == "Continue claude in proj-00" && it.cmd == PaletteCmd::ContinueClaude(path.clone())),
+        "Continue claude missing from palette"
+    );
+    // Without a claude conversation, neither menu nor palette offers it.
+    app.projects[0].claude = None;
+    app.open_project_menu(path.clone(), 10, 10);
+    let Some(Overlay::Menu(m)) = &app.overlay else { panic!("project menu not open") };
+    assert!(!m.items.iter().any(|it| it.label == "Continue claude"));
+    app.overlay = None;
+    assert!(!app.palette_items().iter().any(|it| it.title.starts_with("Continue claude")));
+}
+
+/// F17: neither the AI usage panel nor the narrow quota strip hides a provider silently, and the provider
+/// closest to its limit (e.g. 97%) is always visible.
+#[test]
+fn ai_panel_and_quota_strip_never_hide_a_provider_silently() {
+    use noble::bg::BgSession;
+    let mut app = demo_app(110, 30);
+    let now = noble::util::unix_now();
+    let mk = |id: &'static str, name: &'static str, pct: u8, ok: bool| ProviderState {
+        id,
+        name,
+        login_hint: id,
+        presence: Presence::Ready,
+        status: if ok { Status::Ok } else { Status::Error("offline".into()) },
+        usage: Some(Usage {
+            windows: vec![
+                Window { label: "5H".into(), used: pct, resets_at: Some(now + 3600) },
+                Window { label: "WEEK".into(), used: pct / 2, resets_at: Some(now + 86_400) },
+            ],
+            plan: Some("Pro".into()),
+            note: None,
+        }),
+        fetched_at: Some(now - 60),
+    };
+    app.ai = vec![
+        mk("claude", "Claude Code", 71, true),
+        mk("codex", "Codex", 92, false),
+        mk("antigravity", "Antigravity", 40, true),
+        mk("opencode-go", "OpenCode Go", 15, true),
+        mk("kilo", "Kilo Code", 30, true),
+        mk("command-code", "Command Code", 97, true),
+    ];
+    // 110x30 and 120x34: compact 1-row mode shows all 6 providers including Command Code at 97%.
+    for (w, h) in [(110u16, 30u16), (120, 34)] {
+        let text = render(&mut app, w, h);
+        save(&format!("bridge-ai-six-{w}x{h}"), &text);
+        assert!(text.contains("Command Code") && text.contains("97%"), "{w}x{h}: 97% hidden:\n{text}");
+        assert!(text.contains("Kilo Code"), "{w}x{h}: Kilo Code hidden:\n{text}");
+    }
+    // Narrow 80x24 quota strip: 97% comes first and hidden providers are counted with `+N`.
+    let strip = render(&mut app, 80, 24);
+    save("bridge-strip-six-80x24", &strip);
+    assert!(strip.contains("command-code 97%"), "97% must be visible on narrow strip:\n{strip}");
+    assert!(strip.contains("+1") || strip.contains("+2") || strip.contains("+3"), "hidden count missing:\n{strip}");
+
+    // Even when sessions + background sessions crowd the AI panel at 110x30 so not all 6 fit in 1-row mode,
+    // Command Code (97%) stays visible and the remaining providers are counted with `+N more`.
+    app.bg_sessions = (0..4)
+        .map(|i| BgSession {
+            id: format!("bg{i}"),
+            cwd: Some(std::env::temp_dir()),
+            name: format!("Task {i}"),
+            state: "running".into(),
+            started: now - 60,
+        })
+        .collect();
+    for i in 0..4 {
+        app.new_tab(std::env::temp_dir(), None, Some(format!("ag{i}")));
+    }
+    let recs: std::collections::HashMap<_, _> =
+        app.tabs.iter().map(|t| (t.focus, hook_rec("prompt", now, 0))).collect();
+    app.apply_hook_records(recs);
+    app.run(Action::Bridge);
+    let crowded = render(&mut app, 110, 30);
+    save("bridge-ai-crowded-110x30", &crowded);
+    assert!(crowded.contains("Command Code") && crowded.contains("97%"), "crowded panel hid 97%:\n{crowded}");
+    assert!(crowded.contains("more") || crowded.contains("+"), "crowded panel hid providers silently:\n{crowded}");
+    app.tabs.clear();
+    app.panes.clear();
+}
+
+/// F21: Home's launcher bar fills strictly in order (never skipping a wide launcher for a shorter later
+/// one) and ends in a clickable `+N ›` button that opens the Start agent menu listing every launcher.
+#[test]
+fn home_launcher_bar_stays_in_order_and_opens_start_menu() {
+    use noble::app::{Hit, Overlay};
+    let mut app = demo_app(110, 30);
+    app.launchers = [
+        ("c", "claude"),
+        ("x", "codex"),
+        ("e", "opencode"),
+        ("i", "copilot"),
+        ("g", "antigravity"),
+        ("f", "freebuff"),
+        ("z", "grok"),
+        ("d", "command-code"),
+        ("l", "cline"),
+        ("v", "pi"),
+        ("k", "kilo"),
+        ("a", "aider"),
+        ("q", "qwen"),
+    ]
+    .into_iter()
+    .map(|(k, n)| (noble::config::Launcher { key: k.into(), name: n.into(), command: n.into(), show: true }, true))
+    .collect();
+    let text = render(&mut app, 110, 30);
+    save("bridge-launchers-overflow-110x30", &text);
+    let shown: Vec<usize> = app
+        .hits
+        .iter()
+        .filter_map(|(_, h)| match h {
+            Hit::Launcher(i) => Some(*i),
+            _ => None,
+        })
+        .collect();
+    assert!(!shown.is_empty() && shown.len() < 13, "some launchers hidden: {shown:?}");
+    assert_eq!(shown, (0..shown.len()).collect::<Vec<_>>(), "launchers are strictly in order without skipping");
+    let more = find_hit(&app, |h| *h == Hit::MoreLaunchers).expect("+N › button");
+    let expected = format!("+{} ›", 13 - shown.len());
+    assert!(text.contains(&expected), "missing {expected}:\n{text}");
+    click(&mut app, more.x + 1, more.y);
+    let Some(Overlay::Menu(m)) = &app.overlay else { panic!("Start agent menu did not open") };
+    assert_eq!(m.title, "Start agent");
+    assert_eq!(m.items.len(), 13, "Start agent menu lists all 13 launchers");
+}
+
+/// F24: on the project card, uncommitted change counts use the text color and `M` uses `accent2`
+/// (not the warning color), while `D` and `U` keep the critical color.
+#[test]
+fn project_card_changes_avoid_warning_color() {
+    let mut app = demo_app(160, 45);
+    let git = app.projects[0].git.as_mut().expect("demo git");
+    git.dirty = 4;
+    git.changes = vec![
+        (" M".into(), "src/modified.rs".into()),
+        (" D".into(), "src/deleted.rs".into()),
+        ("UU".into(), "src/conflict.rs".into()),
+        ("??".into(), "src/new.rs".into()),
+    ];
+    let buf = render_cells(&mut app, 160, 45);
+    let (cx, cy) = find_text(&buf, "CHANGES 4", 0).expect("CHANGES 4 header");
+    assert_eq!(buf[(cx + 8, cy)].fg, app.theme.fg, "change count uses text color, not warn");
+    let (mx, my) = find_text(&buf, "M src/modified.rs", 0).expect("M file");
+    assert_eq!(buf[(mx, my)].fg, app.theme.accent2, "M uses accent2, not warn");
+    let (dx, dy) = find_text(&buf, "D src/deleted.rs", 0).expect("D file");
+    assert_eq!(buf[(dx, dy)].fg, app.theme.crit, "D keeps critical color");
+    let (ux, uy) = find_text(&buf, "U src/conflict.rs", 0).expect("U file");
+    assert_eq!(buf[(ux, uy)].fg, app.theme.crit, "U keeps critical color");
+}
+
+/// F19 & F25: warning lines on Home color only the glyph (`◆`, `▲`) in `th.warn` and keep the words in
+/// `th.fg`; background Claude sessions use NOBLE's mapped state words (`working`, `needs you`, `done`,
+/// `failed`) and fall back to the raw word only for unknown states.
+#[test]
+fn home_warnings_color_only_glyph_and_bg_sessions_use_mapped_labels() {
+    use noble::bg::BgSession;
+    let mut app = demo_app(160, 45);
+    app.set_theme("latte");
+    let now = noble::util::unix_now();
+    // Quota pace forecast line.
+    let key = noble::store::UsageHistory::key("claude", "5H");
+    app.usage_history = noble::store::UsageHistory::memory();
+    app.usage_history.record(&key, now - 40 * 60, 40);
+    app.usage_history.record(&key, now, 71);
+    // Background sessions covering all mapped states plus an unknown state.
+    let dir = std::env::temp_dir();
+    let mk = |id: &str, name: &str, state: &str| BgSession {
+        id: id.into(),
+        cwd: Some(dir.clone()),
+        name: name.into(),
+        state: state.into(),
+        started: now - 60,
+    };
+    app.bg_sessions = vec![mk("s1", "Alpha", "running"), mk("s2", "Beta", "waiting"), mk("s3", "Gamma", "queued")];
+    let (text, buf) = render_buf(&mut app, 160, 45);
+    assert!(text.contains("… Alpha") && text.lines().any(|l| l.contains("Alpha") && l.contains("working")), "{text}");
+    assert!(text.contains("◆ Beta") && text.lines().any(|l| l.contains("Beta") && l.contains("needs you")), "{text}");
+    assert!(text.lines().any(|l| l.contains("Gamma") && l.contains("queued")), "{text}");
+    // Pace forecast: ▲ is warn, words are text color.
+    let (px, py) = find_text(&buf, "▲ 5h full", 0).expect("pace line");
+    assert_eq!(buf[(px, py)].fg, app.theme.warn);
+    assert_eq!(buf[(px + 2, py)].fg, app.theme.fg);
+    // Waiting background session: ◆ is warn, "needs you" is text color.
+    let (bx, by) = find_text(&buf, "needs you", 0).expect("needs you label");
+    assert_eq!(buf[(bx, by)].fg, app.theme.fg);
 }

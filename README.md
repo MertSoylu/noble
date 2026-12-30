@@ -295,15 +295,15 @@ so these actions do nothing there.
 <br>
 
 - **Home:** `↑↓` select project · `⏎` open terminal · `→` then `⏎` pin to top (★) or more actions (⋯) · `c` Claude · `x` Codex · other AI CLIs by their shortcut
-  (Settings → Quick launch) · `/` search (or click its label) · `t` terminal at home · `o` open folder · `w` save workspace ·
+  (Settings → Quick launch; when not all fit on the bar, click `+N ›` for the Start agent menu) · `/` search (or click its label) · `t` terminal at home · `o` open folder · `w` save workspace ·
   `a` add a project or a folder to scan (the prompt decides: a git repository or a folder without repositories is added as a
   project, a folder holding repositories is scanned; `tab` forces one of the modes) · ⋯ → Remove from list hides a project for good (`a` brings it back) ·
   `r` rescan / `R` refresh AI · `p` or `:` palette · `?` keys · `1…9` go to tab ·
   `m` system · `s` settings · `q` quit · `T` run a task of the selected project (only when it has tasks; the
-  palette lists them; a launcher on `T` keeps the key). The selected project's card: click `PR #…` to open its pull request in the
+  palette lists them; a launcher on `T` keeps the key). A long project list scrolls and keeps the selected project's card on screen (on a very small window the list gets the space). The selected project's card: click `PR #…` to open its pull request in the
   browser, or a port (`⇄ :3000`) to open http://localhost:<port>; click a task chip to run it. A `↻ Continue claude · 2h ago`
   chip shows when Claude Code has a conversation in that folder (the time its `~/.claude/projects` folder changed);
-  click it to open a tab that runs `claude --continue` there. Claude Code background sessions (`claude --bg`) are listed
+  click it — or use ⋯ → Continue claude or the command palette — to open a tab that runs `claude --continue` there. Claude Code background sessions (`claude --bg`) are listed
   in the AI usage panel under the agent sessions; a click attaches to one in a new tab (`claude attach <id>`), the same on Windows, Linux and macOS.
   Beside the large clock, click to start a terminal, check the Agent Inbox or open the keyboard reference.
 - **Settings:** `↑↓` move · `⏎`/space change · `←` / `→` turn a switch off / on and step through values · `/` filter the rows (name or description)
@@ -344,7 +344,7 @@ so these actions do nothing there.
   Terminal or when `TERM_PROGRAM` is set). Both return to normal when nothing waits.
 - **Mouse:** `ctrl+click` opens a URL (including OSC 8 hyperlinks) in the browser or a `path:line:col` in
   VS Code (else Cursor, Windsurf or Zed, whichever is on the PATH; else the default app); on macOS, iTerm2 and Terminal.app keep ctrl+click for their own menu, so use prefix `u`
-  there · right-click a tab, pane title or project for a menu · the `+N` chip at the end of the tab bar lists the
+  there · right-click a tab, pane title or project for a menu · the `‹N` and `N›` chips at the ends of the tab bar list the
   tabs that do not fit · drag tabs to reorder, double-click to rename, middle-click to close · the pane buttons `◫ ⊟ ⤢ ✕` (split right, split down, zoom, close) show on the focused
   pane and on the one under the mouse, and the status bar names the hovered one with its shortcut ·
   double-click a pane's title to zoom it (again to restore) ·
@@ -648,7 +648,9 @@ own token rotation). The last good numbers are cached and shown with `~` until t
 | Kilo Code | Kilo Pass credits this billing period | `~/.local/share/kilo/auth.json` → `api.kilo.ai` `kiloPass.getState` |
 | Command Code | 5-hour and weekly limits, plan | `~/.commandcode/auth.json` → `api.commandcode.ai/alpha/billing/credits` |
 
-Only providers you are signed in to (and that have a quota plan) are shown. Quotas are fetched **only while
+Only providers you are signed in to (and that have a quota plan) are shown. When several providers are signed in and
+the panel is short, Home shrinks them to one row each and, if any still do not fit, keeps the fullest ones visible
+and adds a `+N more` count (the narrow quota strip does the same). Quotas are fetched **only while
 the Home screen is open**: right away when you come back to it (if the last fetch is 30 s or older) and then every `refresh_minutes`. While you work
 in a terminal NOBLE makes no network calls. It also forecasts the 5-hour and the weekly windows (7-day, including
 Claude's Opus allowance) from the usage history: when a window would fill up before it resets at the current pace, Home
@@ -699,10 +701,12 @@ reports long-running commands. A background tab gets a marker in the top bar, af
 urgent thing that happened there: `◆` for an OSC 9 / OSC 777 notification, the bell or an agent that needs you, `✗`
 for a command that ended with a non-zero exit code or an agent that stopped with an error, `✓` for a long command or
 an agent's turn that finished, `•` for plain output. It
-clears when you open the tab. A split tab shows its pane count (`⊞2`) when the strip has room (in a narrow window
-only on the active tab), and the active tab is framed by accent bars (`▌work ×▐`). When tabs do not fit, the strip
-slides to keep the active tab in view: `‹N` and `+N` count the hidden tabs before and after it, and each keeps
-the most urgent marker of the hidden ones (`+3 ✗`).
+clears when you open the tab. The first nine tabs show their number (`1`–`9`) when all tabs fit (and always while
+the prefix is armed), a split tab shows its pane count (`⊞2`) when the strip has room (in a narrow window
+only on the active tab), and the active tab is framed by accent bars (`▌work ×▐`). When tabs do not fit, Home,
+System and Settings collapse to their glyphs and the strip slides to keep the active tab in view: `‹N` and `N›`
+count the hidden tabs before and after it, and each keeps the most urgent marker of the hidden ones (`✗ 3›`),
+including an agent that is still waiting or failed.
 
 The pane title shows the result of the last command typed at the prompt: `✓ 2.4s` when it worked,
 `✗ 1 · 12s` with its exit code when it failed, `· 12s` in cmd.exe. It stays until the next command starts. A

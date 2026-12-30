@@ -106,14 +106,11 @@ fn sync_scroll(app: &mut App, lines: &[Line], rows: usize, sel: usize, note: Opt
         // The description under the selected row (narrow page) scrolls with it: the row's last line.
         let last_line = sel_line + usize::from(note.is_some());
         let top = if sel_line > 0 && matches!(lines[sel_line - 1], Line::Header(_)) { sel_line - 1 } else { sel_line };
-        if top < app.settings_scroll {
-            app.settings_scroll = top;
-        } else if rows > 0 && last_line >= app.settings_scroll + rows {
-            app.settings_scroll = last_line + 1 - rows;
-        }
+        app.settings_scroll = hud::scroll_range(app.settings_scroll, top, last_line, rows, lines.len());
         app.settings_follow = false;
+    } else {
+        app.settings_scroll = app.settings_scroll.min(lines.len().saturating_sub(rows));
     }
-    app.settings_scroll = app.settings_scroll.min(lines.len().saturating_sub(rows));
 }
 
 pub fn draw(buf: &mut Buffer, area: Rect, app: &mut App, hits: &mut Vec<(Rect, Hit)>) {
@@ -177,7 +174,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &mut App, hits: &mut Vec<(Rect, H
                 }
                 if let Some(SettingItem::Setting(key)) = items.get(*i) {
                     let room = iw.saturating_sub(2);
-                    hud::put(buf, x + 2, y, &util::truncate(key.description(), room as usize), th.dim().bg(bg), room);
+                    hud::put(buf, x + 2, y, &util::truncate(key.description(), room as usize), th.dim_on(bg), room);
                 }
             }
             Line::Buttons(group) => {
@@ -267,14 +264,14 @@ fn description_panel(
         if y >= side.bottom() {
             return;
         }
-        hud::put(buf, x, y, &line, th.dim(), w);
+        hud::put(buf, x, y, &line, th.dim_on(th.raised), w);
         y += 1;
     }
     if let SettingItem::Setting(key) = item
         && y + 1 < side.bottom()
     {
         let value = util::truncate(&app.setting_value(key), (w - 10) as usize);
-        hud::put(buf, x, y + 1, "Current", th.dim(), w);
+        hud::put(buf, x, y + 1, "Current", th.dim_on(th.raised), w);
         hud::put_right(buf, x + w, y + 1, &value, th.accent2().add_modifier(Modifier::BOLD));
         y += 2;
     }
@@ -290,12 +287,13 @@ fn description_panel(
     for (label, group) in sections {
         let active = (first..first + group.len()).contains(&app.settings_sel);
         let row = Rect::new(x - 1, y, w + 2, 1);
+        let row_bg = if active { th.sel_bg } else { th.raised };
         if active {
             hud::set_bg_row(buf, row.x, y, row.width, th.sel_bg);
             hud::put(buf, x, y, "›", th.accent_bold(), 1);
         }
         hud::put(buf, x + 2, y, label, if active { th.accent_bold() } else { th.text() }, w - 6);
-        hud::put_right(buf, x + w, y, &group.len().to_string(), th.dim());
+        hud::put_right(buf, x + w, y, &group.len().to_string(), th.dim_on(row_bg));
         hits.push((row, Hit::SettingsSection(first)));
         first += group.len();
         y += 1;
@@ -318,15 +316,16 @@ fn setting_row(buf: &mut Buffer, row: Rect, app: &App, key: SettingKey, selected
     let active = parent.is_none_or(|p| app.setting_on(p));
     let indent = if parent.is_some() { "  " } else { "" };
     let label = format!("{indent}{}", key.label());
+    let dim = th.dim_on(bg);
     let text = if !active {
-        th.dim()
+        dim
     } else if selected {
-        th.text().add_modifier(Modifier::BOLD)
+        th.text().add_modifier(Modifier::BOLD).bg(bg)
     } else {
-        th.text()
+        th.text().bg(bg)
     };
     let draw_label =
-        |buf: &mut Buffer, room: u16| hud::put(buf, x, y, &util::truncate(&label, room as usize), text.bg(bg), room);
+        |buf: &mut Buffer, room: u16| hud::put(buf, x, y, &util::truncate(&label, room as usize), text, room);
     // Rows that open a selector show a chip in the chosen colors.
     let look = match key {
         SettingKey::Theme => Some(theme_look(&app.theme)),
@@ -339,7 +338,6 @@ fn setting_row(buf: &mut Buffer, row: Rect, app: &App, key: SettingKey, selected
         chip(buf, span, app, bg, selected, look);
         return;
     }
-    let dim = th.dim().bg(bg);
     if key.opens_popup() {
         // Changed in a popup: no ‹ › (←→ do nothing here). Only the selected row says how to open it.
         let value = util::truncate(&app.setting_value(key), iw.saturating_sub(10) as usize);
