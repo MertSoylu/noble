@@ -274,7 +274,7 @@ fn a_pane_that_closes_while_picking_takes_the_picker_with_it() {
     app.cfg.terminal.project_picker = true;
     app.tabs[0].focus = b;
     app.run(Action::SplitRight);
-    // Simulate normal exits of used shells (F4 keeps unused shells that exit right after starting).
+    // Simulate normal exits of used shells (unused shells that exit right after starting).
     for id in [a, b, c] {
         app.panes[&id].used.set(true);
     }
@@ -513,4 +513,32 @@ fn the_keyboard_reference_follows_the_setting() {
     let off = titles(&app);
     let has_picker = |s: &[noble::app::help::Section]| s.iter().any(|s| s.title.starts_with("PROJECT PICKER"));
     assert!(has_picker(&on) && !has_picker(&off));
+}
+
+/// The project picker keeps a persistent scroll offset, so pressing Up from the bottom of a scrolled
+/// list keeps the row below it visible instead of sliding the list on every step.
+#[test]
+fn scrolled_picker_keeps_viewport_when_moving_up_inside_window() {
+    let mut f = fixture("scroll", 110, 30);
+    let mut projects = Vec::new();
+    for i in 0..30 {
+        let p = f.root.join(format!("proj-{i:02}"));
+        std::fs::create_dir_all(&p).unwrap();
+        projects.push(project(&p, "main"));
+    }
+    let app = &mut f.app;
+    app.handle(AppEvent::Projects(projects));
+    app.run(Action::NewTab);
+    for _ in 0..20 {
+        key(app, KeyCode::Down);
+    }
+    render(app, 110, 30);
+    let off_before = picker(app).scroll.offset;
+    assert!(off_before > 0, "list scrolled down");
+    // Moving up by one stays inside the visible window: offset does not move and row 20 stays visible.
+    key(app, KeyCode::Up);
+    let text = render(app, 110, 30);
+    assert_eq!(picker(app).scroll.offset, off_before, "viewport did not jump when moving up inside window");
+    let row20 = &picker(app).rows[picker(app).matches[20].row].name;
+    assert!(text.contains(row20), "row below selection stays visible:\n{text}");
 }

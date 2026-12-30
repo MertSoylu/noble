@@ -330,6 +330,7 @@ impl App {
             }
             Overlay::Palette(st) if list_key(k.code, ctrl, st.selected, st.matches.len()).is_some() => {
                 st.selected = list_key(k.code, ctrl, st.selected, st.matches.len()).unwrap_or(st.selected);
+                st.scroll.follow();
                 true
             }
             Overlay::Palette(st) => match k.code {
@@ -502,17 +503,19 @@ impl App {
                     _ => true,
                 }
             }
-            Overlay::AgentHooks { selected } => {
+            Overlay::AgentHooks { selected, scroll } => {
                 let n = crate::hooks::Agent::ALL.len();
                 let sel = (*selected).min(n - 1);
                 match k.code {
                     KeyCode::Esc | KeyCode::Char('q') => false,
                     KeyCode::Up | KeyCode::Char('k') => {
                         *selected = sel.saturating_sub(1);
+                        scroll.follow();
                         true
                     }
                     KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => {
                         *selected = (sel + 1).min(n - 1);
+                        scroll.follow();
                         true
                     }
                     KeyCode::Enter | KeyCode::Char(' ') => {
@@ -522,17 +525,19 @@ impl App {
                     _ => true,
                 }
             }
-            Overlay::Launchers { selected } => {
+            Overlay::Launchers { selected, scroll } => {
                 let list = self.installed_launchers();
                 let sel = (*selected).min(list.len().saturating_sub(1));
                 match k.code {
                     KeyCode::Esc | KeyCode::Char('q') => false,
                     KeyCode::Up | KeyCode::Char('k') => {
                         *selected = sel.saturating_sub(1);
+                        scroll.follow();
                         true
                     }
                     KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => {
                         *selected = (sel + 1).min(list.len().saturating_sub(1));
+                        scroll.follow();
                         true
                     }
                     KeyCode::Enter | KeyCode::Char(' ') => {
@@ -702,6 +707,7 @@ impl App {
             return;
         }
         self.bridge.proj_sel = (self.bridge.proj_sel as i32 + delta).clamp(0, n as i32 - 1) as usize;
+        self.bridge.scroll.follow();
     }
 
     /// Directory of the selected project (for launchers and "open folder").
@@ -943,6 +949,7 @@ impl App {
             None => 0,
         };
         self.system.selected_pid = Some(procs[next].pid);
+        self.system.scroll.follow();
     }
 
     // ─── Mouse ──────────────────────────────────────────────────────────────
@@ -1385,7 +1392,7 @@ impl App {
                 }
             }
             Hit::AgentHook(i) => {
-                if let Some(Overlay::AgentHooks { selected }) = &mut self.overlay {
+                if let Some(Overlay::AgentHooks { selected, .. }) = &mut self.overlay {
                     *selected = i;
                 }
                 if let Some(&agent) = crate::hooks::Agent::ALL.get(i) {
@@ -1393,7 +1400,7 @@ impl App {
                 }
             }
             Hit::LaunchShow(i) | Hit::LaunchKey(i) => {
-                if let Some(Overlay::Launchers { selected }) = &mut self.overlay
+                if let Some(Overlay::Launchers { selected, .. }) = &mut self.overlay
                     && let Some(row) =
                         self.launchers.iter().enumerate().filter(|(_, (_, ok))| *ok).position(|(j, _)| j == i)
                 {
@@ -1423,6 +1430,11 @@ impl App {
             Hit::Launcher(i) => {
                 let dir = self.bridge_target_dir();
                 self.launch(i, dir);
+            }
+            Hit::MoreLaunchers => {
+                if let Some(path) = self.bridge_target_dir() {
+                    self.open_start_menu(path, x, y);
+                }
             }
             Hit::ProjectTask(i) => self.run_project_task(i),
             Hit::ClaudeContinue => self.continue_claude(),
@@ -1635,11 +1647,15 @@ impl App {
             return;
         }
         if let Some(Overlay::Palette(st)) = &mut self.overlay {
-            st.selected = if dir > 0 {
-                st.selected.saturating_sub(1)
-            } else {
-                (st.selected + 1).min(st.matches.len().saturating_sub(1))
-            };
+            st.scroll.wheel(dir, 3);
+            return;
+        }
+        if let Some(Overlay::Inbox(st)) = &mut self.overlay {
+            st.scroll.wheel(dir, 1);
+            return;
+        }
+        if let Some(Overlay::Launchers { scroll, .. } | Overlay::AgentHooks { scroll, .. }) = &mut self.overlay {
+            scroll.wheel(dir, 1);
             return;
         }
         if let Some(Overlay::Picker(st)) = &mut self.overlay {
@@ -1696,8 +1712,8 @@ impl App {
                     p.scroll(dir * 3);
                 }
             }
-            Some(Hit::Project(_)) => self.move_project(-dir),
-            Some(Hit::Proc(_)) => self.move_proc(-dir * 3),
+            Some(Hit::Project(_) | Hit::ProjectAct(..)) => self.bridge.scroll.wheel(dir, 3),
+            Some(Hit::Proc(_)) => self.system.scroll.wheel(dir, 3),
             _ => {}
         }
     }

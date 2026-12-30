@@ -355,7 +355,7 @@ fn tab_strip_shows_agent_dots() {
     assert!(top.contains(" ◆ first"), "{top}");
     // No working pane is visible (tab 3 is shown): the working dot is static.
     assert!(top.contains(" … second"), "{top}");
-    assert!(top.contains("▌third ×▐") && !top.contains('○'), "{top}");
+    assert!(top.contains("▌3 third ×▐") && !top.contains('○'), "{top}");
     // The agent dot already says "needs you": the notice does not repeat as a marker.
     assert_eq!(top.matches('◆').count(), 1, "{top}");
     assert!(idle_redraw(&app), "a working agent in a hidden tab costs nothing: {:?}", app.redraw_after());
@@ -364,7 +364,7 @@ fn tab_strip_shows_agent_dots() {
     // Showing the working tab: its dot spins with the pane title while the pane shows output.
     app.view = View::Term(1);
     let top = render(&mut app, 120, 30).lines().next().unwrap().to_string();
-    assert!(top.contains("▌… second"), "a silent working pane does not spin: {top}");
+    assert!(top.contains("▌2 … second"), "a silent working pane does not spin: {top}");
     assert!(idle_redraw(&app), "{:?}", app.redraw_after());
     app.panes.get_mut(&c).unwrap().last_output = Some(Instant::now());
     let top = render(&mut app, 120, 30).lines().next().unwrap().to_string();
@@ -427,7 +427,7 @@ fn tab_markers_are_typed() {
     assert_eq!(color("✓"), th.ok);
     assert_eq!(color("•"), th.accent2);
     // Nothing overwrites the title's last letter, and the active tab has no marker.
-    assert!(top.contains("notice") && top.contains("▌active ×▐"), "{top}");
+    assert!(top.contains("notice") && top.contains("▌5 active ×▐"), "{top}");
     // Priority: a notice or failure beats a finished command, which beats plain output; less urgent
     // events never replace a more urgent one.
     let t = &mut app.tabs[3];
@@ -449,7 +449,7 @@ fn tab_markers_are_typed() {
         assert!(top.chars().count() <= w as usize);
         // The active tab is never summarized into a chip: the window slides to include it.
         if (w, h) == (80, 24) || (w, h) == (60, 20) {
-            assert!(top.contains("▌active ×▐"), "{w}x{h}: {top}");
+            assert!(top.contains("active ×▐"), "{w}x{h}: {top}");
         }
         for (r, _) in app.hits.iter().filter(|(r, h)| r.y == 0 && matches!(h, noble::app::Hit::Tab(_))) {
             assert!(r.right() <= w, "{w}x{h}: {r:?}");
@@ -495,9 +495,8 @@ fn active_tab_stays_in_the_strip() {
             let tab = find_hit(&app, |h| *h == Hit::Tab(app.tabs[active].id)).expect("active tab hit");
             assert!(tab.right() <= w);
             if active == 8 {
-                // Tabs before the window: a left chip that opens the palette.
-                // (The " + " new-tab button is not a count: no "+N" chip after the window.)
-                assert!(top.contains("‹5") && !top.contains("+1"), "{top}");
+                // Tabs before the window: a left chip that opens the palette, and no right chip.
+                assert!(top.contains('‹') && !top.contains('›'), "{top}");
                 let (_, buf) = render_buf(&mut app, w, h);
                 let chip = find_hit(&app, |h| *h == Hit::HiddenTabs).expect("‹N chip");
                 assert!(cells_text(&buf, chip).trim_start().starts_with('‹'), "{top}");
@@ -507,10 +506,10 @@ fn active_tab_stays_in_the_strip() {
             }
         }
     }
-    // A tab in the middle shows both chips.
+    // A tab in the middle shows both chips (with fixed tabs collapsed to glyphs, 60x20 hides tabs on both sides).
     app.view = View::Term(4);
-    let top = render(&mut app, 80, 24).lines().next().unwrap().to_string();
-    assert!(top.contains("‹") && top.contains("+") && top.contains("▌t4 ×▐"), "{top}");
+    let top = render(&mut app, 60, 20).lines().next().unwrap().to_string();
+    assert!(top.contains('‹') && top.contains('›') && top.contains("▌t4 ×▐"), "{top}");
     for _ in 0..9 {
         app.run(Action::CloseTab);
     }
@@ -625,7 +624,7 @@ fn tab_strip_split_count_and_active_edges() {
     save("tabs-split-120x30", &text);
     let top = text.lines().next().unwrap().to_string();
     assert!(top.contains("one ⊞3") && top.contains("two ⊞2"), "{top}");
-    assert!(top.contains("▌solo ×▐") && !top.contains("solo ⊞"), "{top}");
+    assert!(top.contains("▌3 solo ×▐") && !top.contains("solo ⊞"), "{top}");
     assert_eq!(top.matches('×').count(), 1, "only the active tab shows its close button: {top}");
     // The active tab is drawn with accent edges on the base background.
     let bar = (0..120u16).find(|x| buf[(*x, 0)].symbol() == "▌").unwrap();
@@ -642,7 +641,7 @@ fn tab_strip_split_count_and_active_edges() {
     assert_eq!(app.view, View::Term(0));
     // Compact mode: only the active tab shows its count.
     let top = render(&mut app, 70, 20).lines().next().unwrap().to_string();
-    assert!(top.contains("▌one ⊞3 ×▐") && !top.contains("two ⊞"), "{top}");
+    assert!(top.contains("▌1 one ⊞3 ×▐") && !top.contains("two ⊞"), "{top}");
     app.view = View::Term(2);
     let top = render(&mut app, 70, 20).lines().next().unwrap().to_string();
     assert!(!top.contains('⊞'), "{top}");
@@ -672,14 +671,11 @@ fn hidden_tabs_summary_keeps_the_marker() {
     let (text, buf) = render_buf(&mut app, 80, 24);
     save("tabs-hidden-80x24", &text);
     let top = text.lines().next().unwrap().to_string();
-    let plus = top.find('+').unwrap_or_else(|| panic!("no +N: {top}"));
-    let tail = &top[plus..];
-    assert!(tail.contains('✗') && !tail.contains('✓'), "{top}");
+    let shown = app.hits.iter().filter(|(r, h)| r.y == 0 && matches!(h, noble::app::Hit::Tab(_))).count();
+    let chip_label = format!("✗ {}›", 12 - shown);
+    assert!(top.contains(&chip_label) && !top.contains('✓'), "{top}");
     let x = (0..80u16).find(|x| buf[(*x, 0)].symbol() == "✗").unwrap();
     assert_eq!(buf[(x, 0)].fg, app.theme.crit);
-    // The count matches the tabs that were left out.
-    let shown = app.hits.iter().filter(|(r, h)| r.y == 0 && matches!(h, noble::app::Hit::Tab(_))).count();
-    assert!(top.contains(&format!("+{}", 12 - shown)), "{top}");
     for _ in 0..12 {
         app.run(Action::CloseTab);
     }
@@ -695,9 +691,9 @@ fn hidden_tabs_chip_opens_the_tab_list() {
     }
     app.view = View::Term(0);
     let (text, buf) = render_buf(&mut app, 80, 24);
-    let chip = find_hit(&app, |h| *h == Hit::HiddenTabs).expect("+N chip");
+    let chip = find_hit(&app, |h| *h == Hit::HiddenTabs).expect("N› chip");
     assert_eq!(chip.y, 0);
-    assert!(cells_text(&buf, chip).trim_start().starts_with('+'), "{text}");
+    assert!(cells_text(&buf, chip).trim_end().ends_with('›'), "{text}");
     click(&mut app, chip.x, chip.y);
     let Some(Overlay::Palette(st)) = &app.overlay else { panic!("no palette: {text}") };
     assert_eq!(st.query, "");
@@ -745,7 +741,7 @@ fn tab_close_button_shows_on_active_and_hovered_tab() {
     let (text, buf) = render_buf(&mut app, 120, 30);
     save("tabs-close-hover-120x30", &text);
     let top = text.lines().next().unwrap().to_string();
-    assert!(top.contains("▌second ×▐") && top.matches('×').count() == 1, "{top}");
+    assert!(top.contains("▌2 second ×▐") && top.matches('×').count() == 1, "{top}");
     let first = find_hit(&app, |h| *h == Hit::Tab(app.tabs[0].id)).expect("first tab hit");
     let second = find_hit(&app, |h| *h == Hit::Tab(app.tabs[1].id)).expect("second tab hit");
     let close =
@@ -920,7 +916,7 @@ fn stale_tab_close_hits_do_not_close_the_next_tab() {
     assert!(app.overlay.is_none());
 }
 
-/// F4: a shell that exits right after starting without having been used stays open with its output, a clear
+/// A shell that exits right after starting without having been used stays open with its output, a clear
 /// status line and keys/clicks to restart or close; a shell the user ends with input closes immediately.
 #[test]
 fn early_shell_exit_keeps_pane_with_restart_and_close() {
@@ -971,7 +967,7 @@ fn early_shell_exit_keeps_pane_with_restart_and_close() {
     assert!(app.tabs.is_empty(), "x closes the kept exited pane");
 }
 
-/// F12: Esc on System returns to where System was opened from, Esc on Home without a filter returns to the
+/// Esc on System returns to where System was opened from, Esc on Home without a filter returns to the
 /// last terminal tab, and `Action::LastTab` (`last_tab`, prefix `l`) jumps back and toggles between tabs.
 #[test]
 fn last_tab_and_system_and_home_esc_return_to_previous_tab() {
@@ -1020,4 +1016,96 @@ fn last_tab_and_system_and_home_esc_return_to_previous_tab() {
     app.run(Action::Bridge);
     app.run(Action::LastTab);
     assert_eq!(app.view, View::Term(2), "from Home goes to last visited tab");
+}
+
+/// The first nine tabs show a dim digit before the title when all tabs fit with it, drop the digit
+/// before hiding a tab, and always show digits while the prefix is armed.
+#[test]
+fn tab_numbers_show_when_all_fit_and_while_prefix_is_armed() {
+    let mut app = demo_app(120, 30);
+    for name in ["alpha", "beta", "gamma"] {
+        named_tab(&mut app, name);
+    }
+    let (text, buf) = render_buf(&mut app, 120, 30);
+    save("tabs-numbers-120x30", &text);
+    let top = text.lines().next().unwrap();
+    assert!(top.contains("1 alpha") && top.contains("2 beta") && top.contains("▌3 gamma ×▐"), "{top}");
+    // The digit on the inactive tab is dim (not bold accent).
+    let x1 = (0..120u16).find(|&x| buf[(x, 0)].symbol() == "1").expect("digit 1");
+    assert_eq!(buf[(x1, 0)].fg, app.theme.dim_color_on(app.theme.raised));
+
+    // Add more tabs until they overflow at 80 columns: digits drop before hiding tabs, and come back while armed.
+    for i in 4..=10 {
+        named_tab(&mut app, &format!("t{i}"));
+    }
+    let top = render(&mut app, 80, 24).lines().next().unwrap().to_string();
+    assert!(!top.contains("1 alpha") && !top.contains("▌10"), "digits dropped while overflowing: {top}");
+    // Armed prefix: digits appear on the first nine visible tabs even while overflowing (10th tab never gets one).
+    app.view = View::Term(0);
+    app.prefix_armed = true;
+    let top = render(&mut app, 80, 24).lines().next().unwrap().to_string();
+    save("tabs-numbers-armed-80x24", &text);
+    assert!(top.contains("▌1 alpha ×▐") && top.contains("2 beta"), "digits always shown while armed: {top}");
+    app.view = View::Term(9);
+    let top = render(&mut app, 80, 24).lines().next().unwrap().to_string();
+    assert!(top.contains("▌t10 ×▐"), "10th tab has no digit: {top}");
+    app.prefix_armed = false;
+    for _ in 0..10 {
+        app.run(Action::CloseTab);
+    }
+}
+
+/// An agent still waiting for you (NeedsYou) or in error keeps its ◆ / ✗ on the hidden-tabs chip
+/// and on focus mode's alert chip even after visiting the tab clears its one-time alert.
+#[test]
+fn hidden_tab_and_focus_chips_keep_waiting_agent_marker_after_visit() {
+    let mut app = demo_app(80, 24);
+    for i in 0..8 {
+        named_tab(&mut app, &format!("tab{i}"));
+    }
+    let p0 = app.tabs[0].focus;
+    let now = noble::util::unix_now();
+    app.apply_hook_records([(p0, hook_rec("notification", now, 0))].into());
+    // Visit tab 0 and tick: clears `tab.alert`, while the agent is still NeedsYou.
+    app.view = View::Term(0);
+    app.tick();
+    assert!(app.tabs[0].alert.is_none());
+    assert_eq!(app.agents_waiting(), 1);
+    // Switch back to tab 7 so tab 0 scrolls into the left hidden chip.
+    app.view = View::Term(7);
+    let top = render(&mut app, 80, 24).lines().next().unwrap().to_string();
+    save("tabs-hidden-waiting-80x24", &top);
+    assert!(top.contains('‹') && top.contains('◆'), "hidden chip keeps ◆ after visit: {top}");
+
+    // Focus mode's alert chip also keeps ◆ 1 after the alert was seen.
+    app.run(Action::FocusMode);
+    let text = render(&mut app, 110, 30);
+    assert!(text.lines().next().unwrap().contains(" ◆ 1 "), "focus alert keeps ◆ after visit:\n{text}");
+    app.run(Action::FocusMode);
+    for _ in 0..8 {
+        app.run(Action::CloseTab);
+    }
+}
+
+/// Fixed tabs (Home, System, Settings) collapse to their glyphs at 80 columns when the user's tabs
+/// do not fit beside the full words, and the right overflow chip reads `N›` to mirror `‹N`.
+#[test]
+fn fixed_tabs_collapse_to_glyphs_when_tabs_overflow_and_right_chip_mirrors_left() {
+    let mut app = demo_app(80, 24);
+    named_tab(&mut app, "solo");
+    let top = render(&mut app, 80, 24).lines().next().unwrap().to_string();
+    assert!(top.contains(" Home ") && top.contains(" System ") && top.contains("Settings"), "{top}");
+
+    for i in 1..8 {
+        named_tab(&mut app, &format!("tab{i}"));
+    }
+    app.view = View::Term(0);
+    let top = render(&mut app, 80, 24).lines().next().unwrap().to_string();
+    save("tabs-glyph-fixed-80x24", &top);
+    assert!(top.contains(" ⌂ ") && top.contains(" ▤ ") && top.contains(" ⚙ "), "glyph fixed tabs at 80 cols: {top}");
+    assert!(!top.contains("Home") && !top.contains("System") && !top.contains("Settings"), "{top}");
+    assert!(top.contains('›') && !top.contains("+1") && !top.contains("+2") && !top.contains("+3"), "{top}");
+    for _ in 0..8 {
+        app.run(Action::CloseTab);
+    }
 }

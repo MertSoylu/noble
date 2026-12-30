@@ -779,7 +779,7 @@ fn agent_hooks_popup_lists_every_agent() {
     assert!(page.contains("Agent status hooks") && page.contains("1 of 2 on"), "{page}");
     app.close_settings();
     app.activate_setting(SettingItem::Setting(SettingKey::AgentHooks), 1);
-    assert!(matches!(app.overlay, Some(Overlay::AgentHooks { selected: 0 })));
+    assert!(matches!(app.overlay, Some(Overlay::AgentHooks { selected: 0, .. })));
     let text = render(&mut app, 160, 45);
     save("agent-hooks-160x45", &text);
     for name in ["Claude Code", "Codex", "GitHub Copilot", "OpenCode", "Antigravity CLI", "Cursor CLI"] {
@@ -795,7 +795,7 @@ fn agent_hooks_popup_lists_every_agent() {
     let codex = find_hit(&app, |h| *h == Hit::AgentHook(1)).expect("codex row");
     click(&mut app, codex.x + 1, codex.y);
     assert!(!app.hooks_on(Agent::Codex), "headless never touches the agent files");
-    assert!(matches!(app.overlay, Some(Overlay::AgentHooks { selected: 1 })), "the clicked row is selected");
+    assert!(matches!(app.overlay, Some(Overlay::AgentHooks { selected: 1, .. })), "the clicked row is selected");
 }
 
 /// A progress report (OSC 9;4) shows in the pane title and on the tab. A percentage reads in the title, busy work
@@ -1022,7 +1022,7 @@ fn check_agent_messages(shell: &str) {
         app.run(Action::IntroduceAgents);
         let toasts = toast_texts(&app);
         assert!(toasts.iter().any(|t| t.contains("introduced 2 agents")), "{shell}: {toasts:?}");
-        // The unsubmitted introduction counts as a draft (F1); clear it here since the fake agent exits on Enter.
+        // The unsubmitted introduction counts as a draft; clear it here since the fake agent exits on Enter.
         assert!(app.panes[&b].draft, "{shell}: pasted introduction sets draft");
         app.panes.get_mut(&b).unwrap().draft = false;
     }

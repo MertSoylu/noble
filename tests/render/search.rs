@@ -669,7 +669,7 @@ fn search_selection_survives_a_reflow() {
     app.run(Action::CloseTab);
 }
 
-/// F6: Ctrl+C in the scrollback search bar closes the search and is never passed to the running program.
+/// Ctrl+C in the scrollback search bar closes the search and is never passed to the running program.
 #[test]
 fn ctrl_c_closes_search_without_interrupting_the_pane() {
     let mut app = demo_app(110, 30);

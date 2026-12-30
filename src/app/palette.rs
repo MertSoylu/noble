@@ -27,6 +27,8 @@ pub enum PaletteCmd {
     },
     /// A launcher (by its command) in a new split of the focused pane.
     LaunchSplit(String),
+    /// Continues the project's last Claude conversation (`claude --continue`).
+    ContinueClaude(PathBuf),
     /// A quick task of a project (`Project::tasks`) in a new tab in its folder.
     RunTask {
         path: PathBuf,
@@ -72,6 +74,7 @@ pub struct PaletteState {
     pub placeholder: &'static str,
     pub query: String,
     pub selected: usize,
+    pub scroll: super::ListScroll,
     pub all: Vec<PaletteItem>,
     pub matches: Vec<usize>,
     /// For each match: the char positions of its title that the query matched (drawn in bold accent).
@@ -398,6 +401,14 @@ impl App {
                 });
             }
         } else if let Some(p) = self.selected_project().filter(|_| !in_term) {
+            if p.claude.is_some() && self.claude_launcher().is_some() {
+                items.push(PaletteItem {
+                    title: format!("Continue claude in {}", p.name),
+                    group: "RUN",
+                    hint: String::new(),
+                    cmd: PaletteCmd::ContinueClaude(p.path.clone()),
+                });
+            }
             for (_, l) in self.quick_launchers() {
                 items.push(PaletteItem {
                     title: format!("Launch {} in {}", l.name, p.name),
@@ -530,6 +541,7 @@ impl App {
             placeholder,
             query: String::new(),
             selected: 0,
+            scroll: crate::app::ListScroll::default(),
             all,
             matches: Vec::new(),
             positions: Vec::new(),
@@ -555,6 +567,7 @@ impl App {
                 let (l, _) = &self.launchers[self.launcher_running(command)?];
                 format!("launch_split:{}", l.name)
             }
+            PaletteCmd::ContinueClaude(p) => format!("continue_claude:{}", p.display()),
             PaletteCmd::RunTask { path, command } => format!("task:{}:{command}", path.display()),
             PaletteCmd::Theme(name) => format!("theme:{name}"),
             PaletteCmd::Workspace(name) => format!("workspace:{name}"),
@@ -613,6 +626,7 @@ impl App {
                     self.launch_in_split(i);
                 }
             }
+            PaletteCmd::ContinueClaude(p) => self.continue_claude_in(Some(p)),
             PaletteCmd::RunTask { path, command } => self.run_task(path, &command),
             PaletteCmd::Theme(name) => self.set_theme(name),
             PaletteCmd::Workspace(name) => {
@@ -657,6 +671,7 @@ mod tests {
             placeholder: "",
             query: query.into(),
             selected: 0,
+            scroll: crate::app::ListScroll::default(),
             all,
             matches: Vec::new(),
             positions: Vec::new(),

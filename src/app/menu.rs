@@ -31,6 +31,8 @@ pub enum MenuCmd {
     MoveTab(TabId, i32),
     OpenProject(PathBuf),
     Launch(usize, PathBuf),
+    /// Continues the project's last Claude conversation (`claude --continue`).
+    ContinueClaude(PathBuf),
     /// Opens the list of launchers that start in the project's folder (`Launch`), where the project menu is.
     StartMenu(PathBuf),
     /// The start form of an agent duel in this project.
@@ -82,6 +84,7 @@ pub struct Menu {
     pub y: u16,
     pub items: Vec<MenuItem>,
     pub selected: usize,
+    pub scroll: super::ListScroll,
 }
 
 /// Quick actions shown when a project row is hovered.
@@ -100,7 +103,8 @@ const INLINE_LAUNCHERS: usize = 3;
 
 impl App {
     pub(super) fn open_menu(&mut self, title: String, x: u16, y: u16, items: Vec<MenuItem>) {
-        self.overlay = Some(Overlay::Menu(Menu { title, x, y, items, selected: 0 }));
+        self.overlay =
+            Some(Overlay::Menu(Menu { title, x, y, items, selected: 0, scroll: super::ListScroll::default() }));
     }
 
     pub fn open_tab_menu(&mut self, i: usize, x: u16, y: u16) {
@@ -270,8 +274,11 @@ impl App {
     /// pin and the removal from the list (see `MenuCmd::RemoveProject`).
     pub fn open_project_menu(&mut self, path: PathBuf, x: u16, y: u16) {
         let Some(p) = self.projects.iter().find(|p| p.path == path) else { return };
-        let (name, repo) = (p.name.clone(), p.repo);
+        let (name, repo, has_claude) = (p.name.clone(), p.repo, p.claude.is_some());
         let mut items = vec![item("Open terminal", "⏎", MenuCmd::OpenProject(path.clone()))];
+        if has_claude && self.claude_launcher().is_some() {
+            items.push(item("Continue claude", "", MenuCmd::ContinueClaude(path.clone())));
+        }
         if self.quick_launchers().count() > INLINE_LAUNCHERS {
             items.push(item("Start agent ›", "", MenuCmd::StartMenu(path.clone())));
         } else {
@@ -357,6 +364,7 @@ impl App {
             }
             MenuCmd::OpenProject(path) => self.open_project_shell(path),
             MenuCmd::Launch(i, path) => self.launch(i, Some(path)),
+            MenuCmd::ContinueClaude(path) => self.continue_claude_in(Some(path)),
             MenuCmd::StartMenu(path) => self.open_start_menu(path, at.0, at.1),
             MenuCmd::StartDuel(path) => self.open_duel_form(Some(path)),
             MenuCmd::GitPull(path) => self.git_pull(&path),

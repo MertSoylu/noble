@@ -2019,7 +2019,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// F10: when window A closes (or crashes) while window B stays open, a newly opened window C takes over
+    /// When window A closes (or crashes) while window B stays open, a newly opened window C takes over
     /// A's saved tabs and leaves B's live tabs alone; a fourth window D opened while B and C run starts empty.
     #[test]
     fn new_window_takes_over_closed_windows_tabs_and_leaves_live_ones_alone() {

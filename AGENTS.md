@@ -135,6 +135,25 @@ keys and the config schema, and `CONTRIBUTING.md` for the contributor guide.
 - **Mouse/hit-test:** `ui/*` drawing functions fill `hits: Vec<(Rect, Hit)>` while drawing; `app/input.rs`
   resolves clicks from that list (most recently added first). New clickable element = `app::Hit` variant +
   `hits.push` in drawing + handling in `input.rs`. Hover highlighting is based on the same list.
+- **Shared list scroll:** `hud::scroll_range` / `hud::scroll_into_view` (`ui/hud.rs`) and `app::ListScroll`
+  (`app/mod.rs`) keep the viewport offset for every scrollable list (Home projects, System processes, Settings,
+  Key bindings, Palette, Project picker, Menus, Theme/Scheme pickers, Launchers, Agent hooks, Agent Inbox, Help).
+  The view moves only when the selection leaves it, so clicking or double-clicking a visible row never jumps it
+  under the pointer before the second click.
+- **Theme contrast on raised/selected rows:** `Theme::dim_color_on(bg)` / `Theme::dim_on(bg)` (`theme.rs`) keep
+  `self.dim` on `self.bg` (unselected dim text stays untouched) and lift dim text on `raised`, `sel_bg` or
+  `sel_strong` toward `self.fg` only when needed to reach 3:1 WCAG contrast. `theme_contrast_meets_wcag` checks
+  those pairs, and `sel_bg_and_raised_are_distinguishable` checks `ΔE2000 ≥ 2.0` and distinct `rgb_to_256`
+  indices across all themes.
+- **Tab bar chips & numbers:** `ui/mod.rs` shows dim `1`–`9` digits (`TabCell::num`/`show_num`) when all tabs fit
+  with them and always while `prefix_armed` (dropped before hiding a tab); `glyph_fixed` collapses fixed tabs
+  (`⌂`/`▤`/`⚙`) whenever user tabs overflow or `width < 80`; hidden-tabs chips (`‹N`, `N›`) and `focus_alert`
+  share `tab_chip_marker`, which combines `tab_marker` with `tab_agent_state` (`NeedsYou`/`Error`).
+- **Home layout & Help wrapping:** `ui/bridge.rs` shares panel height between a scrolled project list (`↓ N more`)
+  and the project card (`CARD_MIN = 6`) unless the panel is smaller than `LIST_MIN + 1 + CARD_MIN`, fills
+  launchers in order ending with `Hit::MoreLaunchers` (`+N ›`), and shrinks `ai_panel` / `quota_strip` to compact
+  or highest-usage rows with `+N more` so no provider is hidden silently. `app/help.rs` sizes `key_w` per section
+  and wraps long descriptions into `Line::Wrap` via `ui::overlay::wrap_text` before balancing columns.
 - **Vendored vt100 and reflow:** the emulator is `src/vt100/` (vt100 0.18.1, MIT, `LICENSE-MIT` kept; owned code,
   it does not follow upstream). `Screen::set_reflow(true)` (set in `Pane::spawn` on every platform) makes
   `Grid::set_size` rewrap the primary grid and its scrollback on a column change (`reflow.rs`; rows carry a `wrapped`

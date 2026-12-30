@@ -403,7 +403,7 @@ mod tests {
         assert!(refused.contains("cmd.exe cannot take this program's path"), "{refused}");
     }
 
-    /// F2: a visible pane in the current tab whose window lost focus rings, sends a desktop notification and
+    /// A visible pane in the current tab whose window lost focus rings, sends a desktop notification and
     /// records the notice without piling up toasts; quick commands stay silent.
     #[test]
     fn unfocused_window_alerts_visible_pane_without_toast_and_keeps_thresholds() {
@@ -447,7 +447,7 @@ mod tests {
         assert!(app.toasts.is_empty());
     }
 
-    /// F2: a pane hidden behind another zoomed pane in the active tab is not seen, so its agent hooks and alerts
+    /// A pane hidden behind another zoomed pane in the active tab is not seen, so its agent hooks and alerts
     /// raise the normal notification (toast + list + outer notice).
     #[test]
     fn zoomed_out_pane_in_active_tab_notifies() {

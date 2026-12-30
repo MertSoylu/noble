@@ -68,9 +68,62 @@ pub enum View {
     Term(usize),
 }
 
+/// Persistent scroll offset for a list: moves only when the selection leaves the visible window
+/// (`sync`), and lets the wheel scroll the view independently (`wheel`) until the selection moves
+/// or `follow` is called.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ListScroll {
+    pub offset: usize,
+    last_sel: Option<usize>,
+    detached: bool,
+}
+
+impl ListScroll {
+    /// Updates `offset` for a viewport of `rows` rows out of `total`, keeping `selected` visible
+    /// unless the wheel detached the view and the selection has not moved since.
+    pub fn sync(&mut self, selected: usize, rows: usize, total: usize) -> usize {
+        if rows == 0 || total == 0 {
+            self.offset = 0;
+            self.last_sel = None;
+            self.detached = false;
+            return 0;
+        }
+        let sel = selected.min(total - 1);
+        if self.last_sel != Some(sel) {
+            self.detached = false;
+            self.last_sel = Some(sel);
+        }
+        if self.detached {
+            self.offset = self.offset.min(total.saturating_sub(rows));
+        } else {
+            self.offset = crate::ui::hud::scroll_into_view(self.offset, sel, rows, total);
+        }
+        self.offset
+    }
+
+    /// Clamps `offset` without following a selection (when nothing is selected).
+    pub fn clamp(&mut self, rows: usize, total: usize) -> usize {
+        self.offset = if rows == 0 { 0 } else { self.offset.min(total.saturating_sub(rows)) };
+        self.offset
+    }
+
+    /// Scrolls the view by `step` rows (`dir > 0` scrolls up) without moving the selection.
+    pub fn wheel(&mut self, dir: i32, step: usize) {
+        self.offset = if dir > 0 { self.offset.saturating_sub(step) } else { self.offset.saturating_add(step) };
+        self.detached = true;
+    }
+
+    /// Re-attaches the view to the selection on the next `sync` (even if its index did not change).
+    pub fn follow(&mut self) {
+        self.detached = false;
+        self.last_sel = None;
+    }
+}
+
 #[derive(Default)]
 pub struct BridgeState {
     pub proj_sel: usize,
+    pub scroll: ListScroll,
     pub filter: String,
     pub filtering: bool,
     /// Quick-action button of the selected row focused with → (★ pin, ⋯ menu).
@@ -91,11 +144,19 @@ pub struct SystemState {
     pub filter: String,
     pub filtering: bool,
     pub selected_pid: Option<u32>,
+    pub scroll: ListScroll,
 }
 
 impl Default for SystemState {
     fn default() -> Self {
-        Self { sort: SortKey::Cpu, desc: true, filter: String::new(), filtering: false, selected_pid: None }
+        Self {
+            sort: SortKey::Cpu,
+            desc: true,
+            filter: String::new(),
+            filtering: false,
+            selected_pid: None,
+            scroll: ListScroll::default(),
+        }
     }
 }
 
@@ -260,12 +321,14 @@ impl Prompt {
 /// Terminal color scheme selector: previews while navigating, esc reverts.
 pub struct SchemePicker {
     pub selected: usize,
+    pub scroll: ListScroll,
     pub original: String,
 }
 
 /// Theme selector: the whole UI previews the theme under the cursor, esc reverts.
 pub struct ThemePicker {
     pub selected: usize,
+    pub scroll: ListScroll,
     /// The theme in use when the selector opened (`THEMES` name).
     pub original: String,
 }
@@ -327,10 +390,12 @@ pub enum Overlay {
     /// Quick launch settings: `selected`, the row in the installed launchers list.
     Launchers {
         selected: usize,
+        scroll: ListScroll,
     },
     /// Agent status hooks popup: `selected` is the row in `Agent::ALL` order.
     AgentHooks {
         selected: usize,
+        scroll: ListScroll,
     },
     Menu(Menu),
     /// The keyboard reference (`?`): its filter, selection and scroll.
@@ -468,6 +533,8 @@ pub enum Hit {
     /// (`Action::AddProjectFolder`).
     AddProject,
     Launcher(usize),
+    /// Home's "+N ›" button when not all launchers fit on the action bar: opens the Start agent menu.
+    MoreLaunchers,
     /// A quick task chip on the selected project's card (`Project::tasks` index).
     ProjectTask(usize),
     /// Home's card chip "↻ Continue claude · 2h ago" of the selected project: a tab that continues its last Claude

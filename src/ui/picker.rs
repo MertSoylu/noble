@@ -41,7 +41,7 @@ fn group(kind: PickKind) -> &'static str {
     }
 }
 
-pub(super) fn draw(buf: &mut Buffer, area: Rect, app: &App, st: &PickerState, hits: &mut Vec<(Rect, Hit)>) {
+pub(super) fn draw(buf: &mut Buffer, area: Rect, app: &App, st: &mut PickerState, hits: &mut Vec<(Rect, Hit)>) {
     let th = &app.theme;
     let (title, verb) = match st.target {
         PickTarget::Tab => ("NEW TAB", "open"),
@@ -88,7 +88,7 @@ pub(super) fn draw(buf: &mut Buffer, area: Rect, app: &App, st: &PickerState, hi
         name_w = rest;
     }
 
-    let offset = if st.selected >= rows { st.selected + 1 - rows } else { 0 };
+    let offset = st.scroll.sync(st.selected, rows, st.matches.len());
     let glide = app.fx.glide("picker", st.selected);
     for (i, m) in st.matches.iter().enumerate().skip(offset).take(rows) {
         let Some(row) = st.rows.get(m.row) else { continue };
@@ -112,7 +112,7 @@ pub(super) fn draw(buf: &mut Buffer, area: Rect, app: &App, st: &PickerState, hi
         let spans: Vec<(&str, Style)> =
             runs.iter().map(|(text, hit)| (text.as_str(), if *hit { th.accent_bold().bg(bg) } else { base })).collect();
         hud::put_spans(buf, cx, y, &spans, room);
-        let quiet = if selected { th.text().bg(bg) } else { th.dim().bg(bg) };
+        let quiet = th.dim_on(bg);
         if path_w > 0 {
             let path = util::truncate_left(&util::tilde(&row.path), path_w as usize);
             hud::put(buf, name_x + name_w + 2, y, &path, quiet, path_w);
@@ -143,7 +143,14 @@ pub(super) fn draw(buf: &mut Buffer, area: Rect, app: &App, st: &PickerState, hi
     if let Some(note) = note
         && st.matches.len() < rows
     {
-        hud::put(buf, x, list_y + st.matches.len() as u16, &util::truncate(note, iw as usize), th.dim(), iw);
+        hud::put(
+            buf,
+            x,
+            list_y + st.matches.len() as u16,
+            &util::truncate(note, iw as usize),
+            th.dim_on(th.raised),
+            iw,
+        );
     }
     let fy = inner.bottom().saturating_sub(1);
     if footer_rule {

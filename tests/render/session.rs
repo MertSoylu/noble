@@ -450,7 +450,7 @@ fn restored_launch_tab_reruns_its_command() {
     let project = data.join("proj");
     std::fs::create_dir_all(&project).unwrap();
     let mut cfg = session_cfg();
-    // A launcher only runs when its first word is a program on PATH, and is saved while still running (F8).
+    // A launcher only runs when its first word is a program on PATH, and is saved while still running.
     let command = format!("{} relaunch-marker", write_echo_hold_script(&project));
     cfg.launchers =
         vec![noble::config::Launcher { key: "x".into(), name: "Agent".into(), command: command.clone(), show: true }];
@@ -646,7 +646,7 @@ fn restored_agent_pane_resumes_its_conversation() {
     let project = data.join("proj");
     std::fs::create_dir_all(&project).unwrap();
     let mut cfg = session_cfg();
-    // The launcher names the agent and stays running until shutdown, so the session saves it (F8).
+    // The launcher names the agent and stays running until shutdown, so the session saves it.
     let command = format!("{} claude --model opus", write_echo_hold_script(&project));
     cfg.launchers = vec![noble::config::Launcher { key: "x".into(), name: "Claude".into(), command, show: true }];
     fn lines_have(app: &App, text: &str) -> bool {
@@ -706,7 +706,7 @@ fn restored_agent_pane_resumes_its_conversation() {
     off.shutdown();
 }
 
-/// F8: once a launched agent has exited back to the shell prompt, saving the session writes a plain shell
+/// Once a launched agent has exited back to the shell prompt, saving the session writes a plain shell
 /// (no launcher and no resume id) so quit agents do not start again on the next launch.
 #[test]
 fn exited_agent_launcher_is_saved_as_plain_shell() {
@@ -734,7 +734,7 @@ fn exited_agent_launcher_is_saved_as_plain_shell() {
     let _ = std::fs::remove_dir_all(&data);
 }
 
-/// F4: restoring a session with broken `shell_args` keeps the tabs open with their error output and
+/// Restoring a session with broken `shell_args` keeps the tabs open with their error output and
 /// preserves the saved session on shutdown instead of erasing `session.json`.
 #[test]
 fn broken_shell_args_preserves_restored_session() {
@@ -768,7 +768,7 @@ fn broken_shell_args_preserves_restored_session() {
     let _ = std::fs::remove_dir_all(&data);
 }
 
-/// F10: closing one window while another stays running lets the next window immediately restore the closed
+/// Closing one window while another stays running lets the next window immediately restore the closed
 /// window's tabs, keeping the live window's tabs untouched (so "Tabs reopen next time." holds in every case).
 #[test]
 fn closing_one_of_two_windows_reopens_its_tabs_next_time() {
