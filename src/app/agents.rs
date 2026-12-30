@@ -151,12 +151,9 @@ impl App {
         states
     }
 
-    /// Processes the hook records: notifies when a changed state is in a background tab.
+    /// Processes the hook records: notifies when a changed state is not seen by the user.
     pub fn apply_hook_records(&mut self, records: HashMap<PaneId, crate::hooks::HookRecord>) {
-        let visible: Vec<PaneId> = match self.view {
-            View::Term(i) => self.tabs.get(i).map(|t| t.panes()).unwrap_or_default(),
-            _ => Vec::new(),
-        };
+        let visible = self.visible_panes();
         let mut changed = Vec::new();
         let mut live = HashMap::new();
         for (pane, rec) in records {
@@ -241,11 +238,15 @@ impl App {
                 _ => None,
             };
             let Some((notice, notice_mark)) = notice else { continue };
-            let sig = PaneSignal {
+            let pane_visible = visible.contains(&pane);
+            if pane_visible && self.window_focused != Some(false) {
+                continue;
+            }
+            let signal = PaneSignal {
                 id: pane,
-                visible: visible.contains(&pane),
+                visible: pane_visible,
                 bell: false,
-                notice: None,
+                notice: Some(notice),
                 notice_mark,
                 started: None,
                 finished: None,
@@ -253,10 +254,6 @@ impl App {
                 exit: None,
                 failed: false,
             };
-            if sig.visible {
-                continue;
-            }
-            let signal = PaneSignal { notice: Some(notice), ..sig };
             self.notify(&signal);
         }
     }
@@ -274,6 +271,7 @@ impl App {
         self.agent_working_since.remove(&pane);
         self.agent_answered.remove(&pane);
         self.agent_reports.remove(&pane);
+        self.claude_readings.remove(&pane);
         if self.agent_hooks.remove(&pane).is_some() {
             crate::hooks::remove_record(&self.paths.data, std::process::id(), pane);
         }
@@ -287,16 +285,17 @@ impl App {
         self.agent_working_since.remove(&pane);
         self.agent_answered.remove(&pane);
         self.agent_reports.remove(&pane);
+        self.claude_readings.remove(&pane);
         self.agent_hooks.remove(&pane);
         crate::hooks::remove_record(&self.paths.data, std::process::id(), pane);
     }
 
     /// Processes a changed OSC 7501 state report on `pane` (from `on_pty_output`). When the pane has no hook record
-    /// (hook records keep precedence and avoid duplicates), a `Blocked`, `Done` or `Error` report in a background tab
+    /// (hook records keep precedence and avoid duplicates), a `Blocked`, `Done` or `Error` report the user does not see
     /// notifies through the same path and rules as a hook record. An `Idle` report (at start or later) never notifies.
     pub(super) fn on_agent_report(&mut self, pane: PaneId, visible: bool) {
         use crate::term::pane::ReportState;
-        let next = self.panes.get(&pane).and_then(Pane::agent_report);
+        let next = self.pane_report(pane);
         let prev = match &next {
             Some(r) => self.agent_reports.insert(pane, r.clone()),
             None => self.agent_reports.remove(&pane),
@@ -333,12 +332,12 @@ impl App {
         let guessed = crate::ai::agent_kind(command, &label);
         let Some(kind) = report.app.map(crate::hooks::Agent::id).or(guessed) else { return };
         let Some((notice, notice_mark)) = report_notice(kind, &report) else { return };
-        if visible {
+        if visible && self.window_focused != Some(false) {
             return;
         }
         let signal = PaneSignal {
             id: pane,
-            visible: false,
+            visible,
             bell: false,
             notice: Some(notice),
             notice_mark,
@@ -370,13 +369,16 @@ impl App {
             return Some((rec.agent().id(), state));
         }
         let p = self.panes.get(&pane)?;
+        if p.is_exited() {
+            return None;
+        }
         // Once the launcher command has exited, the pane runs whatever was typed at the prompt.
         let command = p.command.as_deref().filter(|_| p.launch_running());
         // A shell at its prompt runs no program, whatever its title says (a prompt that titles with the folder).
         let label = if p.at_prompt() { String::new() } else { p.program_label() };
         let guessed = crate::ai::agent_kind(command, &label);
-        // The agent's own state report (OSC 7501), when it names the agent or the pane's agent is known otherwise.
-        if let Some(report) = p.agent_report()
+        // The agent's own state report (OSC 7501, or what was read for a typed `claude`), when it names the agent or the pane's agent is known otherwise.
+        if let Some(report) = self.pane_report(pane)
             && let Some(kind) = report.app.map(crate::hooks::Agent::id).or(guessed)
         {
             return Some((kind, report_state(report.state)));
@@ -400,7 +402,7 @@ impl App {
     /// pane that shows "needs you" changes: its record is masked as working from now on (`shown_state`), with the
     /// answer's time as the start of the stretch. Other agents keep their own states.
     pub(super) fn answer_prompt(&mut self, pane: PaneId) {
-        let Some(rec) = self.agent_hooks.get(&pane) else { return };
+        let Some(rec) = self.agent_hooks.get(&pane) else { return self.claude_reading_answered(pane) };
         if rec.agent() != crate::hooks::Agent::Claude
             || shown_state(rec, self.agent_answered.get(&pane)) != Some(AgentState::NeedsYou)
         {
@@ -548,7 +550,7 @@ impl App {
     /// session hooks, and global hooks off for that agent), returns that `Agent`.
     pub(super) fn pane_without_status_hooks(&self, pane: PaneId) -> Option<crate::hooks::Agent> {
         let p = self.panes.get(&pane)?;
-        if p.session_hooks || p.agent_report().is_some() {
+        if p.session_hooks || self.pane_report(pane).is_some() {
             return None;
         }
         if self.agent_hooks.get(&pane).and_then(|r| shown_state(r, self.agent_answered.get(&pane))).is_some() {

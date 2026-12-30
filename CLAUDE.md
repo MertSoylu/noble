@@ -135,6 +135,25 @@ keys and the config schema, and `CONTRIBUTING.md` for the contributor guide.
 - **Mouse/hit-test:** `ui/*` drawing functions fill `hits: Vec<(Rect, Hit)>` while drawing; `app/input.rs`
   resolves clicks from that list (most recently added first). New clickable element = `app::Hit` variant +
   `hits.push` in drawing + handling in `input.rs`. Hover highlighting is based on the same list.
+- **Shared list scroll:** `hud::scroll_range` / `hud::scroll_into_view` (`ui/hud.rs`) and `app::ListScroll`
+  (`app/mod.rs`) keep the viewport offset for every scrollable list (Home projects, System processes, Settings,
+  Key bindings, Palette, Project picker, Menus, Theme/Scheme pickers, Launchers, Agent hooks, Agent Inbox, Help).
+  The view moves only when the selection leaves it, so clicking or double-clicking a visible row never jumps it
+  under the pointer before the second click.
+- **Theme contrast on raised/selected rows:** `Theme::dim_color_on(bg)` / `Theme::dim_on(bg)` (`theme.rs`) keep
+  `self.dim` on `self.bg` (unselected dim text stays untouched) and lift dim text on `raised`, `sel_bg` or
+  `sel_strong` toward `self.fg` only when needed to reach 3:1 WCAG contrast. `theme_contrast_meets_wcag` checks
+  those pairs, and `sel_bg_and_raised_are_distinguishable` checks `ΔE2000 ≥ 2.0` and distinct `rgb_to_256`
+  indices across all themes.
+- **Tab bar chips & numbers:** `ui/mod.rs` shows dim `1`–`9` digits (`TabCell::num`/`show_num`) when all tabs fit
+  with them and always while `prefix_armed` (dropped before hiding a tab); `glyph_fixed` collapses fixed tabs
+  (`⌂`/`▤`/`⚙`) whenever user tabs overflow or `width < 80`; hidden-tabs chips (`‹N`, `N›`) and `focus_alert`
+  share `tab_chip_marker`, which combines `tab_marker` with `tab_agent_state` (`NeedsYou`/`Error`).
+- **Home layout & Help wrapping:** `ui/bridge.rs` shares panel height between a scrolled project list (`↓ N more`)
+  and the project card (`CARD_MIN = 6`) unless the panel is smaller than `LIST_MIN + 1 + CARD_MIN`, fills
+  launchers in order ending with `Hit::MoreLaunchers` (`+N ›`), and shrinks `ai_panel` / `quota_strip` to compact
+  or highest-usage rows with `+N more` so no provider is hidden silently. `app/help.rs` sizes `key_w` per section
+  and wraps long descriptions into `Line::Wrap` via `ui::overlay::wrap_text` before balancing columns.
 - **Vendored vt100 and reflow:** the emulator is `src/vt100/` (vt100 0.18.1, MIT, `LICENSE-MIT` kept; owned code,
   it does not follow upstream). `Screen::set_reflow(true)` (set in `Pane::spawn` on every platform) makes
   `Grid::set_size` rewrap the primary grid and its scrollback on a column change (`reflow.rs`; rows carry a `wrapped`
@@ -213,7 +232,14 @@ keys and the config schema, and `CONTRIBUTING.md` for the contributor guide.
   `Chord::from_event` normalizes Alt+Shift+letter chords.
 - **Notifications to panes:** every pane notification goes through `App::notify` with a `ToastTarget::Pane { tab,
   pane }`; a click (`toast_clicked`) or `⏎` in the notification list (`PaletteCmd::Notice`) switches to it, a closed
-  tab or pane only dismisses; `ctrl+y` copies.
+  tab or pane only dismisses; `ctrl+y` copies. A pane is "seen" only when it is in `App::visible_panes` (zoom counts)
+  and `window_focused != Some(false)`: when only window focus is missing, `notify` rings, sends `outer_notice` and
+  appends to `notices` without piling toasts onto the visible tab.
+- **Early shell exit:** `AppEvent::PtyExit` carries `Option<ExitStatus>` from `PaneChild::watch`. When an unused pane
+  (`Pane::used == false`) exits within `EARLY_EXIT_WINDOW` (2 s) or fails before its first prompt (`should_keep_on_exit`),
+  it stays open with `Pane::exited_early` showing its output and `exit_bar` (`Hit::PaneRestart`, `Hit::PaneCloseExited`;
+  `⏎`/`r` calls `App::restart_pane` in place, `x` closes), keeping the saved session intact. A user-ended shell
+  (`used == true`) closes immediately as before.
 - **`noble doctor`:** `doctor.rs` (`gather` probes read-only and bounded, `render` is a pure function of `Facts`),
   run from `main.rs` before the terminal opens; it must stay free of secrets and honor `ai::isolated`.
 - **Prompt signal:** `term/osc.rs` `Callbacks` sets the `prompt` flag on every prompt (OSC 7 / 9;9 / 133 A or D);
@@ -232,6 +258,15 @@ keys and the config schema, and `CONTRIBUTING.md` for the contributor guide.
   `App::agent_state` makes an agent without hooks Working while its report is busy (`pane_busy`); the title badge is
   `ui/terminal.rs` `progress_badge`, the tab's busy dot `ui/mod.rs` `tab_cell`. A busy report with no percentage spins
   through `agent_spinning` (`redraw_after`), never on battery.
+- **State of a typed claude:** `app/claude_live.rs`, the fallback for a Claude pane without hooks or a report of its own
+  (`App::unreported_claudes`; `Pane::runs_claude`: the running command, or a title that named Claude since the last
+  prompt). Claude reports with OSC 7501 only after an answer to its query, and Windows' ConPTY answers `CSI c` itself and
+  swallows the OSC 7501 reply, so there it never does. NOBLE then asks `claude agents --json` (documented; `bg.rs`
+  `BgRequest::Panes`, the same thread as Home's list) and finds each pane's session by process ancestry (`match_panes`),
+  never by folder. A reading starts a process, so `due_at` ties it to output: 1.5 s after it went quiet, or while it
+  goes on in a session read as not working, at least 5 s apart (15 s on battery); no new output, no reading. The answer
+  (`AppEvent::ClaudePanes`) is stored as an `AgentReport`; `App::pane_report` returns the pane's own report first, then
+  the reading. Idle after working is stored as Done, so it notifies; idle at the first reading does not.
 - **Agent state reports:** `term/osc.rs` implements the OSC 7501 Program Status Protocol: `7501;?` is answered in the
   reader path in order with other terminal replies (`STATUS_QUERY_REPLY`:
   `ESC ]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth ST`); reports are parsed per spec
@@ -256,8 +291,9 @@ keys and the config schema, and `CONTRIBUTING.md` for the contributor guide.
   takes the CLI session id, not the `conversation_id` its hooks carry) into
   `HookRecord.session`; `valid_id` keeps only `[A-Za-z0-9_-]` up to 128 characters, also when a session file is read
   back. `App::agent_resume` keeps the last id per pane (dropped in `forget_agent`). `save_node` writes
-  `SavedNode::Leaf.resume` only when the launcher runs that agent
-  (`resume_command`); `build_node` restores it through the launcher's own command, so session restore, workspaces and
+  `SavedNode::Leaf.launch` and `.resume` only while the launcher still runs (`Pane::launch_running`), its agent is
+  still detected, or the pane is kept after an early exit (`Pane::is_exited`), and `.resume` only when the launcher
+  runs that agent (`resume_command`); `build_node` restores it through the launcher's own command, so session restore, workspaces and
   prefix `T` share it. `[terminal] resume_agents` (default on) turns both off. Home: `projects::claude_activity` stats
   `$CLAUDE_CONFIG_DIR/projects` (else `~/.claude/projects`, via `hooks::claude::config_dir`) in the scan thread (never
   a transcript; `None` under `ai::isolated`); `Hit::ClaudeContinue` runs `continue_command`.
@@ -268,7 +304,7 @@ keys and the config schema, and `CONTRIBUTING.md` for the contributor guide.
   `permission_record` (or a Claude OSC 7501 `kind=permission` report) and `permission_options` (the screen shows
   `Do you want …` above `1. Yes` and a `No…` option, strict by design) must both hold, checked again when the key is
   pressed; the digit sent is the one the screen shows, through `App::pane_key` (the pane's normal input path, which
-  calls `answer_prompt` for hook-tracked panes only). Anything else is jump only. When empty and `App::unhooked_agents`
+  calls `answer_prompt`: hook records, and readings of a typed claude; a program with OSC 7501 reports for itself). Anything else is jump only. When empty and `App::unhooked_agents`
   counts open hook-capable agents with no known state (no hook record, no OSC 7501 report, no session hooks and global
   hooks off), the Inbox (and `jump_to_agent` via `ToastTarget::AgentHooks`) says so and `⏎` / click opens the hooks
   popup. While the inbox is open any PTY output redraws (`on_pty_output`) and `redraw_after` wakes once a minute for
@@ -391,8 +427,12 @@ keys and the config schema, and `CONTRIBUTING.md` for the contributor guide.
   `peer_list` uses `agent_state`; the list and each message carry `mail::window_token`, the panes' `NOBLE_WINDOW`, since
   the pid in the file names can name two windows: `send` refuses a list of another window, `take` drops its messages) and takes `<data>/mail/<instance>/*.json` (`poll_mail`, `mail::take`: deleted when
   read, older than `MAX_AGE_SECS` or over `MAX_FILE_BYTES` dropped; `send` refuses text over `MAX_TEXT`). Delivery is checked again on the live state (`undeliverable`: same tab, an
-  agent in the target, `Pane::bracketed_paste`), pasted with `Pane::paste` and submitted `ENTER_DELAY` later
-  (`mail_enter`, `send_due_enters`, woken by `redraw_after`). `Action::IntroduceAgents` pastes `mail::intro_text`
+  agent in the target, `Pane::bracketed_paste`). While the target is `NeedsYou` or holds a user draft (`Pane::draft`,
+  tracked in `pane_key`, `paste_now` and `introduce_agents`; cleared on plain Enter, Ctrl+C, prompt answer, or shell
+  prompt; published in `Peer::draft` so `noble send` notes when a message waits), `deliver` holds the message in
+  `App::mail_held` and retries on later polls up to `MAX_AGE_SECS`. Otherwise it is pasted with `Pane::paste` and
+  submitted `ENTER_DELAY` later (`mail_enter`, `send_due_enters`, woken by `redraw_after`), which re-checks
+  `busy_reason` before sending Enter and warns if Enter was skipped. `Action::IntroduceAgents` pastes `mail::intro_text`
   without Enter. Shutdown removes the window's list and folder (`mail::clear`), startup those of dead windows
   (`mail::prune`). `[terminal] pane_messages` turns it all off. Each `Peer` carries its `Neighbors` (`layout::neighbor`
   on the tab's tiled layout, as the focus keys move), so `send` takes a side (`left`, `right`, `up`, `down`) as well as
@@ -439,8 +479,8 @@ keys and the config schema, and `CONTRIBUTING.md` for the contributor guide.
   briefly, `store::replace_file`). Unknown top-level fields of `state.json`/`session.json` and workspace entries
   are kept (`extra`). The session file is shared by every window of a build: each window
   (`store::instance_id`) merges only its own tabs in (`session_save`, under a `.lock` file that is removed only
-  by its owner), and only the first window of a run restores (`session_begin`, liveness via pid + process start
-  time). Settings rewrites of `config.toml` are refused while it does not parse (`config::read_for_settings`).
+  by its owner), and `session_begin` takes over any saved tabs whose window is no longer running (closed or dead,
+  liveness via pid + process start time) while leaving live windows' tabs alone. Settings rewrites of `config.toml` are refused while it does not parse (`config::read_for_settings`).
 - **Project live data:** `ports.rs` lists the TCP ports of processes whose current folder is inside a project
   (Linux reads `/proc`; macOS filters with sysinfo and runs `lsof` only for those pids; Windows reads
   `GetExtendedTcpTable` and takes the folders from sysinfo). `pr.rs` runs `gh pr view --json` through

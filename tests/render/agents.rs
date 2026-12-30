@@ -548,7 +548,7 @@ fn hooks_offer_notice() {
     let mut app = demo_app(120, 32);
     assert!(!render(&mut app, 120, 32).contains("Show agent status"));
     app.hooks_offer = true;
-    // Claude Code needs no global hooks (session hooks + OSC 7501), so it alone does not show the offer.
+    // Claude Code needs no global hooks (see `app/claude_live.rs`), so it alone does not show the offer.
     app.agents_found = vec![noble::hooks::Agent::Claude];
     assert!(!render(&mut app, 120, 32).contains("Show agent status"));
     app.agents_found = vec![noble::hooks::Agent::Codex];
@@ -782,14 +782,14 @@ fn agent_hooks_popup_lists_every_agent() {
     assert!(page.contains("Agent status hooks") && page.contains("1 of 2 on"), "{page}");
     app.close_settings();
     app.activate_setting(SettingItem::Setting(SettingKey::AgentHooks), 1);
-    assert!(matches!(app.overlay, Some(Overlay::AgentHooks { selected: 0 })));
+    assert!(matches!(app.overlay, Some(Overlay::AgentHooks { selected: 0, .. })));
     let text = render(&mut app, 160, 45);
     save("agent-hooks-160x45", &text);
     for name in ["Claude Code", "Codex", "GitHub Copilot", "OpenCode", "Antigravity CLI", "Cursor CLI"] {
         assert!(text.contains(name), "{text}");
     }
     assert!(text.contains("not found") && text.contains(" on") && text.contains(" off"), "{text}");
-    assert!(text.contains("OSC 7501") && text.contains("session hooks"), "{text}");
+    assert!(text.contains("Claude started by NOBLE needs none"), "{text}");
     for (w, h) in [(80, 24), (40, 12), (30, 8)] {
         let small = render(&mut app, w, h);
         save(&format!("agent-hooks-{w}x{h}"), &small);
@@ -799,7 +799,7 @@ fn agent_hooks_popup_lists_every_agent() {
     let codex = find_hit(&app, |h| *h == Hit::AgentHook(1)).expect("codex row");
     click(&mut app, codex.x + 1, codex.y);
     assert!(!app.hooks_on(Agent::Codex), "headless never touches the agent files");
-    assert!(matches!(app.overlay, Some(Overlay::AgentHooks { selected: 1 })), "the clicked row is selected");
+    assert!(matches!(app.overlay, Some(Overlay::AgentHooks { selected: 1, .. })), "the clicked row is selected");
 }
 
 /// A progress report (OSC 9;4) shows in the pane title and on the tab. A percentage reads in the title, busy work
@@ -1026,6 +1026,9 @@ fn check_agent_messages(shell: &str) {
         app.run(Action::IntroduceAgents);
         let toasts = toast_texts(&app);
         assert!(toasts.iter().any(|t| t.contains("introduced 2 agents")), "{shell}: {toasts:?}");
+        // The unsubmitted introduction counts as a draft; clear it here since the fake agent exits on Enter.
+        assert!(app.panes[&b].draft, "{shell}: pasted introduction sets draft");
+        app.panes.get_mut(&b).unwrap().draft = false;
     }
     send(a, b, "please review the parser").unwrap();
     app.toasts.clear();

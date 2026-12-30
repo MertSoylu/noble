@@ -17,8 +17,6 @@ pub const KEY_MAX: usize = 20;
 pub const KEY_GAP: usize = 2;
 /// Narrowest description the key column leaves room for; a tiny box gives the key column less.
 const DESC_MIN: usize = 12;
-/// Longest description that sets the width of a column (longer ones are cut with "…").
-const DESC_CAP: usize = 56;
 /// Blank columns between two columns of the list.
 pub const GAP: u16 = 3;
 
@@ -55,6 +53,13 @@ pub enum Line {
     Row {
         key: String,
         desc: String,
+        key_w: u16,
+        sel: Option<usize>,
+    },
+    /// Continuation of a wrapped description from the `Row` above it.
+    Wrap {
+        desc: String,
+        key_w: u16,
         sel: Option<usize>,
     },
     Gap,
@@ -80,10 +85,21 @@ impl Geometry {
         self.columns.iter().map(Vec::len).max().unwrap_or(0).saturating_sub(self.rows)
     }
 
-    /// The column and the line of the selectable row `sel`.
+    /// The column and the first line of the selectable row `sel`.
     pub fn line_of(&self, sel: usize) -> Option<(usize, usize)> {
+        self.line_span_of(sel).map(|(c, first, _)| (c, first))
+    }
+
+    /// The column and inclusive line range `(first, last)` of the selectable row `sel` (including
+    /// any wrapped continuation lines).
+    pub fn line_span_of(&self, sel: usize) -> Option<(usize, usize, usize)> {
         self.columns.iter().enumerate().find_map(|(c, col)| {
-            col.iter().position(|l| matches!(l, Line::Row { sel: Some(s), .. } if *s == sel)).map(|i| (c, i))
+            let first = col.iter().position(|l| matches!(l, Line::Row { sel: Some(s), .. } if *s == sel))?;
+            let mut last = first;
+            while matches!(col.get(last + 1), Some(Line::Wrap { sel: Some(s), .. }) if *s == sel) {
+                last += 1;
+            }
+            Some((c, first, last))
         })
     }
 }
@@ -311,23 +327,22 @@ fn split(heights: &[usize], k: usize) -> Vec<Range<usize>> {
 }
 
 /// The box and its columns for `sections` inside `area`; `None` when the area is too small for
-/// the key list (the overlay then says so).
+/// the key list (the overlay then says so). Long descriptions wrap onto continuation lines so no
+/// explanation is cut off at any window size.
 pub fn geometry(area: Rect, sections: &[Section]) -> Option<Geometry> {
-    let heights: Vec<usize> = sections.iter().map(|s| usize::from(!s.title.is_empty()) + s.rows.len()).collect();
-    let k = column_count(area.width).min(heights.len()).max(1);
-    let ranges = split(&heights, k);
-    let k = ranges.len().max(1);
+    let k = column_count(area.width).min(sections.len()).max(1);
 
-    // The box: one column keeps the old 78 columns; more columns take the width their longest
-    // description needs, up to the screen.
-    let desc_w = sections.iter().flat_map(|s| &s.rows).map(|r| util::width(&r.desc).min(DESC_CAP)).max().unwrap_or(0);
     // The key column fits the longest key (cut at KEY_MAX) and keeps KEY_GAP blank columns after it.
     let longest_key = sections.iter().flat_map(|s| &s.rows).map(|r| util::width(&r.key)).max().unwrap_or(0);
     let mut key_text = longest_key.min(KEY_MAX);
+    // Size the box to the longest description (up to the screen) so descriptions fit on one line where
+    // there is room and wrap only when a column is narrower.
+    let desc_w_want = sections.iter().flat_map(|s| &s.rows).map(|r| util::width(&r.desc)).max().unwrap_or(0);
     let w = if k == 1 {
-        78.min(area.width.saturating_sub(2))
+        let natural = (4 + 1 + key_text + KEY_GAP + desc_w_want).clamp(78, 92);
+        u16::try_from(natural).unwrap_or(u16::MAX).min(area.width.saturating_sub(2))
     } else {
-        let natural = 4 + k * (1 + key_text + KEY_GAP + desc_w) + (k - 1) * usize::from(GAP);
+        let natural = 4 + k * (1 + key_text + KEY_GAP + desc_w_want) + (k - 1) * usize::from(GAP);
         u16::try_from(natural).unwrap_or(u16::MAX).min(area.width.saturating_sub(4))
     };
     // One column scrolls, so it keeps a compact box; several columns use the whole height.
@@ -344,28 +359,64 @@ pub fn geometry(area: Rect, sections: &[Section]) -> Option<Geometry> {
     let inner_w = w.saturating_sub(4);
     let rows = usize::from(h.saturating_sub(3));
     let col_w = inner_w.saturating_sub((k as u16 - 1) * GAP) / k as u16;
-    // A narrow column keeps room for a description: the key column gives up the rest.
-    key_text = key_text.min(usize::from(col_w).saturating_sub(1 + KEY_GAP + DESC_MIN));
+    // A narrow column keeps room for a description: each section sizes its own key column so short-key
+    // sections (PREFIX, GLOBAL) give the description more room, while `geo.key_w` records the widest one.
+    let max_key_text = usize::from(col_w).saturating_sub(1 + KEY_GAP + DESC_MIN);
+    key_text = key_text.min(max_key_text);
     let key_w = u16::try_from(key_text + KEY_GAP).unwrap_or(u16::MAX);
+    let sec_key_ws: Vec<u16> = sections
+        .iter()
+        .map(|s| {
+            let longest = s.rows.iter().map(|r| util::width(&r.key)).max().unwrap_or(0).min(KEY_MAX).min(max_key_text);
+            u16::try_from(longest + KEY_GAP).unwrap_or(u16::MAX)
+        })
+        .collect();
+
+    // Wrap every row's description to its section's description width before balancing the columns.
+    let wrapped: Vec<Vec<Vec<String>>> = sections
+        .iter()
+        .zip(&sec_key_ws)
+        .map(|(s, &kw)| {
+            let desc_w = usize::from(col_w.saturating_sub(1 + kw)).max(1);
+            s.rows
+                .iter()
+                .map(|r| {
+                    let lines = crate::ui::overlay::wrap_text(&r.desc, desc_w);
+                    if lines.is_empty() { vec![String::new()] } else { lines }
+                })
+                .collect()
+        })
+        .collect();
+    let heights: Vec<usize> = sections
+        .iter()
+        .zip(&wrapped)
+        .map(|(s, rows)| usize::from(!s.title.is_empty()) + rows.iter().map(Vec::len).sum::<usize>())
+        .collect();
+    let ranges = split(&heights, k);
 
     // Selectable rows are numbered in reading order: the columns hold the sections in order.
     let mut sel = 0;
-    let mut columns: Vec<Vec<Line>> = Vec::with_capacity(k);
+    let mut columns: Vec<Vec<Line>> = Vec::with_capacity(ranges.len().max(1));
     for range in &ranges {
         let mut lines = Vec::new();
-        for (idx, section) in sections[range.clone()].iter().enumerate() {
+        for (idx, si) in range.clone().enumerate() {
+            let section = &sections[si];
+            let kw = sec_key_ws[si];
             if idx > 0 {
                 lines.push(Line::Gap);
             }
             if !section.title.is_empty() {
                 lines.push(Line::Header(section.title.clone()));
             }
-            for r in &section.rows {
+            for (r, parts) in section.rows.iter().zip(&wrapped[si]) {
                 let s = r.action.map(|_| {
                     sel += 1;
                     sel - 1
                 });
-                lines.push(Line::Row { key: r.key.clone(), desc: r.desc.clone(), sel: s });
+                lines.push(Line::Row { key: r.key.clone(), desc: parts[0].clone(), key_w: kw, sel: s });
+                for cont in &parts[1..] {
+                    lines.push(Line::Wrap { desc: cont.clone(), key_w: kw, sel: s });
+                }
             }
         }
         columns.push(lines);
@@ -392,17 +443,15 @@ impl App {
         geometry(Rect::new(0, 0, self.size.0, self.size.1), &self.help_sections(query))
     }
 
-    /// Scrolls the list so that the selected row is on screen.
+    /// Scrolls the list so that the selected row (including any wrapped lines) is on screen.
     pub fn help_follow(&self, st: &mut HelpState) {
         let Some(g) = self.help_geometry(&st.query) else { return };
-        if let Some((_, line)) = g.line_of(st.selected) {
-            if line < st.scroll {
-                st.scroll = line;
-            } else if line >= st.scroll + g.rows {
-                st.scroll = line + 1 - g.rows;
-            }
+        let total = g.max_scroll() + g.rows;
+        if let Some((_, first, last)) = g.line_span_of(st.selected) {
+            st.scroll = hud::scroll_range(st.scroll, first, last, g.rows, total);
+        } else {
+            st.scroll = st.scroll.min(g.max_scroll());
         }
-        st.scroll = st.scroll.min(g.max_scroll());
     }
 
     /// Runs the selectable row `sel` and closes the overlay; `false` when there is no such row.

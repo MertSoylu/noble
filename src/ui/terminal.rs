@@ -67,9 +67,11 @@ pub fn draw(
         let c = pane_content(buf, inner, pane, th, &pal, shown, &marks);
         if let Some(s) = marks.search {
             search_bar(buf, inner, s, th);
+        } else if let Some(exit) = &pane.exited_early {
+            exit_bar(buf, inner, pane, exit, th, hits);
         }
         scroll_helpers(buf, inner, pane, marks.search, th, &pal, hits);
-        if focused && marks.search.is_none() {
+        if focused && marks.search.is_none() && !pane.is_exited() {
             cursor = c;
         }
     }
@@ -544,7 +546,7 @@ fn pane_frame(
     let title_w = spans_width(&title) as u16;
     let line = if focused { Style::default().fg(th.accent_dim) } else { th.line() };
     if title_w > 0 {
-        // Keep the active shell easy to spot in a grid, even on a shared divider.
+        // Keep the active shell easy to spot in a grid, even on a shared divider; quiet text lifts to 3:1 there.
         let bg = if focused { th.sel_bg } else { th.raised };
         hud::set_bg_row(buf, rect.x + 1, y, title_w + 2, bg);
         let x = if focused && ctx.multi {
@@ -552,7 +554,13 @@ fn pane_frame(
         } else {
             hud::put(buf, rect.x + 1, y, " ", line, 1)
         };
-        let spans: Vec<(&str, Style)> = title.iter().map(|(t, s)| (t.as_str(), *s)).collect();
+        let spans: Vec<(&str, Style)> = title
+            .iter()
+            .map(|(t, s)| {
+                let st = if s.fg == Some(th.dim) { s.fg(th.dim_color_on(bg)) } else { *s };
+                (t.as_str(), st)
+            })
+            .collect();
         let x = hud::put_spans(buf, x, y, &spans, title_w);
         hud::put(buf, x, y, " ", line, 1);
     }
@@ -579,7 +587,7 @@ fn pane_frame(
         left = cx;
         if focused || ctx.hover == Some(pane.id) {
             hud::set_bg_row(buf, cx + 1, y, 2 * n + 1, th.raised);
-            let glyph_style = if focused { th.accent() } else { th.dim() };
+            let glyph_style = if focused { th.accent() } else { th.dim_on(th.raised) };
             for (i, b) in buttons.iter().enumerate() {
                 let bx = cx + 1 + 2 * i as u16;
                 hud::put(buf, bx, y, " ", line, 1);
@@ -878,7 +886,8 @@ fn scroll_helpers(
     if offset == 0 || inner.width == 0 {
         return;
     }
-    let bottom = inner.height.saturating_sub(u16::from(search.is_some() && search_bar_fits(inner)));
+    let has_bottom_bar = (search.is_some() && search_bar_fits(inner)) || pane.is_exited();
+    let bottom = inner.height.saturating_sub(u16::from(has_bottom_bar));
     if bottom == 0 {
         return;
     }
@@ -982,7 +991,7 @@ fn search_bar(buf: &mut Buffer, inner: Rect, s: &SearchState, th: &Theme) {
     if wide {
         let hx = rx.saturating_sub(hint_w);
         let spans: Vec<(&str, Style)> =
-            hint.iter().map(|&(t, key)| (t, if key { th.accent().bg(bg) } else { th.dim().bg(bg) })).collect();
+            hint.iter().map(|&(t, key)| (t, if key { th.accent().bg(bg) } else { th.dim_on(bg) })).collect();
         hud::put_spans(buf, hx, y, &spans, hint_w);
         // A thin divider between the counter and the hint (only when a counter is shown).
         if count_w > 0 {
@@ -992,6 +1001,73 @@ fn search_bar(buf: &mut Buffer, inner: Rect, s: &SearchState, th: &Theme) {
     }
     let color = if s.matches.is_empty() && !s.query.is_empty() { th.warn } else { th.accent2 };
     hud::put_right(buf, rx, y, &count, Style::default().fg(color).bg(bg).add_modifier(Modifier::BOLD));
+}
+
+/// Bottom bar of a pane kept open after an early shell exit: why it exited and clickable restart / close chips.
+fn exit_bar(
+    buf: &mut Buffer,
+    inner: Rect,
+    pane: &Pane,
+    exit: &crate::term::pane::EarlyExit,
+    th: &Theme,
+    hits: &mut Vec<(Rect, Hit)>,
+) {
+    if inner.height == 0 || inner.width < 4 {
+        return;
+    }
+    let y = inner.bottom() - 1;
+    let bg = th.raised;
+    hud::fill(buf, Rect::new(inner.x, y, inner.width, 1), Style::default().bg(bg).fg(th.fg));
+    let accent = if exit.failed() { th.crit } else { th.warn };
+    let x0 = hud::put(buf, inner.x, y, "▌", Style::default().fg(accent).bg(bg), 1);
+
+    let key_style = th.accent().bg(bg).add_modifier(Modifier::BOLD);
+    let dim_style = th.dim().bg(bg);
+    let sep_style = th.line().bg(bg);
+
+    // Draw the clickable action chips at the right end, shortening them on very narrow panes.
+    let mut right = inner.right();
+    let (restart_k, restart_v, close_k, close_v) = if inner.width >= 26 {
+        ("⏎", " restart", "x", " close")
+    } else if inner.width >= 10 {
+        ("⏎", "", "x", "")
+    } else {
+        ("", "", "", "")
+    };
+    if !close_k.is_empty() {
+        let close_w = (1 + util::width(close_k) + util::width(close_v) + 1) as u16;
+        let cx = right.saturating_sub(close_w);
+        if cx > x0 {
+            hud::put_spans(
+                buf,
+                cx,
+                y,
+                &[(" ", dim_style), (close_k, key_style), (close_v, dim_style), (" ", dim_style)],
+                close_w,
+            );
+            hits.push((Rect::new(cx, y, close_w, 1), Hit::PaneCloseExited(pane.id)));
+            right = cx;
+        }
+        let restart_w = (1 + util::width(restart_k) + util::width(restart_v) + 1) as u16;
+        let rx = right.saturating_sub(restart_w + 1);
+        if rx > x0 {
+            hud::put(buf, right.saturating_sub(1), y, "·", sep_style, 1);
+            hud::put_spans(
+                buf,
+                rx,
+                y,
+                &[(" ", dim_style), (restart_k, key_style), (restart_v, dim_style), (" ", dim_style)],
+                restart_w,
+            );
+            hits.push((Rect::new(rx, y, restart_w, 1), Hit::PaneRestart(pane.id)));
+            right = rx;
+        }
+    }
+    let room = right.saturating_sub(x0 + 1);
+    if room > 0 {
+        let summary = util::truncate(&exit.summary(&pane.label()), room as usize);
+        hud::put(buf, x0 + 1, y, &summary, Style::default().fg(accent).bg(bg).add_modifier(Modifier::BOLD), room);
+    }
 }
 
 /// While a pane's title is dragged (`Drag::Pane`): the place a release would give it, tinted and outlined in the accent

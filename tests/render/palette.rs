@@ -13,7 +13,14 @@ use super::common::*;
 fn empty_menu_keys_do_not_panic() {
     use noble::app::{Menu, Overlay};
     let mut app = demo_app(110, 30);
-    app.overlay = Some(Overlay::Menu(Menu { title: "empty".into(), x: 0, y: 0, items: Vec::new(), selected: 0 }));
+    app.overlay = Some(Overlay::Menu(Menu {
+        title: "empty".into(),
+        x: 0,
+        y: 0,
+        items: Vec::new(),
+        selected: 0,
+        scroll: Default::default(),
+    }));
     for code in [KeyCode::Up, KeyCode::Char('k'), KeyCode::Down, KeyCode::Tab, KeyCode::Enter] {
         app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
     }
@@ -92,7 +99,7 @@ fn prefix_is_cancelled_by_other_input() {
     app.handle(AppEvent::Input(Event::Paste("x".into())));
     assert!(!app.prefix_armed, "a paste cancels");
     app.on_key(ctrl_a());
-    app.overlay = Some(noble::app::Overlay::Launchers { selected: 0 });
+    app.overlay = Some(noble::app::Overlay::Launchers { selected: 0, scroll: Default::default() });
     app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
     assert!(!app.prefix_armed, "an overlay key cancels");
     app.on_key(ctrl_a());
@@ -166,7 +173,7 @@ fn palette_hints_follow_the_view() {
     };
     assert_eq!(hooks(&app), (false, false));
     app.hooks_offer = true;
-    // Claude Code is excluded from the one-time offer (session hooks + OSC 7501 cover it); other agents keep it.
+    // Claude Code is excluded from the one-time offer (it needs none); other agents keep it.
     app.agents_found = vec![noble::hooks::Agent::Claude];
     assert_eq!(hooks(&app), (false, false));
     app.agents_found = vec![noble::hooks::Agent::Codex];
@@ -441,4 +448,40 @@ fn deleting_from_the_palette_query_selects_the_best_match() {
         assert_eq!(selected(&app), 0, "after {code:?}");
         key(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL);
     }
+}
+
+/// Choosing a cycling setting (neither a switch nor a popup, such as Prefix key, Pass keys to the app,
+/// Refresh every, Warn when usage reaches or Shell) from the palette opens Settings on that row without changing it.
+#[test]
+fn palette_value_settings_open_settings_on_that_row_instead_of_changing_silently() {
+    use noble::app::{Overlay, PaletteCmd, SettingItem, SettingKey, View};
+    let mut app = demo_app(110, 30);
+    let orig_prefix = app.cfg.keys.prefix.clone();
+    let orig_pass = app.cfg.keys.passthrough.clone();
+    let orig_refresh = app.cfg.ai.refresh_minutes;
+    let orig_warn = app.cfg.ai.warn_at;
+
+    for key in
+        [SettingKey::Prefix, SettingKey::Passthrough, SettingKey::AiRefresh, SettingKey::AiWarn, SettingKey::Shell]
+    {
+        app.view = View::Bridge;
+        app.run_palette(PaletteCmd::Setting(SettingItem::Setting(key)));
+        assert_eq!(app.view, View::Settings, "{key:?} opens Settings");
+        assert!(app.overlay.is_none(), "{key:?} opens no popup");
+        let selected = app.settings_items().get(app.settings_sel).copied();
+        assert_eq!(selected, Some(SettingItem::Setting(key)), "{key:?} row is selected");
+    }
+    assert_eq!(app.cfg.keys.prefix, orig_prefix, "prefix was not silently changed");
+    assert_eq!(app.cfg.keys.passthrough, orig_pass);
+    assert_eq!(app.cfg.ai.refresh_minutes, orig_refresh);
+    assert_eq!(app.cfg.ai.warn_at, orig_warn);
+
+    // Switches still flip with a toast, and popup settings still open their popup.
+    app.view = View::Bridge;
+    let before = app.cfg.general.show_tips;
+    app.run_palette(PaletteCmd::Setting(SettingItem::Setting(SettingKey::Tips)));
+    assert_eq!(app.cfg.general.show_tips, !before);
+    assert_eq!(app.view, View::Bridge);
+    app.run_palette(PaletteCmd::Setting(SettingItem::Setting(SettingKey::Theme)));
+    assert!(matches!(app.overlay, Some(Overlay::Themes(_))));
 }

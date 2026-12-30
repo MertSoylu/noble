@@ -41,6 +41,8 @@ pub struct BindingsState {
     pub filtering: bool,
     /// Index into the rows (`App::binding_rows`).
     pub selected: usize,
+    /// Persistent scroll position of the rows list.
+    pub scroll: super::ListScroll,
     /// A key is awaited for this action in this slot.
     pub capture: Option<(Action, Slot)>,
     /// The captured key belongs to another action: waiting for y or n.

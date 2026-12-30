@@ -5,7 +5,7 @@ mod bridge;
 mod duel;
 pub mod hud;
 mod inbox;
-mod overlay;
+pub(crate) mod overlay;
 mod picker;
 mod settings;
 mod system;
@@ -326,6 +326,9 @@ fn clock_text(app: &App, seconds: bool) -> String {
 /// One terminal tab of the top bar, measured before it is drawn.
 struct TabCell {
     title: String,
+    /// 1-based tab number for the first nine tabs (`alt+1`..`alt+9`), shown when `show_num`.
+    num: Option<u8>,
+    show_num: bool,
     /// The most urgent agent state among the panes (a dot before the title).
     dot: Option<(&'static str, Style)>,
     /// "⊞2": the pane count of a split tab, drawn only when `show_split` (there is room).
@@ -337,9 +340,9 @@ struct TabCell {
 }
 
 impl TabCell {
-    /// Cells before the title: the edge bar, plus the agent dot and its space.
+    /// Cells before the title: the edge bar, optional tab digit and its space, plus the agent dot and its space.
     fn lead(&self) -> u16 {
-        if self.dot.is_some() { 3 } else { 1 }
+        1 + if self.show_num && self.num.is_some() { 2 } else { 0 } + if self.dot.is_some() { 2 } else { 0 }
     }
 
     /// Width of the tab including its close button and the cell after it.
@@ -350,7 +353,7 @@ impl TabCell {
     }
 }
 
-fn tab_cell(app: &App, i: usize, compact: bool, working: &'static str) -> TabCell {
+fn tab_cell(app: &App, i: usize, compact: bool, show_num: bool, working: &'static str) -> TabCell {
     let th = &app.theme;
     let tab = &app.tabs[i];
     let active = app.view == View::Term(i);
@@ -367,6 +370,8 @@ fn tab_cell(app: &App, i: usize, compact: bool, working: &'static str) -> TabCel
     let panes = tab.panes().len();
     TabCell {
         title: util::truncate(&app.tab_title(i), max),
+        num: (i < 9).then_some((i + 1) as u8),
+        show_num,
         dot,
         split: (panes > 1).then(|| format!("⊞{panes}")),
         show_split: false,
@@ -386,23 +391,32 @@ fn tab_cell(app: &App, i: usize, compact: bool, working: &'static str) -> TabCel
     }
 }
 
-/// A count chip of the tab strip ("+N" after the window, "‹N" before it): the label, the most urgent
-/// marker of the tabs it hides, and a space. Returns the x after it.
+/// A count chip of the tab strip ("‹N" before the window, "N›" after it): leading space, label and the
+/// most urgent marker of the tabs it hides (inside the strip: after `‹N`, before `N›`), and a trailing space.
+/// Returns the x after it.
+#[allow(clippy::too_many_arguments)]
 fn tab_chip(
     buf: &mut Buffer,
     x: u16,
     y: u16,
     label: &str,
     mark: Option<(u8, &'static str, Style)>,
+    mark_before: bool,
     limit: u16,
     th: &crate::theme::Theme,
 ) -> u16 {
-    let mut spans = vec![(label, th.dim().bg(th.raised))];
-    if let Some((_, glyph, style)) = mark {
-        spans.push((" ", th.dim().bg(th.raised)));
+    let dim = th.dim_on(th.raised);
+    let mut spans = vec![(" ", dim)];
+    if mark_before && let Some((_, glyph, style)) = mark {
+        spans.push((glyph, style.bg(th.raised)));
+        spans.push((" ", dim));
+    }
+    spans.push((label, dim));
+    if !mark_before && let Some((_, glyph, style)) = mark {
+        spans.push((" ", dim));
         spans.push((glyph, style.bg(th.raised)));
     }
-    spans.push((" ", th.dim().bg(th.raised)));
+    spans.push((" ", dim));
     hud::put_spans(buf, x, y, &spans, limit.saturating_sub(x))
 }
 
@@ -416,6 +430,24 @@ fn tab_marker(tab: &crate::term::Tab, th: &crate::theme::Theme) -> Option<(u8, &
         Some(TabAlert::Done) => Some((1, "✓", Style::default().fg(th.ok))),
         None if tab.activity => Some((0, "•", Style::default().fg(th.accent2))),
         None => None,
+    }
+}
+
+/// The marker of a tab for the hidden-tabs chips and focus mode's alert chip: the more urgent of its
+/// unseen background alert (`tab_marker`) and an agent that still needs the user or ended in an error,
+/// so a waiting agent stays visible even after its tab was glanced at.
+fn tab_chip_marker(app: &App, i: usize) -> Option<(u8, &'static str, Style)> {
+    let th = &app.theme;
+    let alert = tab_marker(&app.tabs[i], th);
+    let bold = |c| Style::default().fg(c).add_modifier(Modifier::BOLD);
+    let agent = match app.tab_agent_state(i) {
+        Some(AgentState::NeedsYou) => Some((3, "◆", bold(th.warn))),
+        Some(AgentState::Error) => Some((2, "✗", bold(th.crit))),
+        _ => None,
+    };
+    match (alert, agent) {
+        (Some(a), Some(b)) => Some(if b.0 > a.0 { b } else { a }),
+        (a, b) => a.or(b),
     }
 }
 
@@ -433,20 +465,40 @@ fn top_bar(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit)>)
         format!(" {} ", clock_text(app, false))
     };
     let compact = area.width < 80;
-    let settings_label = if compact { " ⚙ " } else { " ⚙ Settings " };
+    let brand = if app.dev { " NOBLE dev " } else { " NOBLE " };
+    // The new-tab button and a space after the strip.
+    let tail = 4u16;
+    // Terminal tabs: measured first without digits (except while the prefix is armed, which always shows
+    // digits on the first nine tabs). If they do not all fit beside the full fixed tab words, those fixed
+    // tabs switch to their glyphs so the user's tabs get the room.
+    let mut cells: Vec<TabCell> = (0..app.tabs.len())
+        .map(|i| tab_cell(app, i, compact, app.prefix_armed, terminal::working_glyph(app, &app.tabs[i].panes())))
+        .collect();
+    let tabs_total: u16 = cells.iter().map(TabCell::width).sum();
+    let glyph_fixed = compact || {
+        let start_words = area.x
+            + util::width(brand) as u16
+            + 1
+            + util::width(" Home ") as u16
+            + util::width(" System ") as u16
+            + util::width(" │") as u16;
+        let right_words = util::width(&clock) as u16 + util::width(" ⚙ Settings ") as u16 + 1;
+        let limit_words = area.right().saturating_sub(right_words);
+        !cells.is_empty() && start_words + tabs_total + tail > limit_words
+    };
+    let settings_label = if glyph_fixed { " ⚙ " } else { " ⚙ Settings " };
     let right_w = util::width(&clock) as u16 + util::width(settings_label) as u16 + 1;
     let limit = area.right().saturating_sub(right_w);
 
     let tab_style = |active: bool| {
-        if active { th.accent_bold().bg(th.sel_bg) } else { Style::default().fg(th.dim).bg(th.raised) }
+        if active { th.accent_bold().bg(th.sel_bg) } else { th.dim_on(th.raised) }
     };
-    let brand = if app.dev { " NOBLE dev " } else { " NOBLE " };
     let mut x = hud::put(buf, area.x, y, brand, th.chip(), limit);
     x += 1;
-    // Compact: one glyph per fixed tab, so the terminal tabs get the room.
+    // Glyph fixed tabs when narrow or when the user's tabs need the room.
     let fixed = [
-        (View::Bridge, if compact { "⌂" } else { "Home" }, Hit::TabBridge),
-        (View::System, if compact { "▤" } else { "System" }, Hit::TabSystem),
+        (View::Bridge, if glyph_fixed { "⌂" } else { "Home" }, Hit::TabBridge),
+        (View::System, if glyph_fixed { "▤" } else { "System" }, Hit::TabSystem),
     ];
     for (view, label, hit) in fixed {
         let start = x;
@@ -455,25 +507,20 @@ fn top_bar(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit)>)
     }
     x = hud::put(buf, x, y, " │", th.line().bg(th.raised), limit.saturating_sub(x));
     // Terminal tabs: a window of tabs that always includes the active one. Tabs before the window
-    // are summarized as "‹N", tabs after it as "+N".
-    let mut cells: Vec<TabCell> = (0..app.tabs.len())
-        .map(|i| tab_cell(app, i, compact, terminal::working_glyph(app, &app.tabs[i].panes())))
-        .collect();
+    // are summarized as "‹N", tabs after it as "N›".
     let widths: Vec<u16> = cells.iter().map(TabCell::width).collect();
     let n = cells.len();
     // A chip's marker is the most urgent one among the tabs it hides, which may not be the active tab.
     let hidden_mark = |range: std::ops::Range<usize>| {
-        range.filter(|i| app.view != View::Term(*i)).filter_map(|i| tab_marker(&app.tabs[i], th)).max_by_key(|m| m.0)
+        range.filter(|i| app.view != View::Term(*i)).filter_map(|i| tab_chip_marker(app, i)).max_by_key(|m| m.0)
     };
-    // Chip width: its label, the marker (a space and the glyph) and a closing space.
-    let chip_width = |label: &str, mark: bool| util::width(label) as u16 + if mark { 2 } else { 0 } + 1;
+    // Chip width: leading space, label, optional marker (space + glyph), and trailing space.
+    let chip_width = |label: &str, mark: bool| 1 + util::width(label) as u16 + if mark { 2 } else { 0 } + 1;
     let chips = |lo: usize, hi: usize| {
-        let left = if lo > 0 { chip_width(&format!(" ‹{lo}"), hidden_mark(0..lo).is_some()) } else { 0 };
-        let right = if hi < n { chip_width(&format!(" +{}", n - hi), hidden_mark(hi..n).is_some()) } else { 0 };
+        let left = if lo > 0 { chip_width(&format!("‹{lo}"), hidden_mark(0..lo).is_some()) } else { 0 };
+        let right = if hi < n { chip_width(&format!("{}›", n - hi), hidden_mark(hi..n).is_some()) } else { 0 };
         left + right
     };
-    // The new-tab button and a space after the strip.
-    let tail = 4;
     let fits = |lo: usize, hi: usize| x + widths[lo..hi].iter().sum::<u16>() + chips(lo, hi) + tail <= limit;
     // Start with the active tab (it must show even when it is alone), then grow the window one tab at a
     // time, right and left in turn, while the tabs and their chips still fit.
@@ -492,8 +539,18 @@ fn top_bar(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit)>)
             break;
         }
     }
-    let used = x + widths[lo..hi].iter().sum::<u16>();
+    let mut used = x + widths[lo..hi].iter().sum::<u16>();
     if lo == 0 && hi == n {
+        // Tab numbers (1..9) appear when all tabs still fit with them (dropped before hiding a tab).
+        if !app.prefix_armed {
+            let digits_w = 2 * n.min(9) as u16;
+            if used + digits_w + tail <= limit {
+                for c in cells.iter_mut().take(9) {
+                    c.show_num = true;
+                }
+                used += digits_w;
+            }
+        }
         // Split counts are the first thing to go: they only appear in what the tabs leave free,
         // the active tab's first (and only that one in compact mode).
         let mut slack = limit.saturating_sub(used + tail);
@@ -526,8 +583,8 @@ fn top_bar(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit)>)
     };
     if lo > 0 {
         let start = x;
-        x = tab_chip(buf, x, y, &format!(" ‹{lo}"), hidden_mark(0..lo), limit, th);
-        // The chip lists the hidden tabs in the command palette, like the "+N" chip.
+        x = tab_chip(buf, x, y, &format!("‹{lo}"), hidden_mark(0..lo), false, limit, th);
+        // The chip lists the hidden tabs in the command palette, like the "N›" chip.
         if x > start {
             hits.push((Rect::new(start, y, x - start, 1), Hit::HiddenTabs));
         }
@@ -552,13 +609,20 @@ fn top_bar(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit)>)
             // Edge bars: the active tab is more than a color.
             hud::put(buf, start, y, "▌", Style::default().fg(th.accent).bg(th.bg), room(start).min(1));
         }
+        let mut lx = start + 1;
+        if c.show_num
+            && let Some(num) = c.num
+        {
+            hud::put(buf, lx, y, &num.to_string(), th.dim_on(bg), room(lx).min(1));
+            lx += 2;
+        }
         if let Some((glyph, style)) = c.dot {
-            hud::put(buf, start + 1, y, glyph, style.bg(bg), room(start + 1).min(1));
+            hud::put(buf, lx, y, glyph, style.bg(bg), room(lx).min(1));
         }
         x = hud::put(buf, x, y, &c.title, base, room(x));
         if let Some(split) = c.split.as_ref().filter(|_| c.show_split) {
             x = hud::put(buf, x, y, " ", base, room(x).min(1));
-            x = hud::put(buf, x, y, split, th.dim().bg(bg), room(x));
+            x = hud::put(buf, x, y, split, th.dim_on(bg), room(x));
         }
         if let Some((glyph, style)) = c.mark {
             // The marker has its own cell after the title.
@@ -573,8 +637,7 @@ fn top_bar(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit)>)
         let cx = x;
         // Other tabs leave the close cell blank, so their widths do not change with the pointer. The click
         // target stays on every tab: a click there is over the tab, so its "×" shows.
-        let (close, close_style) =
-            if c.active || over { ("×", Style::default().fg(th.dim).bg(bg)) } else { (" ", base) };
+        let (close, close_style) = if c.active || over { ("×", th.dim_on(bg)) } else { (" ", base) };
         x = hud::put(buf, x, y, close, close_style, room(x).min(1));
         if x > cx {
             hits.push((Rect::new(cx, y, 1, 1), Hit::TabClose(id)));
@@ -590,7 +653,7 @@ fn top_bar(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit)>)
     }
     if hi < n {
         let start = x;
-        x = tab_chip(buf, x, y, &format!(" +{}", n - hi), hidden_mark(hi..n), limit, th);
+        x = tab_chip(buf, x, y, &format!("{}›", n - hi), hidden_mark(hi..n), true, limit, th);
         // The chip lists the hidden tabs in the command palette.
         if x > start {
             hits.push((Rect::new(start, y, x - start, 1), Hit::HiddenTabs));
@@ -681,7 +744,7 @@ fn hints(app: &App, shortcuts: bool) -> Vec<(String, String)> {
             // ⏎, the launchers (c, x) and "/ search" are already on the Projects
             // panel's buttons; only shortcuts not in the panel appear here.
             if app.bridge.filtering {
-                return vec![h("type", "search"), h("↑↓", "select"), h("esc", "clear")];
+                return vec![h("type", "search"), h("↑↓", "select"), h("tab", "actions"), h("esc", "clear")];
             }
             if app.bridge.proj_act.is_some() {
                 return vec![h("←→", "choose"), h("⏎", "apply"), h("esc", "back")];
@@ -712,8 +775,14 @@ fn hints(app: &App, shortcuts: bool) -> Vec<(String, String)> {
                 return vec![h("type", "filter"), h("⏎", "done"), h("esc", "clear")];
             }
             // "/ Filter" and "K Terminate" are buttons on the Processes panel. Esc clears a kept filter
-            // first (see `system_key`), then goes home.
-            let back = if app.system.filter.is_empty() { "home" } else { "clear" };
+            // first (see `system_key`), then returns to where System was opened from.
+            let back = if !app.system.filter.is_empty() {
+                "clear"
+            } else if matches!(app.system_back, Some((View::Term(_) | View::Settings, _))) {
+                "back"
+            } else {
+                "home"
+            };
             vec![h("↑↓", "select"), h("c m p n", "sort"), h("esc", back)]
         }
         View::Settings => {
@@ -738,6 +807,9 @@ fn hints(app: &App, shortcuts: bool) -> Vec<(String, String)> {
         }
         View::Term(_) if app.search.is_some() => {
             vec![h("type", "search"), h("⏎ ↑", "older"), h("↓", "newer"), h("esc", "close")]
+        }
+        View::Term(_) if app.focused_pane().and_then(|id| app.panes.get(&id)).is_some_and(|p| p.is_exited()) => {
+            vec![h("⏎", "restart"), h("x", "close"), (app.keymap.prefix.to_string(), "menu".into())]
         }
         View::Term(_) if app.pass_next.is_some() && app.pass_next == app.focused_pane() => {
             vec![h("any key", "goes to the app")]
@@ -896,7 +968,7 @@ fn hint_spans<'a>(
     [
         (k, Style::default().fg(key_color).bg(th.raised).add_modifier(Modifier::BOLD)),
         (" ", Style::default().bg(th.raised)),
-        (v, Style::default().fg(th.dim).bg(th.raised)),
+        (v, th.dim_on(th.raised)),
     ]
 }
 
@@ -935,12 +1007,13 @@ fn status_bar(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit
         hits.push((Rect::new(start, y, right_w, 1), Hit::Palette));
     }
 
+    let dim = th.dim_on(th.raised);
     let mut x = area.x + 1;
     if armed {
         // A mode badge: reads as "the next key is a command", with the prefix key that started it.
         let badge = Style::default().fg(th.on_accent).bg(th.warn).add_modifier(Modifier::BOLD);
         x = hud::put(buf, x, y, " PREFIX ", badge, limit.saturating_sub(x));
-        x = hud::put(buf, x, y, &format!(" {}  ", app.keymap.prefix), th.dim().bg(th.raised), limit.saturating_sub(x));
+        x = hud::put(buf, x, y, &format!(" {}  ", app.keymap.prefix), dim, limit.saturating_sub(x));
     }
     let hover = if armed { None } else { pane_button_hint(app, hits) };
     // Home's shortcut rows are drawn before this bar, so their hit targets tell whether they are on screen.
@@ -959,13 +1032,13 @@ fn status_bar(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit
             break;
         }
         if !first {
-            x = hud::put(buf, x, y, sep, th.dim().bg(th.raised), sep_w);
+            x = hud::put(buf, x, y, sep, dim, sep_w);
         }
         first = false;
         x = hud::put_spans(buf, x, y, &hint_spans(k, v, th, key_color), limit.saturating_sub(x));
     }
     if armed && x + cancel_w <= limit {
-        x = hud::put(buf, x, y, sep, th.dim().bg(th.raised), sep_w);
+        x = hud::put(buf, x, y, sep, dim, sep_w);
         hud::put_spans(buf, x, y, &hint_spans("esc", "cancel", th, key_color), limit.saturating_sub(x));
     }
     // The tip shows only in the space left after the hints, with a gap on both sides.
@@ -977,7 +1050,7 @@ fn status_bar(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit
         let tip_w = util::width(&tip) as u16;
         let right = limit.saturating_sub(1);
         if x + tip_w + 4 <= right {
-            hud::put_right(buf, right, y, &tip, th.dim().bg(th.raised));
+            hud::put_right(buf, right, y, &tip, dim);
         }
     }
 }
@@ -994,7 +1067,7 @@ fn focus_alert(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hi
     // The most urgent marker; the first tab wins a tie.
     let mut best: Option<(usize, u8, &'static str, Style)> = None;
     for i in (0..app.tabs.len()).filter(|i| *i != current) {
-        let Some((rank, glyph, style)) = tab_marker(&app.tabs[i], th) else { continue };
+        let Some((rank, glyph, style)) = tab_chip_marker(app, i) else { continue };
         count += 1;
         if best.is_none_or(|(_, r, _, _)| rank > r) {
             best = Some((i, rank, glyph, style));
@@ -1005,7 +1078,7 @@ fn focus_alert(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hi
         return;
     }
     let y = area.y;
-    let base = th.dim().bg(th.raised);
+    let base = th.dim_on(th.raised);
     let count = format!(" {count} ");
     let w = (1 + util::width(glyph) + util::width(&count)) as u16;
     let Some(x) = alert_slot(hits, area, y, w) else { return };
@@ -1059,7 +1132,7 @@ fn update_notice(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, 
     );
     hits.push((Rect::new(x0, y, x - x0, 1), if plan.hooks { Hit::HooksOffer } else { Hit::Update }));
     let cx = x;
-    x = hud::put(buf, x, y, NOTICE_CLOSE, bg.fg(th.dim), w);
+    x = hud::put(buf, x, y, NOTICE_CLOSE, th.dim_on(th.raised), w);
     hud::put(buf, x, y, " ", bg, 1);
     hits.push((Rect::new(cx, y, x - cx, 1), if plan.hooks { Hit::HooksOfferDismiss } else { Hit::UpdateDismiss }));
 }

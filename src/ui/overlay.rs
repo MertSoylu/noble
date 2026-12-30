@@ -12,8 +12,8 @@ use crate::keys::Action;
 use crate::theme::Theme;
 use crate::util;
 
-pub fn draw(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit)>) {
-    let Some(ov) = &app.overlay else { return };
+pub fn draw(buf: &mut Buffer, area: Rect, app: &mut App, hits: &mut Vec<(Rect, Hit)>) {
+    let Some(mut ov) = app.overlay.take() else { return };
     let th = &app.theme;
     // The right-click menu does not dim the screen; clicking outside still closes it.
     if !matches!(ov, Overlay::Menu(_)) {
@@ -22,13 +22,13 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit)>
         dim_backdrop(buf, area, th, fade);
     }
     hits.push((area, Hit::Backdrop));
-    match ov {
+    match &mut ov {
         Overlay::Welcome(ws) => welcome(buf, area, app, ws, hits),
         Overlay::Palette(st) => palette(buf, area, app, st, hits),
         Overlay::Schemes(p) => schemes(buf, area, app, p, hits),
         Overlay::Themes(p) => themes(buf, area, app, p, hits),
-        Overlay::Launchers { selected } => launchers(buf, area, app, *selected, hits),
-        Overlay::AgentHooks { selected } => agent_hooks(buf, area, app, *selected, hits),
+        Overlay::Launchers { selected, scroll } => launchers(buf, area, app, *selected, scroll, hits),
+        Overlay::AgentHooks { selected, scroll } => agent_hooks(buf, area, app, *selected, scroll, hits),
         Overlay::Menu(m) => menu(buf, area, app, m, hits),
         Overlay::Help(st) => help(buf, area, app, st, hits),
         Overlay::Bindings(st) => key_bindings(buf, area, app, st, hits),
@@ -73,8 +73,10 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit)>
             }
             // The n/esc chip is drawn whole or not at all: a cut key chip would read as a different key.
             let no_x = end.saturating_add(3);
-            let no_spans =
-                [(" n/esc ", Style::default().fg(th.fg).bg(th.line).add_modifier(Modifier::BOLD)), (no_word, th.dim())];
+            let no_spans = [
+                (" n/esc ", Style::default().fg(th.fg).bg(th.line).add_modifier(Modifier::BOLD)),
+                (no_word, th.dim_on(th.raised)),
+            ];
             let no_w: u16 = no_spans.iter().map(|(s, _)| util::width(s) as u16).sum();
             if no_x.saturating_add(no_w) <= edge {
                 let end = hud::put_spans(buf, no_x, y, &no_spans, no_w);
@@ -99,7 +101,13 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit)>
                     crate::app::PromptPurpose::RenameTab(_) => "tab name (empty = automatic)",
                     crate::app::PromptPurpose::SaveWorkspace => "workspace name",
                 };
-                hud::put_spans(buf, x, y, &[("❯ ", th.accent()), (cursor, th.accent()), (hint, th.dim())], field_w);
+                hud::put_spans(
+                    buf,
+                    x,
+                    y,
+                    &[("❯ ", th.accent()), (cursor, th.accent()), (hint, th.dim_on(th.raised))],
+                    field_w,
+                );
             } else {
                 // Long values scroll: the part before the cursor keeps its tail visible.
                 let room = (field_w as usize).saturating_sub(3);
@@ -151,12 +159,12 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit)>
                 ] {
                     let on = mode == current;
                     let start = cx;
-                    let (dot, style) = if on { ("● ", th.accent_bold()) } else { ("○ ", th.dim()) };
+                    let (dot, style) = if on { ("● ", th.accent_bold()) } else { ("○ ", th.dim_on(th.raised)) };
                     cx = hud::put_spans(buf, cx, inner.y, &[(dot, style), (label, style)], end.saturating_sub(cx));
                     if cx > start {
                         hits.push((Rect::new(start, inner.y, cx - start, 1), Hit::PromptMode(mode)));
                     }
-                    cx = hud::put(buf, cx, inner.y, "   ", th.dim(), end.saturating_sub(cx));
+                    cx = hud::put(buf, cx, inner.y, "   ", th.dim_on(th.raised), end.saturating_sub(cx));
                 }
             }
             // The key hints of the prompt; a narrow window drops them from the end (`hud::key_hints`).
@@ -170,6 +178,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit)>
             }
         }
     }
+    app.overlay = Some(ov);
 }
 
 /// Dims everything under an overlay; `fade` (0..1) is how far the dimming has come.
@@ -192,7 +201,7 @@ fn dim_backdrop(buf: &mut Buffer, area: Rect, th: &Theme, fade: f64) {
 /// Right-click menu: next to the clicked point, kept inside the screen. An item with `sep` gets a rule row above
 /// it (none above the first item), so the menu is as tall as its items and rules; a rule row is not a hit. A menu
 /// taller than the window scrolls with the selection, and an arrow on the border says where more rows are.
-fn menu(buf: &mut Buffer, area: Rect, app: &App, m: &crate::app::Menu, hits: &mut Vec<(Rect, Hit)>) {
+fn menu(buf: &mut Buffer, area: Rect, app: &App, m: &mut crate::app::Menu, hits: &mut Vec<(Rect, Hit)>) {
     let th = &app.theme;
     let label_w = m.items.iter().map(|i| util::width(&i.label)).max().unwrap_or(4) as u16;
     let hint_w = m.items.iter().map(|i| util::width(&i.hint)).max().unwrap_or(0) as u16;
@@ -218,10 +227,10 @@ fn menu(buf: &mut Buffer, area: Rect, app: &App, m: &crate::app::Menu, hits: &mu
         }
         lines.push(Some(i));
     }
-    // Scrolled as the palette's list is: the selected item's row is always inside the box.
+    // Scrolled as the other lists are: the view moves only when the selected item leaves it.
     let view = usize::from(inner.height);
     let selected_row = lines.iter().position(|l| *l == Some(m.selected)).unwrap_or(0);
-    let offset = (selected_row + 1).saturating_sub(view);
+    let offset = m.scroll.sync(selected_row, view, lines.len());
     if rect.width >= 4 && view > 0 {
         let arrow_x = rect.right() - 3;
         if offset > 0 {
@@ -244,7 +253,7 @@ fn menu(buf: &mut Buffer, area: Rect, app: &App, m: &crate::app::Menu, hits: &mu
         let marker = if selected { "▌" } else { " " };
         hud::put(buf, row.x, ry, marker, Style::default().fg(th.accent).bg(bg), 1);
         let style = if !it.enabled {
-            th.dim().bg(bg)
+            th.dim_on(bg)
         } else if it.danger {
             // Closing or removing reads as such: the critical color, bold while selected like the others.
             let base = Style::default().fg(th.crit).bg(bg);
@@ -256,7 +265,7 @@ fn menu(buf: &mut Buffer, area: Rect, app: &App, m: &crate::app::Menu, hits: &mu
         };
         hud::put(buf, row.x + 2, ry, &it.label, style, row.width.saturating_sub(3));
         if !it.hint.is_empty() && row.width > label_w + 6 {
-            hud::put_right(buf, row.right() - 1, ry, &it.hint, th.dim().bg(bg));
+            hud::put_right(buf, row.right() - 1, ry, &it.hint, th.dim_on(bg));
         }
         hits.push((row, Hit::MenuItem(i)));
     }
@@ -309,7 +318,7 @@ fn welcome(buf: &mut Buffer, area: Rect, app: &App, ws: &crate::app::WelcomeSetu
     let rows = ws.rows();
     // Too short for the heading and every row (30×8): the rows win, the heading goes.
     if bottom.saturating_sub(y) as usize > rows.len() {
-        line(buf, y, &[("SET UP", th.accent_bold()), ("  ↑↓ choose · ←→ change", th.dim())]);
+        line(buf, y, &[("SET UP", th.accent_bold()), ("  ↑↓ choose · ←→ change", th.dim_on(th.raised))]);
         y += 1;
     }
     // Setup rows: label column, then the value between ‹ › (the prefix as chips).
@@ -359,7 +368,7 @@ fn welcome(buf: &mut Buffer, area: Rect, app: &App, ws: &crate::app::WelcomeSetu
             if y < bottom {
                 let note = PREFIX_NOTES.get(ws.prefix).copied().unwrap_or("");
                 let note = fit_words(note, vend.saturating_sub(vx) as usize);
-                hud::put(buf, vx, y, &note, th.dim(), vend.saturating_sub(vx));
+                hud::put(buf, vx, y, &note, th.dim_on(th.raised), vend.saturating_sub(vx));
             }
         } else {
             let value = match row {
@@ -368,7 +377,7 @@ fn welcome(buf: &mut Buffer, area: Rect, app: &App, ws: &crate::app::WelcomeSetu
                 WelcomeRow::Shell => ws.shells.get(ws.shell).map(|s| app.shell_option_label(s)).unwrap_or_default(),
                 WelcomeRow::Prefix => crate::app::PREFIXES.get(ws.prefix).copied().unwrap_or_default().to_string(),
             };
-            let arrow = if on { th.accent_bold() } else { th.dim() };
+            let arrow = if on { th.accent_bold() } else { th.dim_on(th.raised) };
             // ‹ value ›, the value padded so the right arrow stays put while cycling.
             let value_w = 24.min(vend.saturating_sub(vx + 4) as usize);
             // The value is cut at a word boundary; a single word too long for the room is cut in place.
@@ -446,7 +455,7 @@ fn welcome(buf: &mut Buffer, area: Rect, app: &App, ws: &crate::app::WelcomeSetu
         hits.push((Rect::new(x, by, end - x, 1), Hit::WelcomeDone));
         let hint = "esc keep defaults";
         if end + 2 + util::width(hint) as u16 <= x + iw {
-            hud::put_right(buf, x + iw, by, hint, th.dim());
+            hud::put_right(buf, x + iw, by, hint, th.dim_on(th.raised));
         }
     }
 }
@@ -481,7 +490,7 @@ fn launcher_keys_text(keys: &[&str], avail: usize) -> String {
 
 /// Theme selector: each row is drawn in its theme's own colors (name, accents, status
 /// colors and a line sample); the whole UI previews the theme under the cursor.
-fn themes(buf: &mut Buffer, area: Rect, app: &App, p: &crate::app::ThemePicker, hits: &mut Vec<(Rect, Hit)>) {
+fn themes(buf: &mut Buffer, area: Rect, app: &App, p: &mut crate::app::ThemePicker, hits: &mut Vec<(Rect, Hit)>) {
     use crate::theme::THEMES;
     let th = &app.theme;
     let w = 56.min(area.width.saturating_sub(2));
@@ -495,7 +504,7 @@ fn themes(buf: &mut Buffer, area: Rect, app: &App, p: &crate::app::ThemePicker, 
     let x = inner.x + 1;
     let iw = inner.width.saturating_sub(2);
     let list_h = inner.height.saturating_sub(2) as usize;
-    let offset = (p.selected + 1).saturating_sub(list_h);
+    let offset = p.scroll.sync(p.selected, list_h, THEMES.len());
     for (row, (i, t)) in THEMES.iter().enumerate().skip(offset).take(list_h).enumerate() {
         let y = inner.y + row as u16;
         let line = Rect::new(x, y, iw, 1);
@@ -528,7 +537,7 @@ fn themes(buf: &mut Buffer, area: Rect, app: &App, p: &crate::app::ThemePicker, 
     let count = format!("{}/{}", p.selected + 1, THEMES.len());
     let counter_w = if THEMES.len() > list_h { util::width(&count) as u16 + 2 } else { 0 };
     if counter_w > 0 {
-        hud::put(buf, x, by, &count, th.dim(), iw);
+        hud::put(buf, x, by, &count, th.dim_on(th.raised), iw);
     }
     // The key hints follow the counter (at the content's left edge when there is none).
     let pairs = [("↑↓", "preview"), ("⏎", "apply"), ("esc", "cancel")];
@@ -537,7 +546,7 @@ fn themes(buf: &mut Buffer, area: Rect, app: &App, p: &crate::app::ThemePicker, 
 
 /// Terminal color scheme selector: each row is drawn on the scheme's own background
 /// with its name and 16 ANSI colors; open terminals preview as you navigate.
-fn schemes(buf: &mut Buffer, area: Rect, app: &App, p: &crate::app::SchemePicker, hits: &mut Vec<(Rect, Hit)>) {
+fn schemes(buf: &mut Buffer, area: Rect, app: &App, p: &mut crate::app::SchemePicker, hits: &mut Vec<(Rect, Hit)>) {
     let th = &app.theme;
     let options = app.scheme_options();
     let w = 78.min(area.width.saturating_sub(2));
@@ -551,7 +560,7 @@ fn schemes(buf: &mut Buffer, area: Rect, app: &App, p: &crate::app::SchemePicker
     let x = inner.x + 1;
     let iw = inner.width.saturating_sub(2);
     let list_h = inner.height.saturating_sub(2) as usize;
-    let offset = (p.selected + 1).saturating_sub(list_h);
+    let offset = p.scroll.sync(p.selected, list_h, options.len());
     for (row, (i, name)) in options.iter().enumerate().skip(offset).take(list_h).enumerate() {
         let y = inner.y + row as u16;
         let (label, bg, fg, colors) = super::settings::scheme_look(app, name);
@@ -607,7 +616,7 @@ fn schemes(buf: &mut Buffer, area: Rect, app: &App, p: &crate::app::SchemePicker
     let count = format!("{}/{}", p.selected + 1, options.len());
     let counter_w = if options.len() > list_h { util::width(&count) as u16 + 2 } else { 0 };
     if counter_w > 0 {
-        hud::put(buf, x, by, &count, th.dim(), iw);
+        hud::put(buf, x, by, &count, th.dim_on(th.raised), iw);
     }
     // The key hints follow the counter (at the content's left edge when there is none).
     let pairs = [("↑↓", "preview"), ("⏎", "apply"), ("esc", "cancel")];
@@ -616,7 +625,14 @@ fn schemes(buf: &mut Buffer, area: Rect, app: &App, p: &crate::app::SchemePicker
 
 /// Quick launch popup: for each installed launcher its Home visibility and shortcut
 /// key. Clicking a row toggles it, clicking the key chip changes it.
-fn launchers(buf: &mut Buffer, area: Rect, app: &App, selected: usize, hits: &mut Vec<(Rect, Hit)>) {
+fn launchers(
+    buf: &mut Buffer,
+    area: Rect,
+    app: &App,
+    selected: usize,
+    scroll: &mut crate::app::ListScroll,
+    hits: &mut Vec<(Rect, Hit)>,
+) {
     let th = &app.theme;
     let list = app.installed_launchers();
     let w = 56.min(area.width.saturating_sub(2));
@@ -631,7 +647,7 @@ fn launchers(buf: &mut Buffer, area: Rect, app: &App, selected: usize, hits: &mu
     let iw = inner.width.saturating_sub(2);
     let list_h = inner.height.saturating_sub(2) as usize;
     let selected = selected.min(list.len().saturating_sub(1));
-    let offset = (selected + 1).saturating_sub(list_h);
+    let offset = scroll.sync(selected, list_h, list.len());
     let glide = app.fx.glide("launchers", selected);
     for (row, (n, &i)) in list.iter().enumerate().skip(offset).take(list_h).enumerate() {
         let Some((l, _)) = app.launchers.get(i) else { continue };
@@ -643,13 +659,10 @@ fn launchers(buf: &mut Buffer, area: Rect, app: &App, selected: usize, hits: &mu
         if is_sel {
             hud::put(buf, inner.x, y, "▌", Style::default().fg(th.accent).bg(bg), 1);
         }
-        let (mark, mark_st) = if l.show {
-            ("●", Style::default().fg(th.accent).bg(bg))
-        } else {
-            ("○", Style::default().fg(th.dim).bg(bg))
-        };
+        let dim = th.dim_on(bg);
+        let (mark, mark_st) = if l.show { ("●", Style::default().fg(th.accent).bg(bg)) } else { ("○", dim) };
         let mut cx = hud::put(buf, x, y, mark, mark_st, 1) + 1;
-        let name_st = if l.show { th.text().bg(bg) } else { th.dim().bg(bg) };
+        let name_st = if l.show { th.text().bg(bg) } else { dim };
         let name_w = 18.min(iw.saturating_sub(12));
         let name = util::truncate(&super::bridge::capitalize(&l.name), name_w as usize);
         hud::put(buf, cx, y, &name, name_st, name_w);
@@ -660,7 +673,7 @@ fn launchers(buf: &mut Buffer, area: Rect, app: &App, selected: usize, hits: &mu
         let chip_x = (x + iw).saturating_sub(chip_w);
         let cmd_w = chip_x.saturating_sub(cx + 2);
         if cmd_w >= 6 {
-            hud::put(buf, cx + 1, y, &util::truncate(&l.command, cmd_w as usize), th.dim().bg(bg), cmd_w);
+            hud::put(buf, cx + 1, y, &util::truncate(&l.command, cmd_w as usize), dim, cmd_w);
         }
         hud::put(buf, chip_x, y, &chip, Style::default().fg(th.accent2).bg(bg), chip_w);
         hits.push((line, Hit::LaunchShow(i)));
@@ -672,7 +685,14 @@ fn launchers(buf: &mut Buffer, area: Rect, app: &App, selected: usize, hits: &mu
 
 /// Agent status hooks popup: one row per agent (`Agent::ALL`) with its hooks on, off, or not found on this
 /// machine. Clicking a row, or ⏎ / space on it, turns that agent's hooks on or off.
-fn agent_hooks(buf: &mut Buffer, area: Rect, app: &App, selected: usize, hits: &mut Vec<(Rect, Hit)>) {
+fn agent_hooks(
+    buf: &mut Buffer,
+    area: Rect,
+    app: &App,
+    selected: usize,
+    scroll: &mut crate::app::ListScroll,
+    hits: &mut Vec<(Rect, Hit)>,
+) {
     let th = &app.theme;
     let agents = crate::hooks::Agent::ALL;
     // Wide enough for the settings note on one line and the Claude note on two.
@@ -680,7 +700,7 @@ fn agent_hooks(buf: &mut Buffer, area: Rect, app: &App, selected: usize, hits: &
     let iw_est = usize::from(w.saturating_sub(4));
     let mut note = wrap_text("Adds NOBLE's hooks to each agent's settings (backup kept)", iw_est);
     note.extend(wrap_text(
-        "Claude started by NOBLE gets session hooks automatically; hand-typed claude uses OSC 7501 (global hooks add resume and peer notes).",
+        "Claude started by NOBLE needs none; for a claude typed by hand they add resume and notes about other agents.",
         iw_est,
     ));
     let h = (agents.len() as u16 + note.len() as u16 + 5).min(area.height.saturating_sub(2));
@@ -694,7 +714,7 @@ fn agent_hooks(buf: &mut Buffer, area: Rect, app: &App, selected: usize, hits: &
     let iw = inner.width.saturating_sub(2);
     let list_h = inner.height.saturating_sub(2) as usize;
     let selected = selected.min(agents.len() - 1);
-    let offset = (selected + 1).saturating_sub(list_h);
+    let offset = scroll.sync(selected, list_h, agents.len());
     let glide = app.fx.glide("agent-hooks", selected);
     for (row, (n, &agent)) in agents.iter().enumerate().skip(offset).take(list_h).enumerate() {
         let y = inner.y + row as u16;
@@ -706,25 +726,22 @@ fn agent_hooks(buf: &mut Buffer, area: Rect, app: &App, selected: usize, hits: &
         }
         let on = app.hooks_on(agent);
         let found = app.agents_found.contains(&agent);
-        let (mark, mark_st) = if on {
-            ("●", Style::default().fg(th.accent).bg(bg))
-        } else {
-            ("○", Style::default().fg(th.dim).bg(bg))
-        };
+        let dim = th.dim_on(bg);
+        let (mark, mark_st) = if on { ("●", Style::default().fg(th.accent).bg(bg)) } else { ("○", dim) };
         let cx = hud::put(buf, x, y, mark, mark_st, 1) + 1;
         // The state word sits at the right edge; the name fills what is left.
         let (state, state_st) = if on {
             ("on", Style::default().fg(th.accent).bg(bg))
         } else if found {
-            ("off", th.dim().bg(bg))
+            ("off", dim)
         } else {
-            ("not found", th.dim().bg(bg))
+            ("not found", dim)
         };
         let state_text = format!(" {state}");
         let state_w = util::width(&state_text) as u16;
         let state_x = (x + iw).saturating_sub(state_w);
         let name_w = 18.min(state_x.saturating_sub(cx + 1));
-        let name_st = if found { th.text().bg(bg) } else { th.dim().bg(bg) };
+        let name_st = if found { th.text().bg(bg) } else { dim };
         hud::put(buf, cx, y, &util::truncate(agent.name(), name_w as usize), name_st, name_w);
         hud::put(buf, state_x, y, &state_text, state_st, state_w);
         hits.push((line, Hit::AgentHook(n)));
@@ -734,7 +751,7 @@ fn agent_hooks(buf: &mut Buffer, area: Rect, app: &App, selected: usize, hits: &
     let top = by.saturating_sub(note.len() as u16);
     if top >= inner.y + agents.len() as u16 {
         for (row, line) in (top..).zip(&note) {
-            hud::put(buf, x, row, line, th.dim(), iw);
+            hud::put(buf, x, row, line, th.dim_on(th.raised), iw);
         }
     }
     hud::key_hints(buf, x, by, iw, &[("space", "on/off"), ("esc", "close")], th);
@@ -742,7 +759,7 @@ fn agent_hooks(buf: &mut Buffer, area: Rect, app: &App, selected: usize, hits: &
 
 /// Word-wraps `text` to lines of at most `width` columns (by display width); a word wider than
 /// a line is cut into pieces. Newlines count as spaces.
-pub(super) fn wrap_text(text: &str, width: usize) -> Vec<String> {
+pub(crate) fn wrap_text(text: &str, width: usize) -> Vec<String> {
     let mut lines = Vec::new();
     if width == 0 {
         return lines;
@@ -893,7 +910,7 @@ pub(super) fn title_runs(title: &str, shown: &str, marks: &[usize]) -> Vec<(Stri
     runs
 }
 
-fn palette(buf: &mut Buffer, area: Rect, app: &App, st: &crate::app::PaletteState, hits: &mut Vec<(Rect, Hit)>) {
+fn palette(buf: &mut Buffer, area: Rect, app: &App, st: &mut crate::app::PaletteState, hits: &mut Vec<(Rect, Hit)>) {
     let th = &app.theme;
     let w = 76.min(area.width.saturating_sub(2));
     let h = 24.min(area.height.saturating_sub(2));
@@ -942,7 +959,7 @@ fn palette(buf: &mut Buffer, area: Rect, app: &App, st: &crate::app::PaletteStat
             hud::put(buf, x, row, line, th.text(), iw);
         }
     }
-    let offset = if st.selected >= rows { st.selected + 1 - rows } else { 0 };
+    let offset = st.scroll.sync(st.selected, rows, st.matches.len());
     let glide = app.fx.glide("palette", st.selected);
     for (row, idx) in st.matches.iter().enumerate().skip(offset).take(rows) {
         let item = &st.all[*idx];
@@ -983,13 +1000,13 @@ fn palette(buf: &mut Buffer, area: Rect, app: &App, st: &crate::app::PaletteStat
             .collect();
         hud::put_spans(buf, cx, y, &spans, title_w);
         if show_hint {
-            let hint = if selected { th.accent_bold() } else { th.dim() };
-            hud::put_right(buf, x + iw, y, &item.hint, hint.bg(bgc));
+            let hint = if selected { th.accent_bold().bg(bgc) } else { th.dim_on(bgc) };
+            hud::put_right(buf, x + iw, y, &item.hint, hint);
         }
         hits.push((Rect::new(inner.x, y, inner.width, 1), Hit::PaletteItem(row)));
     }
     if st.matches.is_empty() {
-        hud::put(buf, x, list_y, "no matches", th.dim(), iw);
+        hud::put(buf, x, list_y, "no matches", th.dim_on(th.raised), iw);
     }
     let fy = inner.bottom() - 1;
     if footer_rule {
@@ -1074,10 +1091,9 @@ fn help(buf: &mut Buffer, area: Rect, app: &App, st: &HelpState, hits: &mut Vec<
     };
     let inner = boxed(buf, rect, &title, th, th.accent);
     if sections.is_empty() {
-        hud::put(buf, inner.x + 1, inner.y, "no matches", th.dim(), inner.width.saturating_sub(2));
+        hud::put(buf, inner.x + 1, inner.y, "no matches", th.dim_on(th.raised), inner.width.saturating_sub(2));
     }
     let scroll = st.scroll.min(g.max_scroll());
-    let key_w = g.key_w;
     for (c, col) in g.columns.iter().enumerate() {
         let x = inner.x + 1 + c as u16 * (g.col_w + GAP);
         for (i, line) in col.iter().skip(scroll).take(g.rows).enumerate() {
@@ -1090,7 +1106,8 @@ fn help(buf: &mut Buffer, area: Rect, app: &App, st: &HelpState, hits: &mut Vec<
                     let rule_w = (x + g.col_w).saturating_sub(end + 1);
                     hud::hline(buf, end + 1, y, rule_w, "─", th.line().bg(th.raised));
                 }
-                Line::Row { key, desc, sel } => {
+                Line::Row { key, desc, key_w, sel } => {
+                    let key_w = *key_w;
                     let selected = *sel == Some(st.selected);
                     let bg = if selected { th.sel_bg } else { th.raised };
                     if selected {
@@ -1113,7 +1130,22 @@ fn help(buf: &mut Buffer, area: Rect, app: &App, st: &HelpState, hits: &mut Vec<
                     );
                     let desc_w = g.col_w.saturating_sub(1 + key_w);
                     let style = if selected { th.text().add_modifier(Modifier::BOLD).bg(bg) } else { th.text().bg(bg) };
-                    hud::put(buf, x + 1 + key_w, y, &util::truncate(desc, desc_w as usize), style, desc_w);
+                    hud::put(buf, x + 1 + key_w, y, desc, style, desc_w);
+                }
+                Line::Wrap { desc, key_w, sel } => {
+                    let key_w = *key_w;
+                    let selected = *sel == Some(st.selected);
+                    let bg = if selected { th.sel_bg } else { th.raised };
+                    if selected {
+                        hud::set_bg_row(buf, x - 1, y, g.col_w + 1, bg);
+                        hud::put(buf, x - 1, y, "▌", th.accent().bg(bg), 1);
+                    }
+                    if let Some(s) = sel {
+                        hits.push((Rect::new(x, y, g.col_w, 1), Hit::HelpRow(*s)));
+                    }
+                    let desc_w = g.col_w.saturating_sub(1 + key_w);
+                    let style = if selected { th.text().add_modifier(Modifier::BOLD).bg(bg) } else { th.text().bg(bg) };
+                    hud::put(buf, x + 1 + key_w, y, desc, style, desc_w);
                 }
             }
         }
@@ -1131,7 +1163,7 @@ fn help(buf: &mut Buffer, area: Rect, app: &App, st: &HelpState, hits: &mut Vec<
 
 /// The key bindings editor: every action with its prefix and direct keys, a filter, the status line
 /// (the key being awaited, the question about a taken key, a refusal) and the key hints.
-fn key_bindings(buf: &mut Buffer, area: Rect, app: &App, st: &BindingsState, hits: &mut Vec<(Rect, Hit)>) {
+fn key_bindings(buf: &mut Buffer, area: Rect, app: &App, st: &mut BindingsState, hits: &mut Vec<(Rect, Hit)>) {
     let th = &app.theme;
     let Some(g) = bindings::geometry(area) else {
         hud::too_small(buf, area, th);
@@ -1148,11 +1180,11 @@ fn key_bindings(buf: &mut Buffer, area: Rect, app: &App, st: &BindingsState, hit
     let cursor = if st.filtering && app.cursor_lit() { "▏" } else { "" };
     let filter = if filter_on { format!("/ {}{cursor}", st.query) } else { "/ filter".into() };
     let counter_w = util::width(&count) as u16 + 1;
-    let filter_style = if filter_on { th.accent_bold().bg(th.raised) } else { th.dim().bg(th.raised) };
+    let filter_style = if filter_on { th.accent_bold().bg(th.raised) } else { th.dim_on(th.raised) };
     hud::put(buf, x, inner.y, &filter, filter_style, iw.saturating_sub(counter_w));
-    hud::put_right(buf, x + iw, inner.y, &count, th.dim().bg(th.raised));
+    hud::put_right(buf, x + iw, inner.y, &count, th.dim_on(th.raised));
     // The column titles.
-    let head = th.dim().bg(th.raised);
+    let head = th.dim_on(th.raised);
     let hy = inner.y + 1;
     if g.group_w > 0 {
         hud::put(buf, x, hy, "GROUP", head, g.group_w);
@@ -1160,12 +1192,12 @@ fn key_bindings(buf: &mut Buffer, area: Rect, app: &App, st: &BindingsState, hit
     hud::put(buf, x + g.title_at, hy, "ACTION", head, g.title_w);
     hud::put(buf, x + g.prefix_at, hy, "PREFIX", head, g.key_w);
     hud::put(buf, x + g.direct_at, hy, "DIRECT", head, g.key_w);
-    // The list, scrolled so that the selected row is on screen.
+    // The list, scrolled only when the selection leaves the visible window.
     let list_y = inner.y + 2;
     if rows.is_empty() {
-        hud::put(buf, x, list_y, "no matches", th.dim().bg(th.raised), iw);
+        hud::put(buf, x, list_y, "no matches", th.dim_on(th.raised), iw);
     }
-    let offset = if st.selected >= g.rows { st.selected + 1 - g.rows } else { 0 };
+    let offset = st.scroll.sync(st.selected, g.rows, rows.len());
     for (row, action) in rows.iter().enumerate().skip(offset).take(g.rows) {
         let y = list_y + (row - offset) as u16;
         let selected = row == st.selected;
@@ -1181,7 +1213,7 @@ fn key_bindings(buf: &mut Buffer, area: Rect, app: &App, st: &BindingsState, hit
         hud::put(buf, x + g.title_at, y, &util::truncate(&action.title(), g.title_w as usize), title_style, g.title_w);
         for (at, slot) in [(g.prefix_at, Slot::Prefix), (g.direct_at, Slot::Direct)] {
             let label = app.binding_label(*action, slot);
-            let style = if label == "—" { th.dim().bg(bg) } else { th.accent2().bg(bg) };
+            let style = if label == "—" { th.dim_on(bg) } else { th.accent2().bg(bg) };
             hud::put(buf, x + at, y, &util::truncate(&label, g.key_w as usize), style, g.key_w);
         }
         hits.push((Rect::new(inner.x, y, inner.width, 1), Hit::BindingsRow(row)));

@@ -65,6 +65,7 @@ pub struct PickerState {
     pub query: String,
     /// Index into `matches`.
     pub selected: usize,
+    pub scroll: super::ListScroll,
     pub rows: Vec<PickRow>,
     pub matches: Vec<PickMatch>,
     /// Why the chosen folder could not be opened, shown in the picker until the query changes.
@@ -186,8 +187,16 @@ impl App {
         }
         .unwrap_or_else(home);
         let rows = self.picker_rows(&here);
-        let mut st =
-            PickerState { target, here, query: String::new(), selected: 0, rows, matches: Vec::new(), error: None };
+        let mut st = PickerState {
+            target,
+            here,
+            query: String::new(),
+            selected: 0,
+            scroll: crate::app::ListScroll::default(),
+            rows,
+            matches: Vec::new(),
+            error: None,
+        };
         st.refilter();
         self.overlay = Some(Overlay::Picker(st));
     }
@@ -277,6 +286,7 @@ mod tests {
             here: PathBuf::new(),
             query: query.into(),
             selected: 0,
+            scroll: crate::app::ListScroll::default(),
             rows,
             matches: Vec::new(),
             error: None,

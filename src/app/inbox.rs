@@ -22,6 +22,7 @@ use crate::hooks::{Agent, HookRecord};
 pub struct InboxState {
     pub pane: Option<PaneId>,
     pub selected: usize,
+    pub scroll: ListScroll,
 }
 
 /// A quick answer to a Claude permission prompt.
@@ -188,13 +189,9 @@ impl App {
                     .filter(|r| shown_state(r, self.agent_answered.get(&pane)) == Some(AgentState::NeedsYou));
                 let report = rec
                     .is_none()
-                    .then(|| {
-                        self.panes
-                            .get(&pane)?
-                            .agent_report()
-                            .filter(|r| r.state == crate::term::pane::ReportState::Blocked)
-                    })
-                    .flatten();
+                    .then(|| self.pane_report(pane))
+                    .flatten()
+                    .filter(|r| r.state == crate::term::pane::ReportState::Blocked);
                 let cwd = self.panes.get(&pane).map(|p| p.cwd()).unwrap_or_default();
                 let place = crate::projects::project_containing(&self.projects, &cwd)
                     .map(|p| p.name.clone())
@@ -240,7 +237,7 @@ impl App {
     /// Opens the inbox with the agent that has waited longest selected.
     pub fn open_inbox(&mut self) {
         let first = self.inbox_items().first().map(|i| i.pane);
-        self.overlay = Some(Overlay::Inbox(InboxState { pane: first, selected: 0 }));
+        self.overlay = Some(Overlay::Inbox(InboxState { pane: first, selected: 0, scroll: ListScroll::default() }));
     }
 
     /// The row the state selects now.
@@ -309,6 +306,7 @@ impl App {
         };
         st.selected = to;
         st.pane = items.get(to).map(|i| i.pane);
+        st.scroll.follow();
         true
     }
 
@@ -433,13 +431,21 @@ mod tests {
     #[test]
     fn the_selection_follows_its_pane_and_else_keeps_its_place() {
         let items = vec![item(0, 1, Some(1)), item(0, 2, Some(2)), item(0, 3, Some(3))];
-        assert_eq!(resolve(&items, &InboxState { pane: Some(3), selected: 0 }), 2, "the pane moves the row");
+        assert_eq!(
+            resolve(&items, &InboxState { pane: Some(3), selected: 0, ..Default::default() }),
+            2,
+            "the pane moves the row"
+        );
         // The selected pane stopped waiting: the row at its old place (now the next agent) is selected.
         let gone = vec![item(0, 1, Some(1)), item(0, 3, Some(3))];
-        assert_eq!(resolve(&gone, &InboxState { pane: Some(2), selected: 1 }), 1);
+        assert_eq!(resolve(&gone, &InboxState { pane: Some(2), selected: 1, ..Default::default() }), 1);
         // Past the end: the last row.
-        assert_eq!(resolve(&gone, &InboxState { pane: Some(9), selected: 7 }), 1);
-        assert_eq!(resolve(&[], &InboxState { pane: Some(2), selected: 3 }), 0, "an empty list has no row");
+        assert_eq!(resolve(&gone, &InboxState { pane: Some(9), selected: 7, ..Default::default() }), 1);
+        assert_eq!(
+            resolve(&[], &InboxState { pane: Some(2), selected: 3, ..Default::default() }),
+            0,
+            "an empty list has no row"
+        );
     }
 
     #[test]

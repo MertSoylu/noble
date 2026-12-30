@@ -325,7 +325,7 @@ pub fn render(f: &Facts) -> String {
             line(
                 &mut out,
                 "  note",
-                "NOBLE passes session hooks when starting Claude; hand-typed claude uses OSC 7501 (global hooks add resume and peer notes)",
+                "not needed for a Claude started by NOBLE; for one typed by hand they add resume and peer notes",
             );
         }
     }
@@ -629,7 +629,7 @@ mod tests {
             let text = render(&facts);
             assert!(has_line(&text, expected), "{state:?}:\n{text}");
             if state == Hooks::NotInstalled {
-                assert!(text.contains("OSC 7501") && text.contains("session hooks"), "{text}");
+                assert!(text.contains("not needed for a Claude started by NOBLE"), "{text}");
             }
         }
     }

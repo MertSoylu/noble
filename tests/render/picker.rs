@@ -274,18 +274,23 @@ fn a_pane_that_closes_while_picking_takes_the_picker_with_it() {
     app.cfg.terminal.project_picker = true;
     app.tabs[0].focus = b;
     app.run(Action::SplitRight);
+    // Simulate normal exits of used shells (unused shells that exit right after starting).
+    for id in [a, b, c] {
+        app.panes[&id].used.set(true);
+    }
+    let ok = Some(noble::pty::ExitStatus::with_exit_code(0));
     // Another pane's shell exits: the question stands.
-    app.handle(AppEvent::PtyExit(c));
+    app.handle(AppEvent::PtyExit(c, ok.clone()));
     assert_eq!(picker(app).target, PickTarget::Split { pane: b, dir: Dir::Row });
     // The one to split exits.
-    app.handle(AppEvent::PtyExit(b));
+    app.handle(AppEvent::PtyExit(b, ok.clone()));
     assert!(app.overlay.is_none(), "the picker closed");
     assert_eq!(app.tabs[0].panes(), vec![a], "no other pane was split");
     assert!(toast_texts(app).iter().any(|t| t == "the pane to split has closed"), "{:?}", toast_texts(app));
 
     // The last pane: its tab goes, and so does the question.
     app.run(Action::SplitRight);
-    app.handle(AppEvent::PtyExit(a));
+    app.handle(AppEvent::PtyExit(a, ok));
     assert!(app.overlay.is_none() && app.tabs.is_empty() && app.pane_count() == 0);
 }
 
@@ -508,4 +513,32 @@ fn the_keyboard_reference_follows_the_setting() {
     let off = titles(&app);
     let has_picker = |s: &[noble::app::help::Section]| s.iter().any(|s| s.title.starts_with("PROJECT PICKER"));
     assert!(has_picker(&on) && !has_picker(&off));
+}
+
+/// The project picker keeps a persistent scroll offset, so pressing Up from the bottom of a scrolled
+/// list keeps the row below it visible instead of sliding the list on every step.
+#[test]
+fn scrolled_picker_keeps_viewport_when_moving_up_inside_window() {
+    let mut f = fixture("scroll", 110, 30);
+    let mut projects = Vec::new();
+    for i in 0..30 {
+        let p = f.root.join(format!("proj-{i:02}"));
+        std::fs::create_dir_all(&p).unwrap();
+        projects.push(project(&p, "main"));
+    }
+    let app = &mut f.app;
+    app.handle(AppEvent::Projects(projects));
+    app.run(Action::NewTab);
+    for _ in 0..20 {
+        key(app, KeyCode::Down);
+    }
+    render(app, 110, 30);
+    let off_before = picker(app).scroll.offset;
+    assert!(off_before > 0, "list scrolled down");
+    // Moving up by one stays inside the visible window: offset does not move and row 20 stays visible.
+    key(app, KeyCode::Up);
+    let text = render(app, 110, 30);
+    assert_eq!(picker(app).scroll.offset, off_before, "viewport did not jump when moving up inside window");
+    let row20 = &picker(app).rows[picker(app).matches[20].row].name;
+    assert!(text.contains(row20), "row below selection stays visible:\n{text}");
 }

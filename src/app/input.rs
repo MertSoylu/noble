@@ -130,6 +130,9 @@ impl App {
             return;
         }
         if let Some(id) = self.focused_pane().filter(|id| self.panes.contains_key(id)) {
+            if self.panes.get(&id).is_some_and(|p| p.is_exited()) {
+                return;
+            }
             self.paste_into(id, text.to_string());
         } else if self.view == View::Bridge && self.bridge.filtering {
             self.bridge.filter.push_str(line);
@@ -248,12 +251,27 @@ impl App {
 
     fn term_key(&mut self, k: KeyEvent) {
         let Some(id) = self.focused_pane() else { return };
+        if self.panes.get(&id).is_some_and(|p| p.is_exited()) {
+            let plain = !ctrl_held(&k) && !alt_held(&k);
+            match k.code {
+                KeyCode::Enter if k.modifiers.is_empty() => {
+                    self.restart_pane(id);
+                }
+                KeyCode::Char('r') if plain => {
+                    self.restart_pane(id);
+                }
+                KeyCode::Char('x') if plain => self.close_pane(id),
+                _ => {}
+            }
+            return;
+        }
         self.pane_key(id, k);
     }
 
     /// A key typed to a pane's program: the pane's normal input path (its modes, the command clock, the prompt
     /// answer). The Agent Inbox's quick answers use it too. `false` when the key did not reach the pane.
     pub(super) fn pane_key(&mut self, id: PaneId, k: KeyEvent) -> bool {
+        let answering = matches!(self.agent_state(id), Some((_, super::AgentState::NeedsYou))) && answers_prompt(&k);
         let Some(p) = self.panes.get_mut(&id) else { return false };
         p.selection = None;
         p.scroll_reset();
@@ -275,6 +293,19 @@ impl App {
         if !p.write(&encode_key(&k, mode)) {
             self.input_refused();
             return false;
+        }
+        // Track whether the user has an unsent draft in the pane (`app/mail.rs`). Answering a permission prompt,
+        // submitting with plain Enter, or cancelling with Ctrl+C clears it; typing text (including Shift+Enter
+        // newlines) sets it.
+        if answering
+            || (k.code == KeyCode::Enter && k.modifiers.is_empty())
+            || (matches!(k.code, KeyCode::Char('c' | 'C')) && ctrl_held(&k))
+        {
+            p.draft = false;
+        } else if (matches!(k.code, KeyCode::Char(_) | KeyCode::Tab) && !ctrl_held(&k) && !alt_held(&k))
+            || (k.code == KeyCode::Enter && k.modifiers == KeyModifiers::SHIFT)
+        {
+            p.draft = true;
         }
         if answers_prompt(&k) {
             self.answer_prompt(id);
@@ -299,6 +330,7 @@ impl App {
             }
             Overlay::Palette(st) if list_key(k.code, ctrl, st.selected, st.matches.len()).is_some() => {
                 st.selected = list_key(k.code, ctrl, st.selected, st.matches.len()).unwrap_or(st.selected);
+                st.scroll.follow();
                 true
             }
             Overlay::Palette(st) => match k.code {
@@ -471,17 +503,19 @@ impl App {
                     _ => true,
                 }
             }
-            Overlay::AgentHooks { selected } => {
+            Overlay::AgentHooks { selected, scroll } => {
                 let n = crate::hooks::Agent::ALL.len();
                 let sel = (*selected).min(n - 1);
                 match k.code {
                     KeyCode::Esc | KeyCode::Char('q') => false,
                     KeyCode::Up | KeyCode::Char('k') => {
                         *selected = sel.saturating_sub(1);
+                        scroll.follow();
                         true
                     }
                     KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => {
                         *selected = (sel + 1).min(n - 1);
+                        scroll.follow();
                         true
                     }
                     KeyCode::Enter | KeyCode::Char(' ') => {
@@ -491,17 +525,19 @@ impl App {
                     _ => true,
                 }
             }
-            Overlay::Launchers { selected } => {
+            Overlay::Launchers { selected, scroll } => {
                 let list = self.installed_launchers();
                 let sel = (*selected).min(list.len().saturating_sub(1));
                 match k.code {
                     KeyCode::Esc | KeyCode::Char('q') => false,
                     KeyCode::Up | KeyCode::Char('k') => {
                         *selected = sel.saturating_sub(1);
+                        scroll.follow();
                         true
                     }
                     KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => {
                         *selected = (sel + 1).min(list.len().saturating_sub(1));
+                        scroll.follow();
                         true
                     }
                     KeyCode::Enter | KeyCode::Char(' ') => {
@@ -671,6 +707,7 @@ impl App {
             return;
         }
         self.bridge.proj_sel = (self.bridge.proj_sel as i32 + delta).clamp(0, n as i32 - 1) as usize;
+        self.bridge.scroll.follow();
     }
 
     /// Directory of the selected project (for launchers and "open folder").
@@ -694,19 +731,28 @@ impl App {
         }
     }
 
+    /// Clears the Home project filter while keeping the selected project selected in the full list.
+    fn clear_home_filter(&mut self) {
+        let keep = self.visible_projects().get(self.bridge.proj_sel).copied();
+        self.bridge.filtering = false;
+        self.bridge.filter.clear();
+        if let Some(idx) = keep {
+            self.bridge.proj_sel = idx;
+        }
+    }
+
     fn bridge_key(&mut self, k: KeyEvent) {
         let ctrl = ctrl_held(&k);
         if self.bridge.filtering {
             match k.code {
-                KeyCode::Esc => {
-                    self.bridge.filtering = false;
-                    self.bridge.filter.clear();
-                }
+                KeyCode::Esc => self.clear_home_filter(),
+                // End typing and keep the filter and selection so launcher letters, o, T and → act on it.
+                KeyCode::Tab | KeyCode::Right => self.bridge.filtering = false,
                 KeyCode::Enter => {
                     self.bridge.filtering = false;
                     if self.selected_project().is_some() {
                         self.open_selected();
-                        self.bridge.filter.clear();
+                        self.clear_home_filter();
                     }
                 }
                 KeyCode::Backspace => {
@@ -785,7 +831,13 @@ impl App {
             KeyCode::End => self.move_project(10_000),
             KeyCode::Enter => self.open_selected(),
             KeyCode::Char('/') => self.start_home_filter(),
-            KeyCode::Esc => self.bridge.filter.clear(),
+            KeyCode::Esc => {
+                if !self.bridge.filter.is_empty() {
+                    self.clear_home_filter();
+                } else {
+                    self.go_last_tab(false);
+                }
+            }
             KeyCode::Char('t') => self.run(Action::NewTab),
             KeyCode::Char('m') => self.run(Action::System),
             KeyCode::Char('s') => self.run(Action::Settings),
@@ -863,13 +915,13 @@ impl App {
             KeyCode::Char('K') | KeyCode::Delete => self.terminate_selected(),
             KeyCode::Esc => {
                 if self.system.filter.is_empty() {
-                    self.view = View::Bridge;
+                    self.close_system();
                 } else {
                     self.system.filter.clear();
                 }
             }
-            KeyCode::Char('q') => self.view = View::Bridge,
-            KeyCode::Char('c') if ctrl => self.view = View::Bridge,
+            KeyCode::Char('q') => self.close_system(),
+            KeyCode::Char('c') if ctrl => self.close_system(),
             KeyCode::Char('?') => self.run(Action::Help),
             KeyCode::Char(':') => self.run(Action::Palette),
             KeyCode::Char(c @ '1'..='9') => self.go_tab(c as usize - '0' as usize),
@@ -897,6 +949,7 @@ impl App {
             None => 0,
         };
         self.system.selected_pid = Some(procs[next].pid);
+        self.system.scroll.follow();
     }
 
     // ─── Mouse ──────────────────────────────────────────────────────────────
@@ -1146,7 +1199,7 @@ impl App {
             // Inert: an overlay box, or a revealed focus-mode bar's empty cells (`Hit::Bar`): nothing happens.
             Hit::Inert | Hit::Bar => {}
             Hit::TabBridge => self.view = View::Bridge,
-            Hit::TabSystem => self.view = View::System,
+            Hit::TabSystem => self.open_system(),
             Hit::TabSettings => self.open_settings(),
             // Middle click closes a tab, as in a browser (asks first while something runs in it).
             Hit::Tab(id) => {
@@ -1266,6 +1319,9 @@ impl App {
                         }
                     }
                     MouseButton::Right | MouseButton::Middle => {
+                        if self.panes.get(&pane).is_some_and(|p| p.is_exited()) {
+                            return;
+                        }
                         if wants {
                             self.forward_mouse(pane, inner, m);
                             // Its drag and release reach the program too (`mouse_up`), as the left button's do.
@@ -1282,6 +1338,11 @@ impl App {
                 }
             }
             Hit::PaneClose(id) => self.request_close_pane(id),
+            Hit::PaneRestart(id) => {
+                self.focus_pane(id);
+                self.restart_pane(id);
+            }
+            Hit::PaneCloseExited(id) => self.close_pane(id),
             Hit::ScrollLive(id) => {
                 self.focus_pane(id);
                 if let Some(p) = self.panes.get(&id) {
@@ -1332,7 +1393,7 @@ impl App {
                 }
             }
             Hit::AgentHook(i) => {
-                if let Some(Overlay::AgentHooks { selected }) = &mut self.overlay {
+                if let Some(Overlay::AgentHooks { selected, .. }) = &mut self.overlay {
                     *selected = i;
                 }
                 if let Some(&agent) = crate::hooks::Agent::ALL.get(i) {
@@ -1340,7 +1401,7 @@ impl App {
                 }
             }
             Hit::LaunchShow(i) | Hit::LaunchKey(i) => {
-                if let Some(Overlay::Launchers { selected }) = &mut self.overlay
+                if let Some(Overlay::Launchers { selected, .. }) = &mut self.overlay
                     && let Some(row) =
                         self.launchers.iter().enumerate().filter(|(_, (_, ok))| *ok).position(|(j, _)| j == i)
                 {
@@ -1370,6 +1431,11 @@ impl App {
             Hit::Launcher(i) => {
                 let dir = self.bridge_target_dir();
                 self.launch(i, dir);
+            }
+            Hit::MoreLaunchers => {
+                if let Some(path) = self.bridge_target_dir() {
+                    self.open_start_menu(path, x, y);
+                }
             }
             Hit::ProjectTask(i) => self.run_project_task(i),
             Hit::ClaudeContinue => self.continue_claude(),
@@ -1583,11 +1649,15 @@ impl App {
             return;
         }
         if let Some(Overlay::Palette(st)) = &mut self.overlay {
-            st.selected = if dir > 0 {
-                st.selected.saturating_sub(1)
-            } else {
-                (st.selected + 1).min(st.matches.len().saturating_sub(1))
-            };
+            st.scroll.wheel(dir, 3);
+            return;
+        }
+        if let Some(Overlay::Inbox(st)) = &mut self.overlay {
+            st.scroll.wheel(dir, 1);
+            return;
+        }
+        if let Some(Overlay::Launchers { scroll, .. } | Overlay::AgentHooks { scroll, .. }) = &mut self.overlay {
+            scroll.wheel(dir, 1);
             return;
         }
         if let Some(Overlay::Picker(st)) = &mut self.overlay {
@@ -1644,8 +1714,8 @@ impl App {
                     p.scroll(dir * 3);
                 }
             }
-            Some(Hit::Project(_)) => self.move_project(-dir),
-            Some(Hit::Proc(_)) => self.move_proc(-dir * 3),
+            Some(Hit::Project(_) | Hit::ProjectAct(..)) => self.bridge.scroll.wheel(dir, 3),
+            Some(Hit::Proc(_)) => self.system.scroll.wheel(dir, 3),
             _ => {}
         }
     }
@@ -1698,6 +1768,9 @@ impl App {
     pub(super) fn paste_now(&mut self, pane: PaneId, text: &str) {
         let Some(p) = self.panes.get_mut(&pane) else { return };
         p.scroll_reset();
+        if !text.is_empty() {
+            p.draft = true;
+        }
         if !p.paste(text) {
             self.toast(ToastLevel::Warn, "paste too large, or the program is not reading its input: part was not sent");
         }

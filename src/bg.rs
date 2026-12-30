@@ -10,6 +10,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::event::{AppEvent, Tx};
+use crate::term::layout::PaneId;
 use crate::util;
 
 /// A background Claude session.
@@ -83,14 +84,97 @@ pub fn fetch(claude: &Path) -> Option<Vec<BgSession>> {
     Some(parse(&crate::ai::run_command(cmd, FETCH_TIMEOUT).ok()?))
 }
 
-/// Background thread: each request is answered with the current list (empty on any failure). `claude` is looked up
+/// What the background thread is asked for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BgRequest {
+    /// The background sessions for Home (`AppEvent::BgSessions`).
+    List,
+    /// The state of the interactive session in each of these panes, given with their shell's process id
+    /// (`AppEvent::ClaudePanes`, `app/claude_live.rs`).
+    Panes(Vec<(PaneId, u32)>),
+}
+
+/// What an interactive session is doing (`status` in `claude agents --json`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LiveState {
+    Working,
+    /// It waits for the user; what for, in Claude's words (`waitingFor`, cleaned, may be empty).
+    Waiting(String),
+    Idle,
+}
+
+/// The interactive sessions of the `claude agents --json` output with their process ids. A status this build does not
+/// know leaves the session out.
+fn parse_live(json: &str) -> Vec<(u32, LiveState)> {
+    let Ok(Value::Array(items)) = serde_json::from_str::<Value>(json) else { return Vec::new() };
+    let text = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
+    items
+        .iter()
+        .filter(|v| text(v, "kind") == "interactive")
+        .filter_map(|v| {
+            let pid = u32::try_from(v.get("pid")?.as_u64()?).ok()?;
+            let state = match text(v, "status").as_str() {
+                "busy" => LiveState::Working,
+                "waiting" => LiveState::Waiting(clean(&text(v, "waitingFor"), 80)),
+                "idle" => LiveState::Idle,
+                _ => return None,
+            };
+            Some((pid, state))
+        })
+        .collect()
+}
+
+/// Longest chain of parent processes followed from a session to its pane's shell.
+const MAX_DEPTH: usize = 16;
+
+/// The session of each pane: the one whose process descends from the pane's shell. With several (a session started
+/// from another one's shell) the nearest to the pane's shell is the one on its screen.
+fn match_panes(
+    panes: &[(PaneId, u32)],
+    sessions: &[(u32, LiveState)],
+    parent: impl Fn(u32) -> Option<u32>,
+) -> Vec<(PaneId, Option<LiveState>)> {
+    let depth = |session: u32, shell: u32| {
+        std::iter::successors(Some(session), |pid| parent(*pid)).take(MAX_DEPTH).position(|pid| pid == shell)
+    };
+    panes
+        .iter()
+        .map(|&(pane, shell)| {
+            let found = sessions.iter().filter_map(|(pid, state)| Some((depth(*pid, shell)?, state)));
+            (pane, found.min_by_key(|(depth, _)| *depth).map(|(_, state)| state.clone()))
+        })
+        .collect()
+}
+
+/// Reads the sessions of `panes`. `None` when `claude` could not tell.
+fn read_panes(claude: &Path, panes: &[(PaneId, u32)]) -> Option<Vec<(PaneId, Option<LiveState>)>> {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+    let mut cmd = util::command_for(claude);
+    cmd.args(["agents", "--json"]).env("NO_COLOR", "1");
+    let sessions = parse_live(&crate::ai::run_command(cmd, FETCH_TIMEOUT).ok()?);
+    let mut sys = System::new().ok()?;
+    if !sessions.is_empty() {
+        sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+    }
+    Some(match_panes(panes, &sessions, |pid| sys.process(Pid::from_u32(pid))?.parent().map(Pid::as_u32)))
+}
+
+/// Background thread: each request is answered with the current list or states (empty on any failure). `claude` is looked up
 /// once; without it, or in an isolated run (`ai::isolated`), no program runs and every answer is empty.
-pub fn spawn(tx: Tx, requests: Receiver<()>) {
+pub fn spawn(tx: Tx, requests: Receiver<BgRequest>) {
     let _ = std::thread::Builder::new().name("bg-sessions".into()).spawn(move || {
         let claude = if crate::ai::isolated() { None } else { util::which("claude") };
-        for () in requests {
-            let list = claude.as_deref().and_then(fetch).unwrap_or_default();
-            if tx.send(AppEvent::BgSessions(list)).is_err() {
+        for request in requests {
+            let answer = match request {
+                BgRequest::List => AppEvent::BgSessions(claude.as_deref().and_then(fetch).unwrap_or_default()),
+                BgRequest::Panes(panes) => AppEvent::ClaudePanes(
+                    claude
+                        .as_deref()
+                        .and_then(|claude| read_panes(claude, &panes))
+                        .unwrap_or_else(|| panes.iter().map(|&(pane, _)| (pane, None)).collect()),
+                ),
+            };
+            if tx.send(answer).is_err() {
                 break;
             }
         }
@@ -161,6 +245,34 @@ mod tests {
         assert_eq!(list[0].started, 1_792_869_236);
         assert_eq!(list[1].cwd, Some(PathBuf::from(r"C:\work\app")));
         assert_eq!(list[1].kind(), BgKind::Failed);
+    }
+
+    #[test]
+    fn interactive_sessions_are_found_by_their_process() {
+        let json = r#"[
+          {"pid":30,"kind":"interactive","status":"waiting","waitingFor":"permission prompt"},
+          {"pid":41,"kind":"interactive","status":"busy"},
+          {"pid":50,"kind":"interactive","status":"idle"},
+          {"pid":60,"kind":"interactive","status":"something new"},
+          {"kind":"interactive","status":"idle"},
+          {"pid":70,"kind":"background","status":"busy"}
+        ]"#;
+        let sessions = parse_live(json);
+        let waiting = LiveState::Waiting("permission prompt".into());
+        assert_eq!(sessions, [(30, waiting.clone()), (41, LiveState::Working), (50, LiveState::Idle)]);
+        // Pane 1's shell is 10: claude (30) runs there through cmd.exe (20), and started another one (41).
+        // Pane 2's shell is 11 with no session; 50 runs in another terminal, and 12 is its own parent (a reused id).
+        let parent = |pid| match pid {
+            30 => Some(20),
+            20 => Some(10),
+            41 => Some(30),
+            50 => Some(99),
+            12 => Some(12),
+            _ => None,
+        };
+        let panes = [(1, 10), (2, 11), (3, 12)];
+        assert_eq!(match_panes(&panes, &sessions, parent), [(1, Some(waiting)), (2, None), (3, None)]);
+        assert!(parse_live("{}").is_empty() && parse_live("").is_empty());
     }
 
     #[test]

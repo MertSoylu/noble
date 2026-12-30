@@ -293,16 +293,8 @@ pub fn report_agent(app: &str) -> Option<crate::hooks::Agent> {
 /// Result of parsing an OSC 7501 report payload (after `7501;`).
 #[derive(Debug, PartialEq, Eq)]
 enum ParsedStatus {
-    Clear {
-        id: String,
-    },
-    Set {
-        id: String,
-        state: ReportState,
-        kind: Option<ReportKind>,
-        app: Option<String>,
-        msg: Option<String>,
-    },
+    Clear { id: String },
+    Set { id: String, state: ReportState, kind: Option<ReportKind>, app: Option<String>, msg: Option<String> },
 }
 
 /// Whether `b` is in the OSC 7501 value character set `[A-Za-z0-9_.,+/=-]`.

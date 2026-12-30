@@ -191,6 +191,11 @@ impl SettingKey {
         matches!(self, SettingKey::QuickLaunch | SettingKey::KeyBindings | SettingKey::AgentHooks)
     }
 
+    /// Pressing ⏎ on this row opens a popup (includes Theme and Terminal colors, which also step with ←→).
+    pub fn enters_popup(&self) -> bool {
+        self.opens_popup() || matches!(self, SettingKey::Theme | SettingKey::TermColors)
+    }
+
     pub fn is_toggle(&self) -> bool {
         !matches!(
             self,
@@ -335,6 +340,14 @@ impl App {
         self.settings_follow = true;
         self.settings_filter.clear();
         self.settings_filtering = false;
+    }
+
+    /// Opens Settings with `item` selected (the filter is cleared so the row is visible).
+    pub fn open_settings_at(&mut self, item: SettingItem) {
+        self.open_settings();
+        if let Some(i) = self.settings_items().iter().position(|it| *it == item) {
+            self.settings_sel = i;
+        }
     }
 
     /// Leaves Settings for the page it was opened from (a tab is found again by its pane,
@@ -1017,7 +1030,7 @@ impl App {
             self.toast(ToastLevel::Warn, "none of the launcher commands are installed");
             return;
         }
-        self.overlay = Some(super::Overlay::Launchers { selected: 0 });
+        self.overlay = Some(super::Overlay::Launchers { selected: 0, scroll: super::ListScroll::default() });
     }
 
     /// Opens the scheme selector; the selected row is the current scheme.
@@ -1030,14 +1043,22 @@ impl App {
             .position(|s| crate::theme::find_scheme(std::slice::from_ref(s), &current).is_some())
             .map(|i| i + 1)
             .unwrap_or(0);
-        self.overlay = Some(super::Overlay::Schemes(super::SchemePicker { selected, original: current }));
+        self.overlay = Some(super::Overlay::Schemes(super::SchemePicker {
+            selected,
+            scroll: super::ListScroll::default(),
+            original: current,
+        }));
     }
 
     /// Opens the theme selector on the theme in use.
     pub fn open_theme_picker(&mut self) {
         let original = self.theme.name.to_string();
         let selected = THEMES.iter().position(|t| t.name == original).unwrap_or(0);
-        self.overlay = Some(super::Overlay::Themes(super::ThemePicker { selected, original }));
+        self.overlay = Some(super::Overlay::Themes(super::ThemePicker {
+            selected,
+            scroll: super::ListScroll::default(),
+            original,
+        }));
     }
 
     /// Shows the whole UI in a theme while navigating the selector, without saving it.
