@@ -55,6 +55,10 @@ pub struct Callbacks {
     status_seq: u64,
     /// `agent_report` changed since the app last took the flag (`Pane::take_agent_report_changed`).
     pub agent_report_changed: bool,
+    /// A window title since the last prompt (or command start) named Claude Code (not a folder path). Claude replaces
+    /// its initial title with the task's title, so remembering this keeps hand-typed Claude panes recognized in shells
+    /// without `OSC 133;C` command blocks until the next prompt.
+    pub(super) saw_claude_title: bool,
     /// OSC 8 links (newest last, capped in number).
     pub hyperlinks: std::collections::VecDeque<Hyperlink>,
     /// An OSC 8 link opened but not yet closed: (absolute line, column, address).
@@ -132,6 +136,7 @@ impl Callbacks {
         screen.reset_program_modes();
         self.prompt = true;
         self.title.clear();
+        self.saw_claude_title = false;
         // The program that reported its progress has exited with the prompt (a bar left behind would read as busy).
         self.store_progress(None);
         // So has the agent that reported its state.
@@ -206,6 +211,8 @@ impl Progress {
 }
 
 /// Reply to the OSC 7501 feature detection query (`ESC ] 7501 ; ? ST`).
+/// Note: on Windows, kernel32's ConPTY intercepts device-attribute queries and does not forward this reply to the
+/// program, so a hand-typed Claude Code session on Windows falls back to `claude agents --json` (`crate::bg`).
 pub const STATUS_QUERY_REPLY: &[u8] =
     b"\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\";
 
@@ -269,11 +276,7 @@ pub enum ReportKind {
 struct StatusRecord {
     state: ReportState,
     kind: Option<ReportKind>,
-    #[allow(dead_code)]
-    progress: Option<u8>,
     app: Option<String>,
-    #[allow(dead_code)]
-    title: Option<String>,
     msg: Option<String>,
     seq: u64,
     ts: i64,
@@ -297,9 +300,7 @@ enum ParsedStatus {
         id: String,
         state: ReportState,
         kind: Option<ReportKind>,
-        progress: Option<u8>,
         app: Option<String>,
-        title: Option<String>,
         msg: Option<String>,
     },
 }
@@ -437,7 +438,6 @@ fn parse_status_report(payload: &[u8]) -> Option<ParsedStatus> {
     let mut state_raw: Option<&[u8]> = None;
     let mut id_raw: Option<&[u8]> = None;
     let mut kind_raw: Option<&[u8]> = None;
-    let mut progress_raw: Option<&[u8]> = None;
     let mut app_raw: Option<&[u8]> = None;
     let mut title_raw: Option<&[u8]> = None;
     let mut msg_raw: Option<&[u8]> = None;
@@ -463,7 +463,6 @@ fn parse_status_report(payload: &[u8]) -> Option<ParsedStatus> {
                 id_raw = Some(val);
             }
             b"kind" => kind_raw = Some(val),
-            b"progress" => progress_raw = Some(val),
             b"app" => {
                 if val.len() > MAX_STATUS_APP {
                     return None;
@@ -482,7 +481,7 @@ fn parse_status_report(payload: &[u8]) -> Option<ParsedStatus> {
                 }
                 title_raw = Some(val);
             }
-            // Unknown keys MUST be ignored.
+            // Unknown keys MUST be ignored; `progress` is not shown, and a bad one would only count as absent.
             _ => {}
         }
     }
@@ -491,10 +490,10 @@ fn parse_status_report(payload: &[u8]) -> Option<ParsedStatus> {
         Some(raw) => sanitize_status_text(&decode_status_base64(raw, MAX_STATUS_MSG_DECODED)?),
         None => None,
     };
-    let title = match title_raw {
-        Some(raw) => sanitize_status_text(&decode_status_base64(raw, MAX_STATUS_TITLE_DECODED)?),
-        None => None,
-    };
+    // Validate `title` (size limit, base64, UTF-8, no control chars) per spec even though NOBLE does not display it.
+    if let Some(raw) = title_raw {
+        decode_status_base64(raw, MAX_STATUS_TITLE_DECODED)?;
+    }
 
     let id = match id_raw {
         None => String::new(),
@@ -519,26 +518,24 @@ fn parse_status_report(payload: &[u8]) -> Option<ParsedStatus> {
     } else {
         None
     };
-    let progress = if matches!(state, ReportState::Working | ReportState::Blocked) {
-        progress_raw
-            .filter(|r| !r.is_empty() && r.iter().all(u8::is_ascii_digit))
-            .and_then(|r| std::str::from_utf8(r).ok()?.parse::<u8>().ok())
-            .filter(|&n| n <= 100)
-    } else {
-        None
-    };
     // An `app` value outside `[A-Za-z0-9_.+-]{1,32}` is treated as absent (length > 32 was already rejected above).
     let app = app_raw
         .filter(|r| !r.is_empty() && r.iter().all(|&b| is_status_ident_byte(b)))
         .and_then(|r| std::str::from_utf8(r).ok())
         .map(str::to_string);
 
-    Some(ParsedStatus::Set { id, state, kind, progress, app, title, msg })
+    Some(ParsedStatus::Set { id, state, kind, app, msg })
 }
 
 impl crate::vt100::Callbacks for Callbacks {
     fn set_window_title(&mut self, _: &mut crate::vt100::Screen, title: &[u8]) {
         self.title = String::from_utf8_lossy(title).trim().to_string();
+        if !self.title.is_empty()
+            && !super::pane::names_a_folder(&self.title)
+            && crate::ai::agent_kind(None, &super::pane::process_label(&self.title, "")) == Some("claude")
+        {
+            self.saw_claude_title = true;
+        }
     }
 
     fn audible_bell(&mut self, _: &mut crate::vt100::Screen) {
@@ -644,6 +641,7 @@ impl crate::vt100::Callbacks for Callbacks {
             // OSC 133;C: the command line typed at the prompt starts running.
             [b"133", kind, ..] if kind.first() == Some(&b'C') => {
                 self.started = Some(std::time::Instant::now());
+                self.saw_claude_title = false;
                 self.open_block(screen);
             }
             // Color queries (`?`): OSC 4 palette entries, 10 text, 11 background, 12 cursor. The answer waits for the
@@ -997,7 +995,7 @@ impl Callbacks {
                     self.status_records.retain(|k, _| k != &id && !k.starts_with(&prefix));
                 }
             }
-            ParsedStatus::Set { id, state, kind, progress, app, title, msg } => {
+            ParsedStatus::Set { id, state, kind, app, msg } => {
                 // Keep the original wait timestamp when the same record re-reports the same state/kind/msg.
                 let ts = self
                     .status_records
@@ -1011,8 +1009,7 @@ impl Callbacks {
                 {
                     self.status_records.remove(&oldest);
                 }
-                self.status_records
-                    .insert(id, StatusRecord { state, kind, progress, app, title, msg, seq: self.status_seq, ts });
+                self.status_records.insert(id, StatusRecord { state, kind, app, msg, seq: self.status_seq, ts });
             }
         }
         let next = self.summarize_status();

@@ -118,7 +118,7 @@ fn strip_program_ext(name: &str) -> Option<&str> {
 /// Whether a window title names a folder rather than a program: it holds a path (a shell that titles its prompt with
 /// the folder, `MINGW64:/c/x/claude-app`; an editor's `notes.md (~/claude-app) - VIM`) or has bash's
 /// `user@host: folder` form (also what an `ssh` session shows). A path to a program file is the program itself.
-fn names_a_folder(title: &str) -> bool {
+pub(super) fn names_a_folder(title: &str) -> bool {
     let head = title_head(title.trim());
     let user_at_host = head.split_once(':').is_some_and(|(who, _)| {
         !who.contains(char::is_whitespace)
@@ -1441,6 +1441,34 @@ impl Pane {
         if names_a_folder(title) { String::new() } else { process_label(title, &self.shell_label) }
     }
 
+    /// The typed command line of the command running now (from the open `OSC 133;C` command block, past its prompt).
+    pub fn running_command(&self) -> Option<String> {
+        let p = lock(&self.parser);
+        let running = p.callbacks().blocks.back().filter(|b| b.end.is_none())?;
+        typed_command(running.line.as_deref()?)
+    }
+
+    /// Whether a window title since the last prompt (or command start) named Claude Code (not a folder).
+    pub fn saw_claude_title(&self) -> bool {
+        lock(&self.parser).callbacks().saw_claude_title
+    }
+
+    /// Whether this pane is running Claude Code right now: never while the shell waits at its prompt; otherwise from
+    /// its launcher command (while it still runs), the running command line's program word (`ai::program_word`), or a
+    /// window title that named Claude since the last prompt (Claude later changes its title to the task's title).
+    pub fn runs_claude(&self) -> bool {
+        if self.at_prompt() {
+            return false;
+        }
+        if self.launch_running() && self.command.as_deref().and_then(crate::ai::command_agent) == Some("claude") {
+            return true;
+        }
+        if self.running_command().as_deref().and_then(crate::ai::command_agent) == Some("claude") {
+            return true;
+        }
+        self.saw_claude_title()
+    }
+
     /// The shell waits at its prompt, so no program runs: it has signalled a prompt and nothing was started since. A
     /// shell that marks command starts (`start_marks`) is believed; for one that does not (cmd.exe, bash 3.2) an Enter
     /// since the prompt may have started a command.
@@ -1856,12 +1884,8 @@ impl Pane {
     /// The name is the command as typed (the running block's line, past its prompt), else the program's title,
     /// else the launcher command; "a command" when none of them names it (a shell rarely sets a title).
     pub fn busy(&self) -> Option<String> {
-        let (alt, typed) = {
-            let p = lock(&self.parser);
-            let running = p.callbacks().blocks.back().filter(|b| b.end.is_none());
-            let typed = running.and_then(|b| b.line.as_deref()).and_then(typed_command);
-            (p.screen().alternate_screen(), typed)
-        };
+        let alt = lock(&self.parser).screen().alternate_screen();
+        let typed = self.running_command();
         let command = if self.prompted { self.command_started.is_some() } else { self.command.is_some() };
         if !(alt || command) {
             return None;
