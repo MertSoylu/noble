@@ -43,6 +43,17 @@ fn fuzz_steps(base: usize) -> usize {
     base * std::env::var("NOBLE_FUZZ_SCALE").ok().and_then(|s| s.parse().ok()).unwrap_or(1)
 }
 
+/// PowerShell's line editor beeps through the speakers at a key it cannot use (Backspace on an empty line, Tab
+/// without a match), and random input presses hundreds of them. On Windows these tests therefore run cmd.exe without
+/// completion, which takes the same keys silently. The other platforms keep their shell: its bell is a byte in the
+/// pane, not a sound.
+fn quiet_shell(app: &mut App) {
+    if cfg!(windows) {
+        app.shell.program = "cmd.exe".into();
+        app.shell.args = vec!["/D".into(), "/F:OFF".into()];
+    }
+}
+
 /// Every screen and overlay is drawn at degenerate sizes without panicking.
 #[test]
 fn every_screen_survives_tiny_sizes() {
@@ -109,6 +120,7 @@ fn random_input_never_panics() {
     use crossterm::event::{Event, MouseButton, MouseEvent, MouseEventKind};
     use noble::app::{Hit, Overlay, SettingItem};
     let mut app = demo_app(100, 30);
+    quiet_shell(&mut app);
     app.cfg.terminal.copy_on_select = false;
     let mut rng = Rng::seeded(0x00c0_ffee_d00d_f00d);
     let texts = ["é", "日本語", "🙂", "e\u{301}", "İ", "\u{200b}", "a b", "ß", "\t", "ǅ", "x", "/", "..", "\u{202e}"];
@@ -351,6 +363,7 @@ fn hostile_external_data_renders() {
 #[test]
 fn random_escape_sequences_never_panic() {
     let mut app = demo_app(80, 24);
+    quiet_shell(&mut app);
     app.new_tab(std::env::temp_dir(), None, Some("escapes".into()));
     let id = app.tabs[0].focus;
     wait_idle(&mut app, id);
