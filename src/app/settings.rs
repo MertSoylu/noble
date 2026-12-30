@@ -28,6 +28,7 @@ pub enum SettingKey {
     TabFollowsCwd,
     DimInactive,
     FocusMode,
+    ProjectPicker,
     TermColors,
     Notify,
     Prefix,
@@ -102,6 +103,7 @@ impl SettingKey {
             SettingKey::TabFollowsCwd => "Tab name follows the folder",
             SettingKey::DimInactive => "Dim inactive panes",
             SettingKey::FocusMode => "Focus mode",
+            SettingKey::ProjectPicker => "Project picker",
             SettingKey::Notify => "Notify from background tabs",
             SettingKey::TermColors => "Terminal colors",
             SettingKey::Prefix => "Prefix key",
@@ -144,6 +146,7 @@ impl SettingKey {
             SettingKey::TabFollowsCwd => "Name tabs after the folder the shell is in",
             SettingKey::DimInactive => "Fade the text of the split panes without the focus",
             SettingKey::FocusMode => "Hide the top and bottom bars on terminal tabs",
+            SettingKey::ProjectPicker => "New tabs and splits ask which project to open",
             SettingKey::Notify => "Alerts and notifications: commands ending, bells, agents that need you",
             SettingKey::TermColors => "Color scheme used inside terminal panes",
             SettingKey::Prefix => "Key that starts NOBLE's command chords",
@@ -275,6 +278,7 @@ impl App {
         let mut terminal = rows(&[
             Shell,
             TermColors,
+            ProjectPicker,
             Restore,
             ResumeAgents,
             PaneMessages,
@@ -360,6 +364,7 @@ impl App {
             SettingKey::Restore => c.terminal.restore_session,
             SettingKey::ResumeAgents => c.terminal.resume_agents,
             SettingKey::PaneMessages => c.terminal.pane_messages,
+            SettingKey::ProjectPicker => c.terminal.project_picker,
             SettingKey::CopySelect => c.terminal.copy_on_select,
             SettingKey::Osc52Write => c.terminal.osc52_write,
             SettingKey::TabFollowsCwd => c.terminal.tab_follows_cwd,
@@ -572,6 +577,10 @@ impl App {
                     SettingKey::PaneMessages => {
                         c.terminal.pane_messages ^= true;
                         ("terminal", "pane_messages", c.terminal.pane_messages.to_string())
+                    }
+                    SettingKey::ProjectPicker => {
+                        c.terminal.project_picker ^= true;
+                        ("terminal", "project_picker", c.terminal.project_picker.to_string())
                     }
                     SettingKey::CopySelect => {
                         c.terminal.copy_on_select ^= true;
@@ -1190,6 +1199,7 @@ mod tests {
             TabFollowsCwd,
             DimInactive,
             FocusMode,
+            ProjectPicker,
             TermColors,
             Notify,
             Prefix,
@@ -1214,8 +1224,8 @@ mod tests {
             match key {
                 Theme | Transparent | Boot | Animations | AnimBattery | Clock24 | Seconds | Tips | Shell | Restore
                 | ResumeAgents | PaneMessages | CopySelect | Osc52Write | TabFollowsCwd | DimInactive | FocusMode
-                | TermColors | Notify | Prefix | Passthrough | ShellFirst | KeyBindings | AiEnabled | Claude
-                | Codex | Antigravity | QuickLaunch | OpenCodeGo | Kilo | CommandCode | AiRefresh | AiWarn
+                | ProjectPicker | TermColors | Notify | Prefix | Passthrough | ShellFirst | KeyBindings | AiEnabled
+                | Claude | Codex | Antigravity | QuickLaunch | OpenCodeGo | Kilo | CommandCode | AiRefresh | AiWarn
                 | AgentHooks | Updates => {}
             }
             let text = key.description();

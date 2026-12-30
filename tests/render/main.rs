@@ -15,6 +15,7 @@ mod inbox;
 mod overlays;
 mod palette;
 mod panes;
+mod picker;
 mod power;
 mod pty;
 mod reflow;
@@ -30,6 +31,7 @@ mod settings;
 /// whose cwd tracking `cwd_is_tracked_after_cd` covers; pwsh and cmd report with OSC 9;9.
 #[cfg(unix)]
 mod shells;
+mod sizes;
 mod system;
 mod tabs;
 mod themes;

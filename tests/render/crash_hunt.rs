@@ -50,7 +50,7 @@ fn every_screen_survives_tiny_sizes() {
     app.new_tab(std::env::temp_dir(), None, Some("tiny".into()));
     app.run(Action::SplitRight);
     app.run(Action::SplitDown);
-    let screens: [&dyn Fn(&mut App); 17] = [
+    let screens: [&dyn Fn(&mut App); 19] = [
         &|a| a.show_welcome(),
         &|a| a.open_scheme_picker(),
         &|a| a.open_launcher_picker(),
@@ -70,6 +70,16 @@ fn every_screen_survives_tiny_sizes() {
         &|a| a.run(Action::Search),
         &|a| a.run(Action::Quit),
         &|a| a.run(Action::Zoom),
+        // The project picker of a new tab, and of a split (drawn in the new pane's tile where that fits).
+        &|a| {
+            a.cfg.terminal.project_picker = true;
+            a.run(Action::NewTab);
+        },
+        &|a| {
+            a.cfg.terminal.project_picker = true;
+            a.run(Action::GoTab(1));
+            a.run(Action::SplitRight);
+        },
         &|a| {
             a.run(Action::Bridge);
             a.on_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
@@ -140,7 +150,7 @@ fn random_input_never_panics() {
                 | Hit::ProjectPr
                 | Hit::Port(_)
         ) && !matches!(hit, Hit::Setting(i) if config_row(*i))
-            && (spawn_ok || !matches!(hit, Hit::NewTab | Hit::PaneSplit { .. }))
+            && (spawn_ok || !matches!(hit, Hit::NewTab | Hit::PaneSplit { .. } | Hit::PickerRow(_)))
     }
     // The press goes to the topmost target under the point (`hit_at`), which can be another one than the
     // target picked (a Settings row under an overlay's backdrop).
@@ -152,11 +162,13 @@ fn random_input_never_panics() {
     for step in 0..fuzz_steps(4000) {
         // A random click on the Settings row could turn it back on (and write the real clipboard).
         app.cfg.terminal.copy_on_select = false;
+        // New tabs and splits ask first, so the picker takes its share of the random input.
+        app.cfg.terminal.project_picker = true;
         let spawn_ok = app.pane_count() < 3;
         // Where typed text lands in a text field (elsewhere letters and space are shortcuts, which
         // could run "Open config" or a launcher). A filter flag only counts on its own screen.
         let text_field = match (&app.overlay, app.view) {
-            (Some(o), _) => matches!(o, Overlay::Palette(_) | Overlay::Prompt(_)),
+            (Some(o), _) => matches!(o, Overlay::Palette(_) | Overlay::Prompt(_) | Overlay::Picker(_)),
             (None, View::Bridge) => app.bridge.filtering,
             (None, View::System) => app.system.filtering,
             (None, View::Term(_)) => true,

@@ -4,7 +4,9 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::{AddMode, App, Confirm, ConfirmAction, HelpState, Hit, Overlay, Prompt, PromptPurpose, ToastLevel, View};
+use super::{
+    AddMode, App, Confirm, ConfirmAction, HelpState, Hit, Overlay, PickTarget, Prompt, PromptPurpose, ToastLevel, View,
+};
 use crate::keys::Action;
 use crate::sensors::SensorRequest;
 use crate::store::{SavedTab, Workspace};
@@ -71,7 +73,7 @@ impl PartialRestore {
     }
 }
 
-fn home() -> PathBuf {
+pub(super) fn home() -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))
 }
 
@@ -86,7 +88,7 @@ fn terminal_editor() -> Option<String> {
         .or_else(|| ["nano", "vim", "vi"].into_iter().find(|e| crate::util::which(e).is_some()).map(String::from))
 }
 
-fn dir_name(path: &Path) -> String {
+pub(super) fn dir_name(path: &Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string())
 }
 
@@ -103,10 +105,7 @@ impl App {
             Action::Bridge => self.view = View::Bridge,
             Action::System => self.view = View::System,
             Action::Settings => self.open_settings(),
-            Action::NewTab => {
-                let cwd = self.current_cwd().unwrap_or_else(home);
-                self.new_tab(cwd, None, None);
-            }
+            Action::NewTab => self.request_new_tab(),
             Action::CloseTab => match self.view {
                 View::Term(i) => self.request_close_tab(i),
                 _ => self.no_op("no tab here — open a terminal tab first"),
@@ -310,7 +309,7 @@ impl App {
     }
 
     /// The folder a new tab opened from the focused pane starts in (`Pane::spawn_cwd`).
-    fn current_cwd(&self) -> Option<PathBuf> {
+    pub(super) fn current_cwd(&self) -> Option<PathBuf> {
         self.focused_pane().and_then(|id| self.panes.get(&id)).map(|p| p.spawn_cwd())
     }
 
@@ -537,8 +536,50 @@ impl App {
         }
     }
 
+    /// The "New Terminal Tab" action: asks for the folder (`picker.rs`), or opens in the focused pane's folder (home
+    /// outside a terminal) when `terminal.project_picker` is off.
+    fn request_new_tab(&mut self) {
+        if self.cfg.terminal.project_picker {
+            self.open_picker(PickTarget::Tab);
+        } else {
+            let cwd = self.current_cwd().unwrap_or_else(home);
+            self.new_tab(cwd, None, None);
+        }
+    }
+
+    /// The "Split right / down" actions and buttons: asks for the folder first (`picker.rs`) when
+    /// `terminal.project_picker` is on. Launchers and duels split without asking (`split_with_in`).
     pub(super) fn split(&mut self, dir: Dir) {
-        self.split_with(dir, None);
+        let pane = self.focused_pane();
+        match pane {
+            Some(pane) if self.cfg.terminal.project_picker => {
+                // Asked only when the answer can be used.
+                if self.check_split_room(pane, dir) {
+                    self.open_picker(PickTarget::Split { pane, dir });
+                }
+            }
+            _ => {
+                self.split_with(dir, None);
+            }
+        }
+    }
+
+    /// Whether `pane` can be split in `dir` with both halves at the minimum size; when not, a toast says what is needed.
+    pub(super) fn check_split_room(&mut self, pane: PaneId, dir: Dir) -> bool {
+        let body = self.body();
+        let Some(tab) = self.tab_of(pane).map(|i| &self.tabs[i]) else { return false };
+        if tab.root.can_split(pane, dir, body) {
+            return true;
+        }
+        let Some((_, rect)) = tab.root.layout(body).0.into_iter().find(|(id, _)| *id == pane) else { return false };
+        self.toast(
+            ToastLevel::Warn,
+            format!(
+                "not enough room to split: each pane needs {MIN_W}×{MIN_H}, this one is {}×{}",
+                rect.width, rect.height
+            ),
+        );
+        false
     }
 
     /// The working directory of the focused pane in the visible terminal tab.
@@ -561,17 +602,12 @@ impl App {
             self.toast(ToastLevel::Info, "open a terminal tab first");
             return None;
         };
-        let (rects, _) = tab.root.layout(body);
         let focus = tab.focus;
-        let rect = rects.iter().find(|(id, _)| *id == focus).map(|(_, r)| *r)?;
-        let fits = match dir {
-            Dir::Row => rect.width / 2 >= MIN_W,
-            Dir::Col => rect.height / 2 > MIN_H,
-        };
-        if !fits {
-            self.toast(ToastLevel::Warn, "not enough room to split");
+        if !self.check_split_room(focus, dir) {
             return None;
         }
+        let tab = self.current_tab()?;
+        let rect = tab.root.layout(body).0.into_iter().find(|(id, _)| *id == focus).map(|(_, r)| r)?;
         // The new pane's size: lay out the tree as it will be after the split.
         let mut after = tab.root.clone();
         after.split(focus, PaneId::MAX, dir);
@@ -682,10 +718,18 @@ impl App {
     }
 
     /// Gives the panes of the visible tab equal sizes (see `Node::equalize`); a zoomed tab shows its layout again.
+    /// Refused when equal shares would push a pane under the minimum size (in a window too small for that anyway,
+    /// only when they would not help).
     pub fn equalize_panes(&mut self) {
+        let body = self.body();
         match self.current_tab_mut() {
             Some(tab) if tab.panes().len() > 1 => {
-                tab.root.equalize();
+                let mut even = tab.root.clone();
+                even.equalize();
+                if !even.keeps_minimum(&tab.root, body) && even.shortfall(body) >= tab.root.shortfall(body) {
+                    return self.toast(ToastLevel::Warn, format!("no room for equal panes of {MIN_W}×{MIN_H} or more"));
+                }
+                tab.root = even;
                 tab.zoomed = false;
                 // A zoom animation still running would draw its pane over the tiled layout.
                 self.zoom_anim = None;
@@ -762,9 +806,10 @@ impl App {
     }
 
     fn nudge(&mut self, dir: Dir, delta: f32) {
+        let body = self.body();
         if let Some(tab) = self.current_tab_mut() {
             let focus = tab.focus;
-            tab.root.nudge(focus, dir, delta);
+            tab.root.nudge(focus, dir, delta, body);
         }
     }
 

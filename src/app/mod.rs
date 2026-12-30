@@ -19,6 +19,7 @@ mod menu;
 mod notify;
 mod ops;
 mod palette;
+mod picker;
 mod power;
 mod quota;
 mod redraw;
@@ -56,6 +57,7 @@ pub use inbox::{InboxItem, InboxState, PermissionOptions, QuickAnswer};
 pub use live::PrEntry;
 pub use menu::{Menu, MenuCmd, MenuItem, ProjectAct};
 pub use palette::{PaletteCmd, PaletteItem, PaletteState};
+pub use picker::{PickKind, PickMatch, PickRow, PickTarget, PickerState};
 pub use settings::{LAUNCH_KEYS, PREFIXES, PROVIDER_KEYS, SettingItem, SettingKey};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -341,6 +343,8 @@ pub enum Overlay {
     Prompt(Prompt),
     /// Agent duel: the start form, the compare overlay or the end dialog (`app/duel.rs`).
     Duel(DuelView),
+    /// The project picker of a new tab or split (`app/picker.rs`).
+    Picker(PickerState),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -485,6 +489,8 @@ pub enum Hit {
     Proc(u32),
     SortCol(SortKey),
     PaletteItem(usize),
+    /// Row of the project picker (index into `PickerState::matches`).
+    PickerRow(usize),
     /// Row of the keyboard reference (selectable rows, `help::HelpState::selected` order).
     HelpRow(usize),
     /// Row of the key bindings editor (`App::binding_rows` order).
@@ -1362,6 +1368,7 @@ impl App {
                     // The shell exited on its own: not a close the user made, so nothing is kept for reopening.
                     self.close_pane_as(id, false);
                     self.toast(ToastLevel::Info, format!("{label} exited"));
+                    self.check_picker();
                 }
             }
             AppEvent::SensorStatic(info) => self.sensors.info = *info,
@@ -1519,6 +1526,7 @@ impl App {
         self.sort_pinned();
         let n = self.visible_projects().len();
         self.bridge.proj_sel = self.bridge.proj_sel.min(n.saturating_sub(1));
+        self.refresh_picker();
     }
 
     /// Indices of the projects that match the filter.

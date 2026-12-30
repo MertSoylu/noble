@@ -7,6 +7,7 @@ use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, Mou
 use ratatui::layout::{Position, Rect};
 
 use super::agents::answers_prompt;
+use super::palette::list_key;
 use super::{App, Confirm, ConfirmAction, Drag, Hit, Overlay, ProjectAct, SortKey, ToastLevel, ToastTarget, View};
 use crate::keys::{Action, Chord, legacy_key};
 use crate::sensors::ProcInfo;
@@ -92,6 +93,13 @@ impl App {
             }
             Some(Overlay::Prompt(p)) => {
                 p.insert(text.lines().next().unwrap_or(""));
+                return;
+            }
+            // A pasted folder path, or a search word.
+            Some(Overlay::Picker(st)) => {
+                st.query.push_str(text.lines().next().unwrap_or(""));
+                st.selected = 0;
+                st.refilter();
                 return;
             }
             // The duel's task is the one field that takes a paste of several lines.
@@ -289,6 +297,10 @@ impl App {
             {
                 false
             }
+            Overlay::Palette(st) if list_key(k.code, ctrl, st.selected, st.matches.len()).is_some() => {
+                st.selected = list_key(k.code, ctrl, st.selected, st.matches.len()).unwrap_or(st.selected);
+                true
+            }
             Overlay::Palette(st) => match k.code {
                 KeyCode::Esc => false,
                 KeyCode::Enter => {
@@ -298,38 +310,6 @@ impl App {
                     // The command may have opened a new overlay (e.g. rename).
                     return;
                 }
-                KeyCode::Up => {
-                    st.selected = st.selected.saturating_sub(1);
-                    true
-                }
-                KeyCode::Char('p' | 'k') if ctrl => {
-                    st.selected = st.selected.saturating_sub(1);
-                    true
-                }
-                KeyCode::Down | KeyCode::Tab => {
-                    st.selected = (st.selected + 1).min(st.matches.len().saturating_sub(1));
-                    true
-                }
-                KeyCode::Char('n' | 'j') if ctrl => {
-                    st.selected = (st.selected + 1).min(st.matches.len().saturating_sub(1));
-                    true
-                }
-                KeyCode::PageUp => {
-                    st.selected = st.selected.saturating_sub(8);
-                    true
-                }
-                KeyCode::PageDown => {
-                    st.selected = (st.selected + 8).min(st.matches.len().saturating_sub(1));
-                    true
-                }
-                KeyCode::Home => {
-                    st.selected = 0;
-                    true
-                }
-                KeyCode::End => {
-                    st.selected = st.matches.len().saturating_sub(1);
-                    true
-                }
                 // In the notification list: copies the selected text, whatever Enter does with it.
                 KeyCode::Char('y') if ctrl => {
                     if let Some(super::PaletteCmd::Notice { text, .. }) = st.current().map(|i| i.cmd.clone()) {
@@ -337,6 +317,38 @@ impl App {
                         return;
                     }
                     true
+                }
+                KeyCode::Backspace => {
+                    st.query.pop();
+                    st.selected = 0;
+                    st.refilter();
+                    true
+                }
+                KeyCode::Char('u') if ctrl => {
+                    st.query.clear();
+                    st.selected = 0;
+                    st.refilter();
+                    true
+                }
+                KeyCode::Char(c) if !ctrl && !alt_held(&k) => {
+                    st.query.push(c);
+                    st.selected = 0;
+                    st.refilter();
+                    true
+                }
+                _ => true,
+            },
+            Overlay::Picker(st) if list_key(k.code, ctrl, st.selected, st.matches.len()).is_some() => {
+                st.selected = list_key(k.code, ctrl, st.selected, st.matches.len()).unwrap_or(st.selected);
+                true
+            }
+            Overlay::Picker(st) => match k.code {
+                KeyCode::Esc => false,
+                KeyCode::Enter => {
+                    if let Overlay::Picker(st) = ov {
+                        self.picker_choose(st);
+                    }
+                    return;
                 }
                 KeyCode::Backspace => {
                     st.query.pop();
@@ -1386,6 +1398,12 @@ impl App {
                     }
                 }
             }
+            Hit::PickerRow(i) => {
+                if let Some(Overlay::Picker(mut st)) = self.overlay.take() {
+                    st.selected = i;
+                    self.picker_choose(st);
+                }
+            }
             Hit::ConfirmYes => {
                 if let Some(Overlay::Confirm(c)) = self.overlay.take() {
                     self.confirm(c.action);
@@ -1448,7 +1466,8 @@ impl App {
                 if let Some(i) = self.tab_index(*tab)
                     && self.view == View::Term(i)
                 {
-                    self.tabs[i].root.set_ratio(&div.path, ratio);
+                    let body = self.body();
+                    self.tabs[i].root.resize(&div.path, ratio, body);
                 }
             }
             Some(Drag::Select { pane, inner }) => {
@@ -1524,6 +1543,8 @@ impl App {
                 }
                 if let Some(drop) = drop {
                     self.apply_drop(pane, drop);
+                } else if moved && self.drop_too_small(pane, m.column, m.row) {
+                    self.no_room_toast();
                 }
             }
             _ => {}
@@ -1560,6 +1581,14 @@ impl App {
             return;
         }
         if let Some(Overlay::Palette(st)) = &mut self.overlay {
+            st.selected = if dir > 0 {
+                st.selected.saturating_sub(1)
+            } else {
+                (st.selected + 1).min(st.matches.len().saturating_sub(1))
+            };
+            return;
+        }
+        if let Some(Overlay::Picker(st)) = &mut self.overlay {
             st.selected = if dir > 0 {
                 st.selected.saturating_sub(1)
             } else {

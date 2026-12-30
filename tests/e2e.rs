@@ -173,6 +173,22 @@ impl Harness {
         }
     }
 
+    /// Home's `t`, then ⏎ in the project picker: a shell in the folder of its first row.
+    fn new_terminal(&self) {
+        self.send(b"t");
+        self.wait_for("NEW TAB", 10);
+        self.send(b"\r");
+        self.wait_for("ctrl+a menu", 10);
+    }
+
+    /// Prefix + v, then ⏎ in the project picker: a split in the focused pane's folder.
+    fn split_right(&self) {
+        self.send(b"\x01");
+        self.send(b"v");
+        self.wait_for("SPLIT RIGHT", 10);
+        self.send(b"\r");
+    }
+
     fn wait_exit(&mut self, secs: u64) -> bool {
         let deadline = Instant::now() + Duration::from_secs(secs);
         while Instant::now() < deadline {
@@ -279,8 +295,7 @@ fn full_session_lifecycle() {
     assert!(home.join("config.toml").exists());
 
     // New tab + command.
-    h.send(b"t");
-    h.wait_for("ctrl+a menu", 10);
+    h.new_terminal();
     h.wait_shell_ready(20);
     // One command, then wait for its output: a second line sent right after the first can arrive in the same input
     // burst, and Windows then reads the two as a paste (a confirmation dialog, nothing runs). The typed line spells
@@ -289,9 +304,8 @@ fn full_session_lifecycle() {
     let s = h.wait_for("e2e-marker-42", 20);
     save("terminal", &s);
 
-    // Split: prefix + v.
-    h.send(b"\x01");
-    h.send(b"v");
+    // Split: prefix + v, then the picker's first row.
+    h.split_right();
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let s = h.screen();
@@ -394,8 +408,7 @@ fn idle_terminal_cpu_is_low() {
     let home = idle_home("term");
     let h = Harness::start(&home, 34, 120);
     h.wait_for("Projects", 20);
-    h.send(b"t");
-    h.wait_for("ctrl+a menu", 10);
+    h.new_terminal();
     std::thread::sleep(Duration::from_secs(4));
     let (ms, mem) = measure(&h, 20);
     println!(
@@ -486,8 +499,7 @@ fn termination_signals_save_the_session() {
         h.wait_for("WELCOME TO NOBLE", 20);
         h.send(b"\x1b");
         h.wait_for("Projects", 20);
-        h.send(b"t");
-        h.wait_for("ctrl+a menu", 10);
+        h.new_terminal();
         let pid = h.child.process_id().expect("pid");
         let ok = std::process::Command::new("kill").arg(format!("-{signal}")).arg(pid.to_string()).status().unwrap();
         assert!(ok.success(), "kill -{signal}");
@@ -519,11 +531,9 @@ fn a_killed_window_is_restored_on_the_next_launch() {
     h.wait_for("WELCOME TO NOBLE", 20);
     h.send(b"\x1b");
     h.wait_for("Projects", 20);
-    h.send(b"t");
-    h.wait_for("ctrl+a menu", 10);
+    h.new_terminal();
     h.wait_shell_ready(20);
-    h.send(b"\x01");
-    h.send(b"v");
+    h.split_right();
     h.wait_for("⤢", 10);
     // The split is autosaved a couple of seconds after it happens; the kill must come after that.
     let pid = h.child.process_id().expect("pid");
@@ -617,8 +627,7 @@ fn a_long_line_stays_whole_when_the_window_is_resized() {
     h.wait_for("WELCOME TO NOBLE", 20);
     h.send(b"\x1b");
     h.wait_for("Projects", 20);
-    h.send(b"t");
-    h.wait_for("ctrl+a menu", 10);
+    h.new_terminal();
     h.wait_shell_ready(20);
     // The typed line spells the end as `$((6*7))`, so only the output holds the whole line (like READY_COMMAND).
     let digits = "0123456789".repeat(20);
@@ -709,8 +718,7 @@ fn shift_enter_reaches_a_shell_pane_as_its_bytes() {
     h.wait_for("WELCOME TO NOBLE", 20);
     h.send(b"\x1b");
     h.wait_for("Projects", 20);
-    h.send(b"t");
-    h.wait_for("ctrl+a menu", 10);
+    h.new_terminal();
     h.wait_shell_ready(20);
     // Raw mode is on before the marker prints, so `od` gets the key's bytes as they come. The last `stty sane` prints
     // a marker of its own: the next step waits for it, so the shell has left raw mode before the second command.

@@ -160,7 +160,14 @@ pub fn sections(app: &App) -> Vec<Section> {
                 ("→  ⏎", "pin to top ★ · more actions ⋯ (← → choose)"),
                 ("/", "search projects"),
                 ("● 3  ✓  ↑ ↓  …", "uncommitted changes · clean · commits to push / pull · checking"),
-                ("t", "terminal in home folder"),
+                (
+                    "t",
+                    if app.cfg.terminal.project_picker {
+                        "new terminal: pick a folder (home first)"
+                    } else {
+                        "terminal in home folder"
+                    },
+                ),
                 ("o", "open folder in file manager"),
                 ("T", "run a task of the project (npm scripts, cargo, make, just)"),
                 ("w", "save open tabs as a workspace"),
@@ -176,6 +183,19 @@ pub fn sections(app: &App) -> Vec<Section> {
             rows
         },
     });
+
+    // The question a new tab or split asks (`terminal.project_picker`).
+    if app.cfg.terminal.project_picker {
+        out.push(Section {
+            title: "PROJECT PICKER · new tab, split".into(),
+            rows: plain(&[
+                ("⏎", "the first row: the current folder"),
+                ("type", "filter, or a full folder path"),
+                ("↑ ↓  wheel", "select"),
+                ("esc", "cancel, nothing is started"),
+            ]),
+        });
+    }
 
     out.push(Section {
         title: "SYSTEM".into(),

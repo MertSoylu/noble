@@ -66,8 +66,11 @@ pub struct Divider {
     pub hit: Rect,
 }
 
-pub const MIN_W: u16 = 12;
-pub const MIN_H: u16 = 4;
+/// The smallest tile (frame included) a user action may leave a pane with: a shared frame takes one column and one or
+/// two rows of it, so the program keeps at least 23 columns and 4 rows. Splits, dividers, keyboard resizes and moves
+/// all hold it (`Node::keeps_minimum`); a smaller window can still make panes smaller.
+pub const MIN_W: u16 = 24;
+pub const MIN_H: u16 = 6;
 
 impl Node {
     pub fn leaves(&self) -> Vec<PaneId> {
@@ -264,8 +267,9 @@ impl Node {
 
     /// Gives every pane the same share of its axis: a run of splits in one direction (`a | (b | c)`)
     /// divides the space evenly between its parts, the way tmux's even layouts do. The ratios are not
-    /// clamped like `set_ratio` and `nudge`: both sides weigh at least one part, so each ratio stays
-    /// strictly inside 0..1, and `split_rect` keeps every side at least one cell.
+    /// clamped like `set_ratio`: both sides weigh at least one part, so each ratio stays strictly inside
+    /// 0..1, and `split_rect` keeps every side at least one cell. Whether the result is large enough to use
+    /// is the caller's question (`keeps_minimum`).
     pub fn equalize(&mut self) {
         if let Node::Split { dir, ratio, a, b } = self {
             let (wa, wb) = (a.weight(*dir), b.weight(*dir));
@@ -357,35 +361,101 @@ impl Node {
         }
     }
 
+    /// Sets a ratio as it is (kept off the ends), whatever it does to the panes: a user's move goes through `resize`.
     pub fn set_ratio(&mut self, path: &[bool], new_ratio: f32) {
         if let Some(Node::Split { ratio, .. }) = self.at_path_mut(path) {
             *ratio = new_ratio.clamp(0.1, 0.9);
         }
     }
 
-    /// Moves the divider of the deepest split surrounding the target pane along
-    /// the given axis by `delta`. `false` when there is no suitable split.
-    pub fn nudge(&mut self, target: PaneId, dir: Dir, delta: f32) -> bool {
-        match self {
-            Node::Leaf(_) => false,
-            Node::Split { dir: d, ratio, a, b } => {
-                let inner = if a.contains(target) {
-                    a.nudge(target, dir, delta)
-                } else if b.contains(target) {
-                    b.nudge(target, dir, delta)
-                } else {
-                    return false;
-                };
-                if inner {
-                    return true;
-                }
-                if *d == dir {
-                    *ratio = (*ratio + delta).clamp(0.1, 0.9);
-                    return true;
-                }
-                false
+    /// Whether this tree, laid out in `area`, is an acceptable change from `before`: every pane is at least
+    /// `MIN_W` × `MIN_H`. A pane that is already smaller (the window shrank) may stay as it is, but not get smaller,
+    /// and a new pane needs the full minimum. A change that leaves the tiles where they are (panes trading places)
+    /// is always acceptable.
+    pub fn keeps_minimum(&self, before: &Node, area: Rect) -> bool {
+        let old = before.layout(area).0;
+        let new = self.layout(area).0;
+        if new.iter().map(|p| p.1).eq(old.iter().map(|p| p.1)) {
+            return true;
+        }
+        new.iter().all(|(id, r)| {
+            let was = old.iter().find(|(o, _)| o == id).map(|(_, o)| *o);
+            let (w, h) = was.map_or((MIN_W, MIN_H), |o| (o.width.min(MIN_W), o.height.min(MIN_H)));
+            r.width >= w && r.height >= h
+        })
+    }
+
+    /// How many cells the worst pane misses of `MIN_W` or `MIN_H` when laid out in `area` (0: every pane has both).
+    pub fn shortfall(&self, area: Rect) -> u16 {
+        let short = |r: &Rect| MIN_W.saturating_sub(r.width).max(MIN_H.saturating_sub(r.height));
+        self.layout(area).0.iter().map(|(_, r)| short(r)).max().unwrap_or(0)
+    }
+
+    /// Whether pane `target` can be split in `dir`: both halves keep the minimum size.
+    pub fn can_split(&self, target: PaneId, dir: Dir, area: Rect) -> bool {
+        let mut after = self.clone();
+        after.split(target, PaneId::MAX, dir) && after.keeps_minimum(self, area)
+    }
+
+    /// Moves the divider of the split at `path` towards `new_ratio` of a tab laid out in `area`, as far as every pane
+    /// keeps the minimum size (`keeps_minimum`): at the limit the divider stops. `false` when it could not move.
+    pub fn resize(&mut self, path: &[bool], new_ratio: f32, area: Rect) -> bool {
+        let Some(div) = self.layout(area).1.into_iter().find(|d| d.path == path) else { return false };
+        let Some(&mut Node::Split { ratio: current, .. }) = self.at_path_mut(path) else { return false };
+        let total = along(div.area, div.dir);
+        let new_ratio = new_ratio.clamp(0.0, 1.0);
+        let (from, to) = (first_cells(div.area, div.dir, current), first_cells(div.area, div.dir, new_ratio));
+        // The same cells: nothing to show. The ratio stays too, or presses against a pane squeezed to one cell would
+        // walk it to 0 unseen and leave that pane one cell wide in a window grown back.
+        if from == to {
+            return false;
+        }
+        // The wanted position first, then each one back towards where the divider is.
+        let back = (1..from.abs_diff(to)).map(|step| if to > from { to - step } else { to + step });
+        let wanted = std::iter::once(new_ratio).chain(back.map(|c| f32::from(c) / f32::from(total.max(1))));
+        for candidate in wanted {
+            let mut next = self.clone();
+            if let Some(Node::Split { ratio, .. }) = next.at_path_mut(path) {
+                *ratio = candidate;
+            }
+            if next.keeps_minimum(self, area) {
+                *self = next;
+                return true;
             }
         }
+        false
+    }
+
+    /// Moves the divider of the deepest split surrounding the target pane along the given axis by `delta`, stopping at
+    /// the minimum pane size (`resize`). `false` when there is no suitable split or it could not move.
+    pub fn nudge(&mut self, target: PaneId, dir: Dir, delta: f32, area: Rect) -> bool {
+        let Some((path, ratio)) = self.split_around(target, dir) else { return false };
+        let Some(div) = self.layout(area).1.into_iter().find(|d| d.path == path) else { return false };
+        let mut wanted = ratio + delta;
+        // In a split too small for the step to reach another cell, one cell is the step.
+        let from = first_cells(div.area, div.dir, ratio);
+        if first_cells(div.area, div.dir, wanted) == from {
+            let next = if delta > 0.0 { from.saturating_add(1) } else { from.saturating_sub(1) };
+            wanted = f32::from(next) / f32::from(along(div.area, div.dir).max(1));
+        }
+        self.resize(&path, wanted, area)
+    }
+
+    /// The path and ratio of the deepest split in direction `dir` that holds pane `target`.
+    fn split_around(&self, target: PaneId, dir: Dir) -> Option<(Vec<bool>, f32)> {
+        let Node::Split { dir: d, ratio, a, b } = self else { return None };
+        let (side, child) = if a.contains(target) {
+            (false, a)
+        } else if b.contains(target) {
+            (true, b)
+        } else {
+            return None;
+        };
+        if let Some((mut path, found)) = child.split_around(target, dir) {
+            path.insert(0, side);
+            return Some((path, found));
+        }
+        (*d == dir).then(|| (Vec::new(), *ratio))
     }
 }
 
@@ -405,6 +475,19 @@ pub fn split_rect(area: Rect, dir: Dir, ratio: f32) -> (Rect, Rect) {
             (Rect::new(area.x, area.y, area.width, ha), Rect::new(area.x, area.y + ha, area.width, total - ha))
         }
     }
+}
+
+/// The cells of `area` along a split's direction.
+fn along(area: Rect, dir: Dir) -> u16 {
+    match dir {
+        Dir::Row => area.width,
+        Dir::Col => area.height,
+    }
+}
+
+/// The cells the first side of a split of `area` gets at `ratio`.
+fn first_cells(area: Rect, dir: Dir, ratio: f32) -> u16 {
+    along(split_rect(area, dir, ratio).0, dir)
 }
 
 /// The rect a pane draws its frame in. A tile with a neighbour on its left or top reaches one
@@ -576,8 +659,8 @@ mod tests {
     fn nudge_and_drag() {
         let mut n = Node::Leaf(1);
         n.split(1, 2, Dir::Row);
-        assert!(n.nudge(1, Dir::Row, 0.1));
-        assert!(!n.nudge(1, Dir::Col, 0.1));
+        assert!(n.nudge(1, Dir::Row, 0.1, area()));
+        assert!(!n.nudge(1, Dir::Col, 0.1, area()));
         if let Node::Split { ratio, .. } = &n {
             assert!((ratio - 0.6).abs() < 1e-6);
         }
@@ -731,6 +814,160 @@ mod tests {
         row.equalize();
         let widths: Vec<u16> = row.layout(Rect::new(0, 0, 160, 10)).0.iter().map(|(_, r)| r.width).collect();
         assert_eq!(widths, vec![10; 16]);
+    }
+
+    fn sizes(n: &Node, area: Rect) -> Vec<(u16, u16)> {
+        n.layout(area).0.iter().map(|(_, r)| (r.width, r.height)).collect()
+    }
+
+    #[test]
+    fn a_split_needs_two_panes_of_the_minimum_size() {
+        let leaf = Node::Leaf(1);
+        let area = |w, h| Rect::new(0, 0, w, h);
+        assert!(leaf.can_split(1, Dir::Row, area(2 * MIN_W, MIN_H)));
+        assert!(!leaf.can_split(1, Dir::Row, area(2 * MIN_W - 1, 40)), "one half would be a column short");
+        assert!(!leaf.can_split(1, Dir::Row, area(100, MIN_H - 1)), "the new pane would be too short");
+        assert!(leaf.can_split(1, Dir::Col, area(MIN_W, 2 * MIN_H)));
+        assert!(!leaf.can_split(1, Dir::Col, area(100, 2 * MIN_H - 1)), "one half would be a row short");
+        assert!(!leaf.can_split(1, Dir::Col, area(MIN_W - 1, 40)), "the new pane would be too narrow");
+        assert!(!leaf.can_split(9, Dir::Row, area(200, 40)), "no such pane");
+        // Only the pane that is split counts: a pane elsewhere that is already too small does not forbid it.
+        let mut n = Node::Leaf(1);
+        n.split(1, 2, Dir::Row);
+        n.set_ratio(&[], 0.1);
+        assert!(n.can_split(2, Dir::Row, area(100, 40)));
+        assert!(!n.can_split(1, Dir::Col, area(100, 40)), "the new pane would be as narrow as pane 1");
+    }
+
+    #[test]
+    fn a_divider_stops_at_the_minimum_size() {
+        let mut n = Node::Leaf(1);
+        n.split(1, 2, Dir::Row);
+        assert!(n.resize(&[], 0.0, area()));
+        assert_eq!(sizes(&n, area()), vec![(MIN_W, 40), (100 - MIN_W, 40)]);
+        assert!(!n.resize(&[], 0.0, area()), "already at the limit");
+        assert!(!n.nudge(1, Dir::Row, -0.05, area()));
+        assert!(n.resize(&[], 1.0, area()));
+        assert_eq!(sizes(&n, area()), vec![(100 - MIN_W, 40), (MIN_W, 40)]);
+        assert!(n.resize(&[], 0.5, area()), "a move inside the limits is taken as it is");
+        assert_eq!(
+            n,
+            Node::Split { dir: Dir::Row, ratio: 0.5, a: Box::new(Node::Leaf(1)), b: Box::new(Node::Leaf(2)) }
+        );
+        // Stacked panes hold the minimum height.
+        let mut n = Node::Leaf(1);
+        n.split(1, 2, Dir::Col);
+        assert!(n.resize(&[], 1.0, area()));
+        assert_eq!(sizes(&n, area()), vec![(100, 40 - MIN_H), (100, MIN_H)]);
+        // A large tab reaches the minimum too: no share of the width stands in the way.
+        let mut n = Node::Leaf(1);
+        n.split(1, 2, Dir::Row);
+        let wide = Rect::new(0, 0, 400, 40);
+        assert!(n.resize(&[], 0.0, wide));
+        assert_eq!(sizes(&n, wide)[0].0, MIN_W);
+    }
+
+    #[test]
+    fn an_outer_divider_does_not_squeeze_an_inner_pane() {
+        // 1 | (2 | 3): the outer divider moving right takes width from 2 and 3.
+        let mut n = Node::Leaf(1);
+        n.split(1, 2, Dir::Row);
+        n.split(2, 3, Dir::Row);
+        n.set_ratio(&[true], 0.7);
+        let area = Rect::new(0, 0, 160, 40);
+        assert!(n.resize(&[], 0.9, area));
+        let got = sizes(&n, area);
+        assert_eq!(got[2].0, MIN_W, "pane 3 stops the divider: {got:?}");
+        assert!(got[1].0 >= MIN_W, "{got:?}");
+        assert_eq!(got.iter().map(|s| s.0).sum::<u16>(), 160);
+        // The same from the other side, with the nested split on the left: (1 / (2 | 3)) | 4.
+        let mut n = Node::Leaf(1);
+        n.split(1, 4, Dir::Row);
+        n.split(1, 2, Dir::Col);
+        n.split(2, 3, Dir::Row);
+        assert!(n.resize(&[], 0.0, area));
+        let got = sizes(&n, area);
+        assert_eq!((got[1].0, got[2].0), (MIN_W, MIN_W), "{got:?}");
+    }
+
+    #[test]
+    fn panes_under_the_minimum_can_only_grow() {
+        let mut n = Node::Leaf(1);
+        n.split(1, 2, Dir::Row);
+        n.set_ratio(&[], 0.2);
+        // A shrunk window: 8 and 32 columns. The layout itself never changes a ratio.
+        let small = Rect::new(0, 0, 40, 10);
+        let before = n.clone();
+        assert_eq!(sizes(&n, small), vec![(8, 10), (32, 10)]);
+        assert_eq!(n, before);
+        assert!(!n.resize(&[], 0.1, small), "the small pane does not get smaller");
+        assert_eq!(n, before);
+        assert!(n.resize(&[], 0.9, small), "it can grow, until the other one is at the minimum");
+        assert_eq!(sizes(&n, small), vec![(40 - MIN_W, 10), (MIN_W, 10)]);
+        // Both too small: nothing to gain in either direction.
+        let mut n = Node::Leaf(1);
+        n.split(1, 2, Dir::Row);
+        let tiny = Rect::new(0, 0, 30, 3);
+        assert!(!n.resize(&[], 0.9, tiny));
+        assert!(!n.resize(&[], 0.1, tiny));
+        for w in 0..5 {
+            for h in 0..4 {
+                let area = Rect::new(0, 0, w, h);
+                n.resize(&[], 0.9, area);
+                n.resize(&[true], 0.1, area);
+                n.can_split(1, Dir::Row, area);
+                n.shortfall(area);
+            }
+        }
+    }
+
+    #[test]
+    fn a_press_that_moves_nothing_changes_no_ratio() {
+        // A window shrunk until pane 1 is one column: presses against it must not leave it that thin for good.
+        let mut n = Node::Leaf(1);
+        n.split(1, 2, Dir::Row);
+        n.set_ratio(&[], 0.1);
+        let before = n.clone();
+        let tiny = Rect::new(0, 0, 10, 10);
+        assert_eq!(sizes(&n, tiny)[0].0, 1);
+        assert!(!n.resize(&[], 0.0, tiny));
+        for _ in 0..4 {
+            assert!(!n.nudge(1, Dir::Row, -0.05, tiny));
+        }
+        assert_eq!(n, before);
+    }
+
+    #[test]
+    fn a_resize_step_smaller_than_a_cell_moves_one_cell() {
+        let mut n = Node::Leaf(1);
+        n.split(1, 2, Dir::Col);
+        n.set_ratio(&[], 0.47);
+        let area = Rect::new(0, 0, 40, 14);
+        assert_eq!(sizes(&n, area), vec![(40, 7), (40, 7)]);
+        // 0.47 + 0.05 of 14 rows still rounds to 7.
+        assert!(n.nudge(1, Dir::Col, 0.05, area));
+        assert_eq!(sizes(&n, area), vec![(40, 8), (40, 6)]);
+        assert!(!n.nudge(1, Dir::Col, 0.05, area), "pane 2 is at the minimum");
+    }
+
+    #[test]
+    fn panes_trading_places_are_always_allowed() {
+        let mut n = Node::Leaf(1);
+        n.split(1, 2, Dir::Row);
+        n.set_ratio(&[], 0.2);
+        let mut swapped = n.clone();
+        swapped.swap(1, 2);
+        assert!(swapped.keeps_minimum(&n, area()), "pane 2 lands on the small tile, which is not new");
+        let mut flipped = n.clone();
+        flipped.flip(1);
+        assert!(flipped.keeps_minimum(&n, area()), "stacked, 8 and 32 rows of the full width");
+        assert_eq!((n.shortfall(area()), flipped.shortfall(area())), (MIN_W - 20, 0));
+        // Stacked, a tenth of 40 rows is too few for pane 1.
+        n.set_ratio(&[], 0.1);
+        let mut flipped = n.clone();
+        flipped.flip(1);
+        assert!(!flipped.keeps_minimum(&n, area()));
+        assert_eq!(flipped.shortfall(area()), MIN_H - 4);
     }
 
     #[test]

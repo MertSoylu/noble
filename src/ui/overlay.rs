@@ -34,6 +34,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &App, hits: &mut Vec<(Rect, Hit)>
         Overlay::Bindings(st) => key_bindings(buf, area, app, st, hits),
         Overlay::Inbox(st) => super::inbox::draw(buf, area, app, st, hits),
         Overlay::Duel(view) => super::duel::draw(buf, area, app, view, hits),
+        Overlay::Picker(st) => super::picker::draw(buf, area, app, st, hits),
         Overlay::Confirm(c) => {
             let w = 52.min(area.width.saturating_sub(2));
             // The question wraps over as many rows as it needs: the box grows with it (within the
@@ -840,9 +841,14 @@ fn halo(buf: &mut Buffer, rect: Rect, th: &Theme) {
     }
 }
 
-/// A filled box with an accent-colored frame.
+/// A filled box with an accent-colored frame, clear of the frames around it.
 pub(super) fn boxed(buf: &mut Buffer, rect: Rect, title: &str, th: &Theme, accent: ratatui::style::Color) -> Rect {
     halo(buf, rect, th);
+    panel(buf, rect, title, th, accent)
+}
+
+/// `boxed` without the cleared ring: for a box drawn in a tile of its own, whose neighbours keep their frames.
+pub(super) fn panel(buf: &mut Buffer, rect: Rect, title: &str, th: &Theme, accent: ratatui::style::Color) -> Rect {
     hud::fill(buf, rect, Style::default().bg(th.raised).fg(th.fg));
     let inner = hud::frame(buf, rect, title, "", true, th);
     // Paint the frame with the box accent.
@@ -868,7 +874,7 @@ pub(super) fn boxed(buf: &mut Buffer, rect: Rect, title: &str, th: &Theme, accen
 
 /// Splits the drawn title into runs of plain and matched letters. `shown` is `title` as drawn (cut
 /// with "…" when it does not fit): marks past the cut are dropped and the "…" is never marked.
-fn title_runs(title: &str, shown: &str, marks: &[usize]) -> Vec<(String, bool)> {
+pub(super) fn title_runs(title: &str, shown: &str, marks: &[usize]) -> Vec<(String, bool)> {
     let cut = shown != title;
     let visible = shown.chars().count().saturating_sub(usize::from(cut));
     let mut runs: Vec<(String, bool)> = Vec::new();
@@ -894,27 +900,8 @@ fn palette(buf: &mut Buffer, area: Rect, app: &App, st: &crate::app::PaletteStat
     let inner = boxed(buf, rect, st.title, th, th.accent);
     let x = inner.x + 1;
     let iw = inner.width.saturating_sub(2);
-    let cursor = if app.cursor_lit() { "▏" } else { " " };
-    let placeholder = st.query.is_empty();
     let count = format!("{}/{}", st.matches.len(), st.all.len());
-    let room = iw.saturating_sub(util::width(&count) as u16 + 1);
-    hud::set_bg_row(buf, inner.x, inner.y, inner.width, th.bg);
-    let query = util::truncate_left(&st.query, room.saturating_sub(3) as usize);
-    let prompt = if util::width(st.placeholder) + 3 <= room as usize { st.placeholder } else { "Search…" };
-    hud::put_spans(
-        buf,
-        x,
-        inner.y,
-        &[
-            ("❯ ", th.accent_bold()),
-            (&query, th.accent_bold()),
-            (cursor, th.accent()),
-            (if placeholder { prompt } else { "" }, th.dim()),
-        ],
-        room,
-    );
-    hud::put_right(buf, x + iw, inner.y, &count, th.accent2());
-    hud::hline(buf, inner.x, inner.y + 1, inner.width, "─", th.line());
+    search_line(buf, inner, app, &st.query, st.placeholder, &count);
     let list_y = inner.y + 2;
     // A rule above the key hints when there is room for it.
     let footer_rule = inner.height >= 8;
@@ -957,11 +944,7 @@ fn palette(buf: &mut Buffer, area: Rect, app: &App, st: &crate::app::PaletteStat
         let y = list_y + (row - offset) as u16;
         let selected = row == st.selected;
         let bgc = glide.bg(row, th.raised, th.sel_bg);
-        hud::set_bg_row(buf, inner.x, y, inner.width, bgc);
-        // Same selection marker as every other list.
-        if selected {
-            hud::put(buf, inner.x, y, "▌", th.accent().bg(bgc), 1);
-        }
+        list_row(buf, inner, y, selected, bgc, th);
         let cx = x + 2;
         // A notification's group is its level, colored as its toast is (see `toasts`); other groups use accent2.
         let group_color = match &item.cmd {
@@ -1031,6 +1014,41 @@ fn palette(buf: &mut Buffer, area: Rect, app: &App, st: &crate::app::PaletteStat
     }
     pairs.push(("esc", "close"));
     hud::key_hints(buf, x, fy, iw, &pairs, th);
+}
+
+/// The first two rows of a searchable list: the query with its cursor ("Search…" or `placeholder` while empty) and
+/// `count` at the right, then a rule.
+pub(super) fn search_line(buf: &mut Buffer, inner: Rect, app: &App, query: &str, placeholder: &str, count: &str) {
+    let th = &app.theme;
+    let x = inner.x + 1;
+    let iw = inner.width.saturating_sub(2);
+    let cursor = if app.cursor_lit() { "▏" } else { " " };
+    let room = iw.saturating_sub(util::width(count) as u16 + 1);
+    hud::set_bg_row(buf, inner.x, inner.y, inner.width, th.bg);
+    let shown = util::truncate_left(query, room.saturating_sub(3) as usize);
+    let prompt = if util::width(placeholder) + 3 <= room as usize { placeholder } else { "Search…" };
+    hud::put_spans(
+        buf,
+        x,
+        inner.y,
+        &[
+            ("❯ ", th.accent_bold()),
+            (&shown, th.accent_bold()),
+            (cursor, th.accent()),
+            (if query.is_empty() { prompt } else { "" }, th.dim()),
+        ],
+        room,
+    );
+    hud::put_right(buf, x + iw, inner.y, count, th.accent2());
+    hud::hline(buf, inner.x, inner.y + 1, inner.width, "─", th.line());
+}
+
+/// The background of a list row, with the selection marker every list has.
+pub(super) fn list_row(buf: &mut Buffer, inner: Rect, y: u16, selected: bool, bg: ratatui::style::Color, th: &Theme) {
+    hud::set_bg_row(buf, inner.x, y, inner.width, bg);
+    if selected {
+        hud::put(buf, inner.x, y, "▌", th.accent().bg(bg), 1);
+    }
 }
 
 /// The keyboard reference: one or more columns of sections, a filter in the title and a selection.

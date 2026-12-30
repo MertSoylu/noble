@@ -6,6 +6,7 @@ mod duel;
 pub mod hud;
 mod inbox;
 mod overlay;
+mod picker;
 mod settings;
 mod system;
 pub(crate) mod terminal;
@@ -726,6 +727,11 @@ fn hints(app: &App, shortcuts: bool) -> Vec<(String, String)> {
         View::Term(_) if matches!(app.drag, Some(crate::app::Drag::Pane { moved: true, .. })) => {
             let what = match &app.drag {
                 Some(crate::app::Drag::Pane { drop: Some(d), .. }) => app.drop_label(*d),
+                Some(crate::app::Drag::Pane { pane, .. })
+                    if app.hover.is_some_and(|(x, y)| app.drop_too_small(*pane, x, y)) =>
+                {
+                    "no room there".to_string()
+                }
                 _ => "nothing changes here".to_string(),
             };
             vec![("release".into(), what), h("esc", "cancel")]

@@ -48,6 +48,8 @@ fn session_app(data: &std::path::Path, dev: bool, cfg: Config) -> App {
 fn session_cfg() -> Config {
     let mut cfg = Config::default();
     cfg.general.animations = false;
+    // Splits happen at once; the project picker has its own tests (`picker.rs`).
+    cfg.terminal.project_picker = false;
     cfg
 }
 

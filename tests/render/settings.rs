@@ -643,14 +643,14 @@ fn pane_messages_row_toggles_the_feature() {
 #[test]
 fn choose_hint_only_on_the_selected_row() {
     use noble::app::{Hit, SettingItem, SettingKey};
-    let mut app = demo_app(110, 30);
+    let mut app = demo_app(110, 32);
     app.open_settings();
     let items = app.settings_items();
     let pos = |k: SettingKey| items.iter().position(|i| *i == SettingItem::Setting(k)).unwrap();
     let (theme, quick, bindings) = (pos(SettingKey::Theme), pos(SettingKey::QuickLaunch), pos(SettingKey::KeyBindings));
     // The row as it is drawn now.
     let row_text = |app: &mut App, i: usize| {
-        let buf = render_cells(app, 110, 30);
+        let buf = render_cells(app, 110, 32);
         let row = find_hit(app, |h| *h == Hit::Setting(i)).expect("the row is on screen");
         cells_text(&buf, row)
     };

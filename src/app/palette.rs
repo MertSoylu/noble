@@ -2,6 +2,8 @@
 
 use std::path::PathBuf;
 
+use crossterm::event::KeyCode;
+
 use super::{App, Notice, Overlay, SettingItem, SettingKey, ToastLevel, ToastTarget, View};
 use crate::keys::Action;
 use crate::term::TabId;
@@ -116,9 +118,26 @@ impl PaletteState {
     }
 }
 
+/// Where a list's selection goes for a navigation key (arrows, Tab, Ctrl+P/N/K/J, the page and end keys); `None` for
+/// any other key. Shared by the palette and the project picker.
+pub(super) fn list_key(code: KeyCode, ctrl: bool, selected: usize, len: usize) -> Option<usize> {
+    let last = len.saturating_sub(1);
+    Some(match code {
+        KeyCode::Up => selected.saturating_sub(1),
+        KeyCode::Char('p' | 'k') if ctrl => selected.saturating_sub(1),
+        KeyCode::Down | KeyCode::Tab => (selected + 1).min(last),
+        KeyCode::Char('n' | 'j') if ctrl => (selected + 1).min(last),
+        KeyCode::PageUp => selected.saturating_sub(8),
+        KeyCode::PageDown => (selected + 8).min(last),
+        KeyCode::Home => 0,
+        KeyCode::End => last,
+        _ => return None,
+    })
+}
+
 /// How well a query matches a row: the first thing the palette sorts by (lower is better).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Quality {
+pub(super) enum Quality {
     /// The query stands at the start of a word (or each of its words does, in order), or starts a hidden word.
     Word,
     /// The query stands somewhere inside a word.
@@ -169,7 +188,7 @@ fn match_item(query: &str, it: &PaletteItem) -> Option<(Quality, i32, Vec<usize>
 
 /// `Word` or `Inside` when the query stands unbroken in `text` (or each of its words starts a later word of it), with
 /// the char positions it covers.
-fn contiguous_match(query: &str, text: &str) -> Option<(Quality, Vec<usize>)> {
+pub(super) fn contiguous_match(query: &str, text: &str) -> Option<(Quality, Vec<usize>)> {
     // One lowercase char per char, as `util::fuzzy_match` does, so positions index `text` as it is written.
     let lower = |c: char| c.to_lowercase().next().unwrap_or(c);
     let orig: Vec<char> = text.chars().collect();

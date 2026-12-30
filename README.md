@@ -54,6 +54,7 @@ and `file:line` paths. vim, htop and Claude Code run full-screen with mouse supp
 how the last command ended (`✓ 2.4s`, `✗ 1 · 12s`) and a live timer while one runs. Scrolled back, a pane shows a
 position bar with the search matches on it and a `↓ live · 12` chip counting the new lines below. The focused
 or hovered pane shows its buttons on the title line: `◫` split right, `⊟` split down, `⤢` zoom, `✕` close.
+A new tab or split asks which project to open, with the current folder first, so `⏎` is all it takes to stay there.
 In a split tab the panes without the focus fade a little (`dim_inactive`), so the focused one stands out.
 Focus mode (`prefix f`, or `focus_mode` in the config) hides the top and bottom bars on a terminal tab, so its panes
 get the whole screen: the top bar comes back while the pointer rests on the top row (on a line, not on a pane's title or
@@ -314,6 +315,15 @@ so these actions do nothing there.
   "/ Filter" button) · `K` or `del` terminate (asks first; or the "K Terminate" button) · `esc` clears the filter, then back to Home.
   The CPU graph shows the average and peak of the visible samples when space permits. In a single column,
   look below the graph for memory use and network transfer rates.
+- **Project picker:** a new terminal tab (`t`, `+`, the menus, the palette) and a split first ask which folder to
+  open. The first row is the current folder (the focused pane's, or home), so `⏎` alone opens there; then come your
+  projects in Home's order (pinned first, removed ones left out), recent folders and home. Type to filter or to give
+  a full folder path, `↑ ↓` or the wheel to move, `⏎` or a click to open, `esc` or a click outside to cancel; nothing
+  is started before that; a folder that is gone by then is not opened, and the box says so. Opening a project from Home, launchers, workspaces, duels, reopening a tab and restoring a
+  session never ask. `project_picker = false` (or Settings → Project picker) opens new tabs and splits at once.
+- **Pane size:** a pane is never made smaller than 24×6 cells, frame included: splits, dividers, the resize keys,
+  equalize and moving panes stop there, and a split without room says so. A smaller window may still shrink panes;
+  it changes none of their shares, and they return when the window grows.
 - **Search:** type to find (case-insensitive) · `⏎`/`↑` older match · `↓`/`shift+⏎` newer · `esc` close.
   The newest 10,000 matches are kept (the bar then shows `10000+`).
 - **Prompts and dialogs:** single-line prompts edit at a cursor (arrows, `home`/`end`, `del`, `ctrl+a/e/u`);
@@ -397,6 +407,7 @@ notify = true            # toast + bell when a background tab needs attention
 notify_after = 10        # report background commands that ran at least this many seconds (0 = off)
 dim_inactive = true      # in a split tab, fade the text of the panes without the focus
 focus_mode = false       # hide NOBLE's top and bottom bars on terminal tabs (prefix f toggles it)
+project_picker = true    # a new terminal tab or split asks which project to open (false: the current folder at once)
 
 [keys]
 prefix = "ctrl+a"
@@ -678,7 +689,7 @@ OSC 133;D and when a typed command starts from OSC 133;C, with no setup:
   to start the shell untouched.
 - Any other shell whose prompt emits OSC 7 works too.
 
-This is what lets splits open in the current directory and sessions restore where you left off. A split or new tab made
+This is what lets splits open in the current directory (the project picker's first row) and sessions restore where you left off. A split or new tab made
 while a command still runs (`cd app && claude` on one line, which reports no folder until it ends) opens where that
 command runs: on Linux and macOS NOBLE asks for the folder of the program in the pane's foreground, in PowerShell for
 the folder of the program it started, on Windows for the folder of the cmd.exe, bash, zsh or fish process itself. A shell without the integration (cmd.exe with a `PROMPT` of

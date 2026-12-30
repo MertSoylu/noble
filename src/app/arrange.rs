@@ -5,8 +5,8 @@
 
 use ratatui::layout::Rect;
 
-use super::{App, Hit, View};
-use crate::term::layout::{Direction, Node, PaneId, frame_rect, neighbor};
+use super::{App, Hit, ToastLevel, View};
+use crate::term::layout::{Direction, MIN_H, MIN_W, Node, PaneId, frame_rect, neighbor};
 use crate::term::{Tab, TabId};
 
 /// What a release of a dragged pane does.
@@ -44,7 +44,23 @@ impl App {
         if !change(&mut next, pane, &rects) || next.same_shape(&tab.root) {
             return self.no_op(why);
         }
+        if !next.keeps_minimum(&tab.root, body) {
+            return self.no_room_toast();
+        }
         self.set_tree(pane, next);
+    }
+
+    /// Why a move was refused: it would leave a pane under the minimum size.
+    pub(super) fn no_room_toast(&mut self) {
+        self.toast(ToastLevel::Warn, format!("no room there: panes need at least {MIN_W}×{MIN_H}"));
+    }
+
+    /// Whether tab `dest` takes pane `id` along its right side with every pane at the minimum size.
+    fn fits_into_tab(&self, id: PaneId, dest: TabId) -> bool {
+        let Some(tab) = self.tab_index(dest).map(|i| &self.tabs[i]) else { return false };
+        let mut next = tab.root.clone();
+        next.add_at_edge(id, Direction::Right);
+        next.keeps_minimum(&tab.root, self.body())
     }
 
     /// Puts the new tree in place in the tab of `pane`, which gets the focus; a zoomed tab shows its layout again.
@@ -98,6 +114,9 @@ impl App {
         if src == to {
             return self.no_op("the pane is already in that tab");
         }
+        if !self.fits_into_tab(id, dest) {
+            return self.no_room_toast();
+        }
         if self.tabs[src].panes().len() > 1 {
             self.detach_pane(src, id);
         } else {
@@ -134,10 +153,33 @@ impl App {
         tab
     }
 
-    /// What releasing the dragged `pane` at (x, y) would do; `None` when it would change nothing. Over the tab strip:
+    /// What releasing the dragged `pane` at (x, y) does: the place pointed at (`drop_target`) when every pane keeps
+    /// the minimum size there; `None` when a release does nothing.
+    pub fn drop_at(&self, pane: PaneId, x: u16, y: u16) -> Option<PaneDrop> {
+        self.drop_target(pane, x, y).filter(|drop| self.drop_fits(pane, *drop))
+    }
+
+    /// Whether the place pointed at is refused only for want of room.
+    pub fn drop_too_small(&self, pane: PaneId, x: u16, y: u16) -> bool {
+        self.drop_target(pane, x, y).is_some_and(|drop| !self.drop_fits(pane, drop))
+    }
+
+    fn drop_fits(&self, pane: PaneId, drop: PaneDrop) -> bool {
+        match drop {
+            PaneDrop::NewTab => true,
+            PaneDrop::Tab(tab) => self.fits_into_tab(pane, tab),
+            _ => {
+                let body = self.body();
+                let (Some(ti), Some(next)) = (self.tab_of(pane), self.dropped_tree(pane, drop)) else { return false };
+                next.keeps_minimum(&self.tabs[ti].root, body)
+            }
+        }
+    }
+
+    /// The place a release at (x, y) points at; `None` when it would change nothing. Over the tab strip:
     /// another tab, or + for a tab of its own. Over the panes: the outermost cells of the tab are its edges, the outer
     /// quarter of a pane puts the dragged one next to it on that side, and the middle swaps the two.
-    pub fn drop_at(&self, pane: PaneId, x: u16, y: u16) -> Option<PaneDrop> {
+    fn drop_target(&self, pane: PaneId, x: u16, y: u16) -> Option<PaneDrop> {
         let ti = self.tab_of(pane)?;
         match self.hit_at(x, y) {
             // The hit list is from the last frame: a tab that closed since then is no drop target.

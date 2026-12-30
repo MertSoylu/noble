@@ -72,6 +72,9 @@ pub struct TerminalCfg {
     /// (and the Settings row) toggles the running app's own flag, which a config reload resets only when
     /// this value changes.
     pub focus_mode: bool,
+    /// A new terminal tab or split asks which folder to open (`app/picker.rs`); false: it opens in the focused
+    /// pane's folder (home outside a terminal) at once.
+    pub project_picker: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -158,6 +161,7 @@ impl Default for TerminalCfg {
             notify_after: 10,
             dim_inactive: true,
             focus_mode: false,
+            project_picker: true,
         }
     }
 }
@@ -271,6 +275,7 @@ notify = true            # notify when a background tab needs attention (bell, a
 notify_after = 10        # report the end of a background command that took at least this many seconds (0 = off)
 dim_inactive = true      # in a split tab, fade the text of the panes that do not have the focus
 focus_mode = false       # hide NOBLE's top and bottom bars on terminal tabs (prefix f toggles it)
+project_picker = true    # a new terminal tab or split asks which project to open (false: the current folder at once)
 
 [keys]
 prefix = "ctrl+a"        # prefix key; pressed twice it is sent to the shell

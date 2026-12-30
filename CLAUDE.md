@@ -117,6 +117,21 @@ keys and the config schema, and `CONTRIBUTING.md` for the contributor guide.
   rightmost place on that row with no click target under it (`ui::alert_slot`: a pane's buttons with their brackets, a
   failed command's badge, a divider); no chip when there is no such place. A config reload changes the flag only when
   the file's value changed.
+- **Project picker:** `app/picker.rs` (state `PickerState` in `Overlay::Picker`, rows from `App::picker_rows`, matching
+  in `refilter`) and `ui/picker.rs` (drawing; rows are `Hit::PickerRow`). Only the generic actions ask
+  (`App::request_new_tab`, `App::split`; `terminal.project_picker`); everything that knows its folder or command calls
+  `new_tab` / `split_with_in` directly. Nothing is spawned until a row is chosen. A split keeps the `PaneId` it was asked
+  for, not the focus: `check_picker` (on `PtyExit`) closes the picker when that pane is gone, and `picker_choose` checks
+  the room again. The rows come from what is already known (`App::projects`, recents, `repository_containing` for the
+  branch): opening it scans nothing and never touches a network path. A chosen folder other than the first row's is
+  probed with a timeout (one that is gone would start a shell in home); the reason is shown in the box, which can cover
+  the toasts (`PickerState::error`). A split's picker is drawn in the new pane's tile when that is at least 36×10, else as a centered box. Tests with the
+  shared `demo_app` run with the picker off; its own are in `tests/render/picker.rs`.
+- **Minimum pane size:** `term/layout.rs` `MIN_W`×`MIN_H` (tile size, frame included), enforced there:
+  `Node::can_split`, `resize` (dividers and, through `nudge`, the resize keys; it stops at the limit) and
+  `keeps_minimum` (equalize, `app/arrange.rs` moves, a pane moved into a tab). `keeps_minimum` compares with the layout
+  before, so a tab the window has shrunk below the minimum is never locked: swaps pass and panes can still grow. A new
+  way to change a tree must go through one of these. A shrinking window changes no ratio.
 - **Mouse/hit-test:** `ui/*` drawing functions fill `hits: Vec<(Rect, Hit)>` while drawing; `app/input.rs`
   resolves clicks from that list (most recently added first). New clickable element = `app::Hit` variant +
   `hits.push` in drawing + handling in `input.rs`. Hover highlighting is based on the same list.

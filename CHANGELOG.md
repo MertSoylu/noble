@@ -6,6 +6,17 @@ All notable changes to NOBLE are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+- A new terminal tab and a split ask which project to open. The first row is the folder they used before, so `⏎`
+  alone does what it did; below it are the projects, recent folders and home, filtered as you type (a full folder
+  path works too). Nothing is started until you choose, and `esc` or a click outside cancels. A split asks where the
+  new pane will appear. `terminal.project_picker = false` (Settings → Project picker) turns it off.
+
+### Changed
+- Panes have one minimum size, 24×6 cells with the frame. Splits, dividers, the resize keys, equalize and moving
+  panes stop there, also for panes nested inside a split; a refused split says what it needs. A window made smaller
+  can still shrink panes: their shares are kept, and a divider can always be moved to make them larger.
+
 ## [1.16.3] - 2026-12-22
 
 ### Added

@@ -332,7 +332,10 @@ fn terminals(app: &mut App) {
     tab_named(app, "api-gateway", &cwd, idle);
     tab_named(app, "noble", &cwd, idle);
     let tab = app.tabs.len() - 1;
+    // The split itself, without the project picker's question (Settings still shows it as on).
+    app.cfg.terminal.project_picker = false;
     app.run(Action::SplitRight);
+    app.cfg.terminal.project_picker = true;
     // Two more tabs, each running one agent: their states show as the tab strip's dots.
     tab_named(app, "docs", &cwd, idle);
     tab_named(app, "infra", &cwd, idle);
