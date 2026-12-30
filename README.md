@@ -322,13 +322,14 @@ so these actions do nothing there.
   look below the graph for memory use and network transfer rates.
 - **Project picker:** a new terminal tab (`t`, `+`, the menus, the palette) and a split first ask which folder to
   open. The first row is the current folder (the focused pane's, or home), so `⏎` alone opens there; then come your
-  projects in Home's order (pinned first, removed ones left out), recent folders and home. Type to filter or to give
-  a full folder path, `↑ ↓` or the wheel to move, `⏎` or a click to open, `esc` or a click outside to cancel; nothing
-  is started before that; a folder that is gone by then is not opened, and the box says so. Opening a project from Home, launchers, workspaces, duels, reopening a tab and restoring a
-  session never ask. `project_picker = false` (or Settings → Project picker) opens new tabs and splits at once.
+  projects in Home's order (pinned first, removed ones left out), recent folders and home. Type to filter or to give a
+  full folder path, `↑ ↓` or the wheel to move, `⏎` or a click to open, `esc` or a click outside to cancel; nothing is
+  started before that; a folder that is gone by then is not opened, and the box says so. Opening a project from Home,
+  launchers, workspaces, duels, reopening a tab and restoring a session never ask. `project_picker = false` (or
+  Settings → Project picker) opens new tabs and splits at once.
 - **Pane size:** a pane is never made smaller than 24×6 cells, frame included: splits, dividers, the resize keys,
-  equalize and moving panes stop there, and a split without room says so. A smaller window may still shrink panes;
-  it changes none of their shares, and they return when the window grows.
+  equalize and moving panes stop there, and a split without room says so. A smaller window may still shrink panes; it
+  changes none of their shares, and they return when the window grows.
 - **Search:** type to find (case-insensitive) · `⏎`/`↑` older match · `↓`/`shift+⏎` newer · `esc` or `ctrl+c` close.
   The newest 10,000 matches are kept (the bar then shows `10000+`).
 - **Prompts and dialogs:** single-line prompts edit at a cursor (arrows, `home`/`end`, `del`, `ctrl+a/e/u`);
